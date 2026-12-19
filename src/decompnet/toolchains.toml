@@ -1246,3 +1246,16 @@ url = "https://releases.llvm.org/5.0.2/clang+llvm-5.0.2-x86_64-linux-gnu-ubuntu-
 sha256 = "15a97aa654b529793da7d115bcfdd8b93281d94f86ec98f0850aff7cf82cbb3f"
 subdir = "clang+llvm-5.0.2-x86_64-linux-gnu-ubuntu-16.04"
 platforms = ["linux-x86_64"]
+
+[jeff]
+name = "jeff"
+kind = "tool"
+license = "MIT OR Apache-2.0"
+source = "rjkiv/jeff v0.5.2"
+description = "Xbox 360 toolkit: splits a XEX into the objects functions are compared with."
+binary_name = "jeff"
+[[jeff.parts]]
+url = "https://github.com/rjkiv/jeff/releases/download/v0.5.2/jeff-windows-x86_64.exe"
+sha256 = "72523e22bab38749e9bd70485c0253585e88b8080c53780b639b5125d66f2729"
+binary = "jeff.exe"
+platforms = ["windows-x86_64"]
