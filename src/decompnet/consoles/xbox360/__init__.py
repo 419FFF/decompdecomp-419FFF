@@ -5,6 +5,7 @@ The import takes a default.xex (one already patched with a title update too), ha
 it into COFF objects, cuts the code into small units, and writes a project whose src/ objdiff judges against them.
 The whole program is not rebuilt: a match is per function.
 
+- container.py: default.xex out of a package or disc image; xexpatch.py: applies a title update.
 - scratch.py: reads the XEX's header (title id, compiler version) and writes the project.
 - project_template/tools/configure.py: splits, cuts, writes build.ninja and objdiff.json.
 - guides/xbox360.md: what agents read about matching this compiler's code.
@@ -37,8 +38,16 @@ class Xbox360(Console):
     guides = ("ppc", "xbox360", "cpp")
     ram = (0x82000000, 0x90000000)
 
+    import_options = (("title_update", "Title update (optional): the path to the update file", ()),)  # () : typed
+
     def sniff(self, head: bytes, file) -> bool:
-        return head[:4] == b"XEX2"
+        if head[:4] == b"XEX2":
+            return True
+        if not isinstance(file, Path):
+            return False
+        from . import container
+
+        return container.is_game(file)  # (a package or disc image with default.xex: asked before the Xbox's discs)
 
     def upload_name(self, data: bytes) -> str:
         return "default.xex"
@@ -48,16 +57,28 @@ class Xbox360(Console):
 
         return scratch.game_info(game)
 
-    def identity(self, path: Path) -> str | None:
-        with open(path, "rb") as f:
-            if f.read(4) != b"XEX2":
-                return None
-        return hashlib.sha1(Path(path).read_bytes()).hexdigest()
-
-    def create_project(self, root: Path, game: Path, *, compiler: str | None = None, log=print) -> dict:
+    def game_info_with(self, game: Path, options: dict) -> dict:
+        """The game as these import options make it: patched with a title update, it is a different project."""
         from . import scratch
 
-        return scratch.create(root, game, compiler=compiler, log=log)
+        return scratch.game_info(game, options.get("title_update", ""))
+
+    def identity(self, path: Path) -> str | None:
+        from ...forks.project import ForkError
+        from . import container
+
+        if not container.is_game(path):
+            return None
+        try:
+            return hashlib.sha1(container.program(path)[0]).hexdigest()
+        except (ForkError, OSError):
+            return None
+
+    def create_project(self, root: Path, game: Path, *, compiler: str | None = None, log=print,
+                       title_update: str = "") -> dict:
+        from . import scratch
+
+        return scratch.create(root, game, compiler=compiler, log=log, title_update=title_update)
 
     def tool_args(self) -> list[str]:
         from . import scratch

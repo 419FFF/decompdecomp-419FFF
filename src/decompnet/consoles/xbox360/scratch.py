@@ -11,6 +11,7 @@ from pathlib import Path
 
 from ... import toolchains
 from ...forks.project import ForkError, ForkProject
+from . import container, xexpatch
 
 TEMPLATE = Path(__file__).parent / "project_template"
 # the compiler builds there is a compiler for, by the build number the program records for c2
@@ -31,10 +32,23 @@ typedef double f64;
 """
 
 
-def game_info(path: Path) -> dict:
-    data = Path(path).read_bytes()
-    if data[:4] != b"XEX2":
-        raise ForkError("that isn't an Xbox 360 program (default.xex): take it out of the game's package or disc first")
+def load(path: Path, title_update: str = "") -> tuple[bytes, str]:
+    """The program a project is made from (patched with the title update, when one is given) and the game's title."""
+    data, title = container.program(path)
+    if title_update := title_update.strip().strip('"'):
+        try:
+            data = xexpatch.apply(data, container.patch(Path(title_update).expanduser()))
+        except AssertionError as e:
+            raise ForkError(f"the title update couldn't be applied: {e or 'it is not one this program can take'}") from None
+    return data, title
+
+
+def game_info(path: Path, title_update: str = "") -> dict:
+    data, title = load(path, title_update)
+    return info_of(data, title)
+
+
+def info_of(data: bytes, title: str) -> dict:
     count, = struct.unpack_from(">I", data, 20)
     options = dict(struct.unpack_from(">II", data, 24 + 8 * i) for i in range(count))
     title_id = struct.unpack_from(">I", data, options[0x40006] + 12)[0] if 0x40006 in options else 0
@@ -44,15 +58,31 @@ def game_info(path: Path) -> dict:
         for i in range(at + 4, at + size, 16):
             if data[i:i + 8].rstrip(b"\0") == b"C2":
                 build = struct.unpack_from(">H", data, i + 12)[0]
-    folder = Path(path).resolve().parent
-    while folder.name.lower() in ("orig", "x360", "") and folder != folder.parent:
-        folder = folder.parent
     sha1 = hashlib.sha1(data).hexdigest()
-    title = folder.name
-    if folder.parent.name == "uploads":  # a dropped file: its folder is a random name
-        title = f"Xbox 360 game {title_id:08X}"
-    return {"platform": "xbox360", "id": f"{title_id:08X}-{sha1[:8]}", "title": title, "sha1": sha1,
-            "compiler": COMPILERS.get(build), "build": build}
+    return {"platform": "xbox360", "id": f"{title_id:08X}-{sha1[:8]}", "title": title or f"Xbox 360 game {title_id:08X}",
+            "sha1": sha1, "compiler": COMPILERS.get(build), "build": build}
+
+
+def own_compilers() -> Path:
+    """Where the user can put compilers from a development kit they own: <build>/cl.exe (with its DLLs beside it),
+    <build> being the number the game records (its compiler's, or else its kit's)."""
+    return toolchains.root() / "x360-own"
+
+
+def kit_build(data: bytes) -> int | None:
+    """The development kit's build number (XAPILIB's), for a program that records no compiler."""
+    count, = struct.unpack_from(">I", data, 20)
+    at = dict(struct.unpack_from(">II", data, 24 + 8 * i) for i in range(count)).get(0x200FF)
+    if not at:
+        return None
+    size, = struct.unpack_from(">I", data, at)
+    return next((struct.unpack_from(">H", data, i + 12)[0] for i in range(at + 4, at + size, 16)
+                 if data[i:i + 8].rstrip(b"\0") == b"XAPILIB"), None)
+
+
+def own_compiler(build: int | None) -> str | None:
+    cl = own_compilers() / str(build) / "cl.exe"
+    return str(cl.parent) if build and cl.is_file() else None
 
 
 def tool_args() -> list[str]:
@@ -61,16 +91,22 @@ def tool_args() -> list[str]:
     return ["--jeff", str(jeff / "jeff.exe"), "--compilers", str(packs)]
 
 
-def create(root: Path, game: Path, *, compiler: str | None = None, log=print) -> dict:
-    info = game_info(game)
-    compiler = compiler or info["compiler"]
+def create(root: Path, game: Path, *, compiler: str | None = None, log=print, title_update: str = "") -> dict:
+    if title_update.strip():
+        log("applying the title update")
+    data, title = load(game, title_update)
+    info = info_of(data, title)
+    wanted = info["build"] or kit_build(data)
+    compiler = compiler or info["compiler"] or own_compiler(wanted)  # (a folder of the user's own: a full path)
     if not compiler:
-        raise ForkError(f"this game was built with Visual C++ build {info['build']}, which there is no compiler for")
+        used = f"Visual C++ build {info['build']}" if info["build"] else "a development kit that records no compiler version"
+        raise ForkError(f"this game was built with {used}: there is no matching Xbox 360 compiler for it here. If you own that "
+                        f"development kit, put its compiler (cl.exe and the DLLs beside it) in {own_compilers() / str(wanted)}")
     toolchains.ensure("jeff", log=log)
     toolchains.ensure("mwcc", log=log)
     shutil.copytree(TEMPLATE, root, dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__"))
     (root / "orig").mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(game, root / "orig" / "default.xex")
+    (root / "orig" / "default.xex").write_bytes(data)
     (root / "include").mkdir(exist_ok=True)
     (root / "include" / "common.h").write_text(COMMON_H, encoding="utf-8", newline="\n")
     (root / ".gitignore").write_text("orig/\nbuild/\n.decomp-wtf/\n", encoding="utf-8")

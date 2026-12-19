@@ -877,7 +877,8 @@ class ForkEngine:
         if scope is not None and scope not in SCOPES:
             raise NetworkError(f"a project covers the game's own code ({GAME!r}) or the whole program, not {scope!r}")
         scoped = {"scope": scope or GAME} if console.sets_aside else {}
-        info = console.game_info(game)
+        with_options = getattr(console, "game_info_with", None)  # (options that change which program it is)
+        info = with_options(game, options or {}) if with_options else console.game_info(game)
         sha1 = info["sha1"]
         for p in self.net.store.all("SELECT slug, config FROM projects"):
             if json.loads(p["config"]).get("program_sha1") == sha1:

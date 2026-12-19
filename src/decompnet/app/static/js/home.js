@@ -304,6 +304,7 @@ function identifyHead(head, file) {
       pack: pe64 ? consoleOf("pc")?.pack_x64 || "msvc2015" : pcPack(head, pe), target: pe64 ? "x64" : "x86" };
   }
   if (text(0, 4) === "XEX2") return { ...base, platform: "xbox360", order: "Xbox 360 program (XEX)" };
+  if (["LIVE", "PIRS"].includes(text(0, 4))) return { ...base, platform: "xbox360", order: "Xbox 360 package" };
   if (isXbe(head, dv)) return { ...base, platform: "xbox", order: "Xbox program (XBE)" };
   if (head.length >= 64 && text(0, 4) === "\x7fELF" && head[4] === 2 && head[5] === 1
       && [0xfe10, 0xfe04].includes(dv.getUint16(16, true)) && dv.getUint16(18, true) === 62)
@@ -361,7 +362,6 @@ function notSupported(head, file) {
   }
   if (ext === "nds") return "That doesn't look like a DS ROM: its header's checksum is wrong. Try a clean dump of your cartridge.";
   if (ext === "gba") return "That doesn't look like a Game Boy Advance ROM: its header's branch, fixed 0x96 byte or checksum is wrong. Try a clean dump of your cartridge.";
-  if (["LIVE", "PIRS", "CON "].includes(text(0, 4))) return "That's an Xbox 360 package. Take default.xex out of it first, then drop that.";
   if (["nsp", "xci", "nso", "nro", "nca"].includes(ext) || text(0, 4) === "NSO0" || text(0, 4) === "PFS0") return "That's a Nintendo Switch file. Switch games aren't supported yet.";
   if (["sfc", "smc"].includes(ext)) return "That's a Super Nintendo ROM. SNES games were written in assembly, not compiled from C, so there's no C source to match.";
   if (["nes", "gb", "gbc", "md", "gen", "sms", "gg", "pce"].includes(ext)) return "Games for that console were written in assembly, not compiled from C, so there's no C source to match.";
@@ -453,7 +453,8 @@ function setupCompilers(info) {
   // where the import recognises library code: the project covers the game's own code, or the whole program
   $("scopeRow").hidden = !con.sets_aside; $("scopePick").value = "game";
   // the console's own import questions (Console.import_options: Xbox asks about link-time code generation)
-  $("importOptions").innerHTML = (con.import_options || []).map((o) => `<div class="row"><label class="field grow"><span>${esc(o.label)}</span><select data-option="${esc(o.id)}">${o.choices.map((c) => `<option value="${esc(c.value)}">${esc(c.text)}</option>`).join("")}</select></label></div>`).join("");
+  $("importOptions").innerHTML = (con.import_options || []).map((o) => !o.choices.length ? `<div class="row"><label class="field grow"><span>${esc(o.label)}</span><span class="pick-row"><input id="opt-${esc(o.id)}" class="mono" data-option="${esc(o.id)}"><button class="ghost small-btn" type="button" data-pick="file" data-for="opt-${esc(o.id)}" data-title="${esc(o.label)}">File…</button></span></label></div>`
+    : `<div class="row"><label class="field grow"><span>${esc(o.label)}</span><select data-option="${esc(o.id)}">${o.choices.map((c) => `<option value="${esc(c.value)}">${esc(c.text)}</option>`).join("")}</select></label></div>`).join("");
   if (con.mode === "rom" || p === "playstation") {
     // every compiler of its console first, so the import's test tries them all (a guess from the program can miss)
     const missing = missingCompilers(p), owned = missing.filter((t) => t.license === "proprietary");
@@ -601,7 +602,7 @@ $("analyse").onclick = async () => {
   const scope = $("scopeRow").hidden ? "" : $("scopePick").value;
   const all = !$("allCompilers").hidden && $("allAccept").checked ? "&all_compilers=1&accept=1" : "";
   const extras = picked.extras.length ? `&extras=${encodeURIComponent(JSON.stringify(picked.extras.map((f) => [f.name, f.size])))}` : "";
-  const chosen = Object.fromEntries([...$("importOptions").querySelectorAll("select[data-option]")].map((s) => [s.dataset.option, s.value]));
+  const chosen = Object.fromEntries([...$("importOptions").querySelectorAll("[data-option]")].map((s) => [s.dataset.option, s.value.trim()]).filter(([, v]) => v));
   const options = Object.keys(chosen).length ? `&options=${encodeURIComponent(JSON.stringify(chosen))}` : "";
   runImport(`confirmed=1${tc ? `&toolchain=${encodeURIComponent(tc)}` : ""}${scope ? `&scope=${scope}` : ""}${options}${all}${extras}`, body, title, picked.name);
 };
@@ -611,6 +612,7 @@ function askPath(why = "") {
   const asks = (S.st?.consoles || []).some((c) => c.sets_aside);
   const body = dialog("Use a file or folder on this computer", `${why ? `<p>${esc(why)}</p>` : ""}<p class="muted">For big disc images, and for a Windows game with DLLs of its own: decompdecomp reads the game where it is instead of copying it through the browser. A Windows game's folder, or its .exe, brings the game's own DLLs along (the import says which it found, and which it left out).</p>
     <label class="field"><span>Path to the game file, or a Windows game's folder</span><span class="pick-row"><input id="ppPath" class="mono" placeholder="/home/me/games/my-game.iso"><button class="ghost small-btn" type="button" data-pick="file" data-for="ppPath" data-title="Your copy of the game">File…</button><button class="ghost small-btn" type="button" data-pick="folder" data-for="ppPath" data-title="The game's folder">Folder…</button></span></label>
+    <label class="field"><span>Xbox 360 only, optional: a title update to apply</span><span class="pick-row"><input id="ppUpdate" class="mono"><button class="ghost small-btn" type="button" data-pick="file" data-for="ppUpdate" data-title="The title update">File…</button></span></label>
     ${asks ? `<label class="field"><span>What should this project cover? (where decompdecomp recognises library code)</span><select id="ppScope">
       <option value="game" selected>The game's own code: library and middleware code it recognises is left out of agents' work and progress</option>
       <option value="program">The whole program: every function is decompiled and counted</option></select></label>` : ""}
@@ -621,8 +623,10 @@ function askPath(why = "") {
     const path = $("ppPath").value.trim();
     if (!path) return;
     const scope = asks ? $("ppScope").value : "";
+    const update = $("ppUpdate").value.trim();
     closeDialog();
-    runImport(`confirmed=1&path=${encodeURIComponent(path)}${scope ? `&scope=${scope}` : ""}`, undefined, "Analysing your game…");
+    const options = update ? `&options=${encodeURIComponent(JSON.stringify({ title_update: update }))}` : "";
+    runImport(`confirmed=1&path=${encodeURIComponent(path)}${scope ? `&scope=${scope}` : ""}${options}`, undefined, "Analysing your game…");
   };
 }
 $("demoBtn").onclick = () => runImport("demo=1", undefined, "Opening Demo Quest 64…");
