@@ -268,6 +268,15 @@
         <div class="ap-text"><b id="apTitle"></b><span class="muted small" id="apSub"></span><div class="upbar" id="apBar" hidden><i></i></div></div>
         <button class="ghost small-btn" id="apBtn" type="button"></button>
       </div>
+      <div class="autopilot" id="deepAutopilot" hidden>
+        <span class="ap-icon" aria-hidden="true"></span>
+        <div class="ap-text">
+          <b>Deep Autopilot</b>
+          <span class="muted small" id="deepApStatus" role="status"></span>
+          <progress id="deepApProgress" aria-label="Deep Autopilot functions processed" hidden></progress>
+        </div>
+        <button class="ghost small-btn" id="deepApBtn" type="button">Run Deep Autopilot</button>
+      </div>
     </div>
 
     <div class="cols">
@@ -276,7 +285,8 @@
         <ol class="mini-list" id="recentMatches"></ol>
       </section>
       <section class="panel">
-        <header class="panel-head"><h2>Who matched what</h2><a class="link small" data-goto="agents">Agents</a></header>
+        <header class="panel-head"><h2>Who matched what</h2><div class="seg small" id="boardRange" role="radiogroup" aria-label="What to count"><button type="button" role="radio" aria-checked="true" data-range="all" class="on">All time</button><button type="button" role="radio" aria-checked="false" data-range="recent">Recent</button></div>
+          <label class="small muted" id="boardLastBox" hidden>last <input id="boardLast" type="number" min="1" max="100000" step="1" style="width:6em"> attempts per model</label><a class="link small" data-goto="agents">Agents</a></header>
         <ol class="mini-list board" id="board"></ol>
       </section>
     </div>
@@ -399,6 +409,7 @@
                 <label class="check"><input type="checkbox" id="compilerUsedProfilesOnly"><span><b>Only profiles used in this project</b><small>Faster: test exact compiler and flag combinations already assigned to functions.</small></span></label>
                 <label class="check"><input type="checkbox" id="compilerRetest"><span><b>Retest completed functions</b><small>Leave off to continue with new or changed attempts.</small></span></label>
                 <label class="check"><input type="checkbox" id="compilerAutoApply" checked><span><b>Automatically apply exact matches</b><small>Apply only byte-exact matches when comparison finishes. Review partial improvements in the results drawer.</small></span></label>
+                <label class="check"><input type="checkbox" id="compilerApplyBest"><span><b>Automatically apply the best setting</b><small>Also apply partial improvements. Settings that would break a matched function are never applied.</small></span></label>
               </div>
               <p id="compilerTestScope" class="muted small">All installed compilers and supported flag variations · new or changed attempts only.</p>
               <div class="row"><button class="primary" type="button" id="testInstalledCompilers">Find better settings</button></div>
@@ -542,7 +553,7 @@
       <div class="row">
         <span class="badge" id="fnStatus"></span>
         <button class="ghost small-btn pin" id="fnPin" type="button" title="Agents take this function next">★ Next</button>
-        <details class="fn-menu" id="fnActionsMenu"><summary class="ghost icon" aria-label="More function actions" title="More actions">⋯</summary><div class="fn-menu-body"><button class="ghost small-btn" id="fnSetAside" type="button" hidden>Set aside: no C makes it</button></div></details>
+        <details class="fn-menu" id="fnActionsMenu"><summary class="ghost icon" aria-label="More function actions" title="More actions">⋯</summary><div class="fn-menu-body"><button class="ghost small-btn" id="fnSetAside" type="button" hidden>Set aside: no C makes it</button><button class="ghost small-btn" id="fnCompare" type="button">Find better compiler settings</button></div></details>
         <button class="ghost icon" id="fnExpand" type="button" aria-label="Expand function view" aria-pressed="false" title="Expand function view">⤢</button>
         <button class="ghost icon" id="fnPrev" type="button" aria-label="Previous function" title="Previous function (K)"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10.3 2.7 11.4 3.8 7.2 8l4.2 4.2-1.1 1.1L5 8z"/></svg></button>
         <button class="ghost icon" id="fnNext" type="button" aria-label="Next function" title="Next function (J)"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.7 2.7 4.6 3.8 8.8 8l-4.2 4.2 1.1 1.1L11 8z"/></svg></button>

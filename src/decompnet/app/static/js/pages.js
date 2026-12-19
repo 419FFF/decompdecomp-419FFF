@@ -256,7 +256,16 @@ async function showSettingsPage() {
   $("setAgents").innerHTML = `
     <label class="field"><span>Functions per agent session (a fresh session keeps the agent's context small)</span><input id="perSession" type="number" min="1" max="20" value="${st.settings.per_session}"></label>
     <label class="field"><span>Budget: stop helper agents when a project's agents report this much for their tokens (US dollars, the agents' own estimate, not a bill; 0 = no limit)</span><input id="budgetSet" type="number" min="0" step="0.5" value="${st.settings.budget_usd || 0}"></label>
-    <label class="check"><input type="checkbox" id="autopilotSet" ${st.settings.autopilot !== false ? "checked" : ""}><span><b>Autopilot after each import</b>: try every function's machine draft first, so free matches cost no agent time.</span></label>`;
+    <label class="check"><input type="checkbox" id="autopilotSet" ${st.settings.autopilot !== false ? "checked" : ""}><span><b>Autopilot after each import</b>: try every function's machine draft first, so free matches cost no agent time.</span></label>
+    <label class="field"><span>Find better compiler settings: files tested at once (DS, GameCube/Wii and Xbox projects)</span><input id="compareWorkers" type="number" min="1" max="128" step="1" required value="${esc(st.settings.compiler_test_workers ?? 4)}">
+      <small class="muted">Each worker tests in its own temporary copy of the project (about the project's size in disk space), so builds run side by side. 1 tests one file at a time in the project itself. More than your processor cores rarely helps.</small></label>
+    <label class="field"><span>Folder for the workers' copies (leave empty for the system's temporary folder, e.g. D:\\Decomp-workers)</span><input id="compareFolder" type="text" spellcheck="false" placeholder="D:\\Decomp-workers" value="${esc(st.settings.compiler_test_folder || "")}">
+      <small class="muted">Needs about the project's size times the worker count in free space. The copies are deleted when a run ends.</small></label>
+    <label class="check"><input id="autoDeep" type="checkbox"${st.settings.auto_deep_permute ? " checked" : ""}><span><b>Deep permute released functions automatically</b><small>Each function an agent gives back unmatched gets one deep search, closest first, with the time limit and count below. No AI tokens.</small></span></label>
+    <label class="field"><span>Deep Autopilot: functions searched at once</span><input id="deepAutopilotParallel" type="number" min="1" max="${esc(st.settings.deep_autopilot_parallel_max ?? 1)}" step="1" required value="${esc(st.settings.deep_autopilot_parallel ?? 1)}">
+      <small class="muted">Up to ${esc(st.settings.deep_autopilot_parallel_max ?? 1)} on this computer (the app's background workers, less one kept free). Beyond 2 or 3 the gain is small. Applies to the next run.</small></label>
+    <label class="field"><span>Deep Autopilot time limit (minutes per function)</span><input id="deepAutopilotMinutes" type="number" min="1" max="120" step="1" required value="${esc(st.settings.deep_autopilot_minutes ?? 1)}">
+      <small class="muted">Applies to the next Deep Autopilot run. It works through unmatched functions with saved, scored code, without using an AI model.</small></label>`;
   const theme = savedTheme();
   $("setComputer").innerHTML = `
     <div class="field"><span>Appearance</span><div class="seg" id="themeSeg">${THEMES.map(([k, l]) => `<button type="button" data-theme="${k}" class="${theme === k ? "on" : ""}">${l}</button>`).join("")}</div></div>
@@ -304,6 +313,20 @@ async function showSettingsPage() {
   };
   $("perSession").onchange = () => save({ per_session: Number($("perSession").value) }, "Saved.");
   $("autopilotSet").onchange = () => save({ autopilot: $("autopilotSet").checked }, "Saved.");
+  $("compareWorkers").onchange = (event) => {
+    const input = event.currentTarget;
+    if (input.reportValidity()) save({ compiler_test_workers: input.valueAsNumber }, "Worker count saved.");
+  };
+  $("compareFolder").onchange = () => save({ compiler_test_folder: $("compareFolder").value.trim() }, "Folder saved.");
+  $("autoDeep").onchange = () => save({ auto_deep_permute: $("autoDeep").checked }, "Saved.");
+  $("deepAutopilotParallel").onchange = (event) => {
+    const input = event.currentTarget;
+    if (input.reportValidity()) save({ deep_autopilot_parallel: input.valueAsNumber }, "Deep Autopilot parallelism saved.");
+  };
+  $("deepAutopilotMinutes").onchange = (event) => {
+    const input = event.currentTarget;
+    if (input.reportValidity()) save({ deep_autopilot_minutes: input.valueAsNumber }, "Deep Autopilot limit saved.");
+  };
   $("budgetSet").onchange = () => save({ budget_usd: Number($("budgetSet").value) || 0 }, "Budget saved.");
 }
 

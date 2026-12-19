@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from collections import OrderedDict
 
 from ..network import NetworkError
@@ -20,6 +22,11 @@ from .permute import Permuter, State
 # Its own worker, not the automatic permuter's "permuter" (network.MACHINE_AGENTS): sharing that name, a claim the
 # automatic permuter took between this search's turns looked like the search's own, and ended it (#244).
 AGENT = "deep-permuter"
+AUTOPILOT = "deep-autopilot"
+DEFAULT_AUTOPILOT_MINUTES = 1
+DEFAULT_AUTOPILOT_PARALLEL = 2
+MAX_MINUTES = 120
+MAX_VARIANTS = 1_000_000
 
 
 def max_searches() -> int:
@@ -33,10 +40,14 @@ class SearchLimit(Exception):
     pass
 
 
+def validate_minutes(minutes: int) -> None:
+    if isinstance(minutes, bool) or not isinstance(minutes, int) or not 1 <= minutes <= MAX_MINUTES:
+        raise NetworkError(f"Choose a time limit from 1 to {MAX_MINUTES} minutes.")
+
+
 def validate(net, slug: str, name: str, minutes: int, max_variants: int):
-    if isinstance(minutes, bool) or not isinstance(minutes, int) or not 1 <= minutes <= 120:
-        raise NetworkError("Choose a time limit from 1 to 120 minutes.")
-    if isinstance(max_variants, bool) or not isinstance(max_variants, int) or not 1 <= max_variants <= 1_000_000:
+    validate_minutes(minutes)
+    if isinstance(max_variants, bool) or not isinstance(max_variants, int) or not 1 <= max_variants <= MAX_VARIANTS:
         raise NetworkError("Choose a variant limit from 1 to 1,000,000.")
     proj = net.project_row(slug)
     fn = net._function(name, slug)
@@ -257,3 +268,127 @@ def _run(net, slug: str, name: str, minutes: int, max_variants: int, log):
     log(f"{reason}: {search.tested} candidates tested; verified improvements were saved immediately.")
     return {"function": name, "reason": reason, "tested": search.tested,
             "matched": current["status"] == "matched", "best_score": current["best_score"]}
+
+
+def autopilot_queue(net, slug: str):
+    """Snapshot the functions a manual search could start on now, in stable project order."""
+    proj = net.project_row(slug)
+    if slug in net.links:
+        raise NetworkError("Run Deep Autopilot on the room host's project.")
+    if why := net.project_missing(proj):
+        raise NetworkError(why)
+    rows = net.store.all(
+        "SELECT id, name FROM functions WHERE project_id=? AND status='open' "
+        "AND best_score IS NOT NULL AND best_source != '' AND NOT EXISTS "
+        "(SELECT 1 FROM claims WHERE function_id=functions.id AND expires_at>?) ORDER BY id",
+        proj["id"], time.time())
+    return proj["id"], rows
+
+
+def max_parallel() -> int:
+    """How many functions Deep Autopilot may search at once: the shared pool's workers, less the one left for the
+    automatic permuter and the drafts (see max_searches)."""
+    return max(1, workers.WORKERS - 1)
+
+
+def validate_parallel(value):
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= max_parallel():
+        raise NetworkError(f"Choose from 1 to {max_parallel()} functions at once.")
+    return value
+
+
+def run_autopilot(net, slug: str, project_id: int, queue, minutes: int, log, parallel: int = 1):
+    """Run independent searches, up to `parallel` at once. Each gets a fresh clock and the same judge as a manual search."""
+    parallel = max(1, min(int(parallel or 1), max_parallel(), len(queue) or 1))
+    counts = dict(total=len(queue), processed=0, matched=0, improved=0, skipped=0, tested=0,
+                  minutes=minutes, last_skip=None, parallel=parallel)
+    lock = threading.Lock()
+    active = {}  # function name -> seconds left (None until its search reports)
+
+    def report(function_progress=None):
+        with lock:
+            names = list(active)
+            left = [v for v in active.values() if v is not None]
+            log.progress(counts | {"current": ", ".join(names) if names else None,
+                                   "seconds_left": max(left) if left and len(left) == len(names) else None})
+
+    report()
+    log(f"Deep Autopilot queued {len(queue)} functions, with up to {minutes} minutes per function"
+        f"{f', {parallel} at once' if parallel > 1 else ''}.")
+    todo = iter(queue)
+    todo_lock = threading.Lock()
+    stop = threading.Event()
+
+    def one(row):
+        log.check_cancel()
+        project = net.project_row(slug)
+        if project["id"] != project_id or slug in net.links:
+            raise NetworkError("The project changed. Start Deep Autopilot again on the current local project.")
+        if why := net.project_missing(project):
+            raise NetworkError(why)
+        fn = net.store.one("SELECT name FROM functions WHERE project_id=? AND id=?", project_id, row["id"])
+        name = fn["name"] if fn else row["name"]
+        with lock:
+            active[name] = None
+        report()
+
+        def quiet(_line):
+            # The underlying search reports every 25 trials. Don't accumulate those lines for an entire game.
+            log.check_cancel()
+
+        quiet.check_cancel = log.check_cancel
+        starting_score = [None]
+
+        def function_progress(values, name=name):
+            starting_score[0] = values.get("starting_score")
+            with lock:
+                active[name] = values.get("seconds_left")
+            report()
+
+        quiet.progress = function_progress
+        try:
+            try:
+                if fn is None:
+                    raise NetworkError("The function or its saved candidate is no longer available.")
+                result = run(net, slug, name, minutes, MAX_VARIANTS, quiet)
+            except NetworkError as error:
+                with lock:
+                    counts["skipped"] += 1
+                    counts["last_skip"] = f"{name}: {error}"
+            else:
+                with lock:
+                    counts["matched"] += int(result["matched"])
+                    counts["improved"] += int(not result["matched"] and starting_score[0] is not None
+                                              and result["best_score"] is not None
+                                              and result["best_score"] < starting_score[0])
+                    counts["tested"] += result["tested"]
+        finally:
+            with lock:
+                active.pop(name, None)
+                counts["processed"] += 1
+            report()
+
+    def loop():
+        while not stop.is_set():
+            with todo_lock:
+                row = next(todo, None)
+            if row is None:
+                return
+            try:
+                one(row)
+            except BaseException:
+                stop.set()  # a cancel or a changed project ends every lane
+                raise
+
+    with ThreadPoolExecutor(parallel, thread_name_prefix="autopilot") as lanes:
+        futures = [lanes.submit(loop) for _ in range(parallel)]
+        failure = None
+        for future in futures:
+            try:
+                future.result()
+            except BaseException as error:  # noqa: BLE001 - keep the first, let the others finish stopping
+                failure = failure or error
+    if failure:
+        raise failure
+    log(f"Deep Autopilot finished: {counts['matched']} matched, {counts['improved']} improved, {counts['skipped']} skipped.")
+    return counts

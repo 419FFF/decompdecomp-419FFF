@@ -16,6 +16,7 @@ from ... import consoles, hostenv, toolchains
 from ...forks.project import SCOPES
 from ...network import NetworkError
 from .. import deep_permuter, saves
+from ..support import DEFAULT_COMPARE_WORKERS
 from ..engine import parse_ranges
 from . import App
 
@@ -44,6 +45,25 @@ def register(app: App) -> None:
                 return fail(e)
         return handler
 
+    def deep_job(slug, kind, name=None):
+        with jobs._lock:
+            return next((dict(job) for job in reversed(jobs.jobs.values())
+                         if job["kind"] == kind and job.get("slug") == slug
+                         and (name is None or job.get("function") == name)), None)
+
+    def require_no_deep_autopilot(slug):
+        job = deep_job(slug, deep_permuter.AUTOPILOT)
+        if job and job["state"] == "running":
+            raise NetworkError("Stop Deep Autopilot before reimporting or removing this project.")
+
+    def deep_overview(slug, overview):
+        job = deep_job(slug, deep_permuter.AUTOPILOT)
+        if job:
+            overview["deep_autopilot"] = {key: job[key] for key in ("id", "state", "progress", "error")}
+            overview["deep_autopilot"]["stopping"] = jobs.cancel_events[job["id"]].is_set()
+        overview["can_deep_autopilot"] = slug not in net.links
+        return overview
+
     def p_overview(slug, request, data):
         settings.data["last_project"] = slug
         net.progress.touch(slug)  # its page is open: an editor's edit in its folder is saved within a second
@@ -51,12 +71,13 @@ def register(app: App) -> None:
         overview = net.overview(slug)
         if not overview.get("missing"):
             net.warm_briefs_soon(slug)  # the project is open: agents' first briefs come next
-        return overview
+        return deep_overview(slug, overview)
 
     def p_live(slug, request, data):
         q = request.query_params
         net.progress.touch(slug)  # its page is open (this is its poll): Progress.hot
         out = net.live(slug, int(q.get("e", 0) or 0), int(q.get("a", 0) or 0))
+        deep_overview(slug, out["overview"])
         try:
             since = json.loads(q.get("s") or "{}")
         except ValueError:
@@ -140,6 +161,7 @@ def register(app: App) -> None:
             raise NetworkError("choose a game for the same console as this project")
         if net.surveys.get(slug, {}).get("state") == "running":
             raise NetworkError("wait for the compiler survey to finish before reimporting this game")
+        require_no_deep_autopilot(slug)
         manager.stop_project(slug)
         net.stop_autopilot(slug)
         net.twins.stop(slug)
@@ -169,10 +191,18 @@ def register(app: App) -> None:
         if request.method == "POST" and data.get("find_better_settings"):
             options = {key: data.get(key, default) for key, default in (
                 ("flags_only", False), ("used_profiles_only", False),
-                ("untested_only", True), ("auto_apply", False))}
+                ("untested_only", True), ("auto_apply", False), ("apply_best", False))}
+            options["workers"] = settings.data.get("compiler_test_workers", DEFAULT_COMPARE_WORKERS)
+            options["folder"] = settings.data.get("compiler_test_folder", "")
+            function = data.get("function") or ""
+            if not isinstance(function, str):
+                raise NetworkError("Choose a function.")
+            options["function"] = function
             with jobs._lock:
                 existing = comparison_jobs.get(slug)
                 if existing and jobs.jobs.get(existing, {}).get("state") == "running":
+                    if function:
+                        raise NetworkError("A compiler comparison is already running: stop it or wait for it first.")
                     return {"job": existing}
                 jid = jobs.start("compiler settings comparison", lambda log:
                                  net.find_better_compiler_settings(slug, log=log, **options))
@@ -191,6 +221,7 @@ def register(app: App) -> None:
         return {"ok": why is None, "message": why}
 
     def p_delete(slug, request, data):
+        require_no_deep_autopilot(slug)
         manager.forget_project(slug)  # (it stopped every project's helpers)
         proj = net.project_row(slug)
         net.knowledge.forget(slug)
@@ -300,30 +331,49 @@ def register(app: App) -> None:
             net.start_autopilot(slug)
         return net.overview(slug)
 
-    def p_deep_permuter(slug, request, data):
-        if request.method == "GET":
-            name = request.query_params.get("name", "")
-            latest = next((job for job in reversed(list(jobs.jobs.values())) if job["kind"] == "deep-permuter"
-                           and job.get("slug") == slug and job.get("function") == name), None)
-            return {"job": latest["id"] if latest and latest["state"] == "running" else None, "last": latest}
-        name = str(data.get("name", ""))
-        minutes = data.get("minutes", 10)
-        variants = data.get("variants", 500)
+    def start_deep_job(slug, kind, name, prepare):
+        # A batch and a manual search share the cap and may not compete for the same project.
         with jobs._lock:
-            running = [job for job in jobs.jobs.values() if job["kind"] == "deep-permuter"
+            running = [job for job in jobs.jobs.values() if job["kind"] in (deep_permuter.AGENT, deep_permuter.AUTOPILOT)
                        and job["state"] == "running"]
-            active = next((job for job in running if job.get("slug") == slug and job.get("function") == name), None)
+            active = next((job for job in running if job.get("slug") == slug), None)
             if active:
-                return {"job": active["id"]}
-            if any(job.get("slug") == slug for job in running):
-                raise NetworkError("Another function is being deep permuted in this project; stop it or wait for it to finish.")
+                if active["kind"] == kind and active.get("function") == name:
+                    return {"job": active["id"]}
+                if active["kind"] == deep_permuter.AGENT:
+                    raise NetworkError("Another function is being deep permuted in this project; stop it or wait for it to finish.")
+                raise NetworkError("Deep Autopilot is running in this project; stop it or wait for it to finish.")
             if len(running) >= deep_permuter.max_searches():
                 raise NetworkError(f"{len(running)} deep {'search is' if len(running) == 1 else 'searches are'} "
                                    "already running, as many as this computer runs at once. Wait for one to finish.")
-            deep_permuter.validate(net, slug, name, minutes, variants)
-            jid = jobs.start("deep-permuter", lambda log: deep_permuter.run(net, slug, name, minutes, variants, log))
+            jid = jobs.start(kind, prepare())
             jobs.jobs[jid].update({"slug": slug, "function": name})
         return {"job": jid}
+
+    def p_deep_permuter(slug, request, data):
+        if request.method == "GET":
+            latest = deep_job(slug, deep_permuter.AGENT, request.query_params.get("name", ""))
+            return {"job": latest["id"] if latest and latest["state"] == "running" else None, "last": latest}
+        name = str(data.get("name", ""))
+        minutes, variants = data.get("minutes", 10), data.get("variants", 500)
+
+        def prepare():
+            deep_permuter.validate(net, slug, name, minutes, variants)
+            return lambda log: deep_permuter.run(net, slug, name, minutes, variants, log)
+
+        return start_deep_job(slug, deep_permuter.AGENT, name, prepare)
+
+    def p_deep_autopilot(slug, request, data):
+        def prepare():
+            minutes = settings.data.get("deep_autopilot_minutes", deep_permuter.DEFAULT_AUTOPILOT_MINUTES)
+            deep_permuter.validate_minutes(minutes)
+            project_id, queue = deep_permuter.autopilot_queue(net, slug)
+            if not queue:
+                raise NetworkError("No eligible functions. Deep Autopilot needs an unmatched, unclaimed function with saved, scored C.")
+            parallel = settings.data.get("deep_autopilot_parallel", deep_permuter.DEFAULT_AUTOPILOT_PARALLEL)
+            return lambda log: deep_permuter.run_autopilot(net, slug, project_id, queue, minutes, log, parallel)
+
+        return start_deep_job(slug, deep_permuter.AUTOPILOT, None, prepare)
 
     def p_save(slug, request, data):
         """Save the project's work as plain files (app/saves.py): to its progress/ folder, or one the user picks."""
@@ -357,11 +407,13 @@ def register(app: App) -> None:
         "/api/recheck": (p_recheck, ["POST"]),
         "/api/autopilot": (p_autopilot, ["POST"]), "/api/instructions": (p_instructions, ["POST"]), "/api/title": (p_title, ["POST"]),
         "/api/deep-permuter": (p_deep_permuter, ["GET", "POST"]),
+        "/api/deep-autopilot": (p_deep_autopilot, ["POST"]),
         "/api/claim-order": (p_claim_order, ["POST"]),
         "/api/priority": (p_priority, ["POST"]), "/api/note": (p_note, ["POST"]), "/api/scope": (p_scope, ["POST"]),
         "/api/unanalysed": (p_unanalysed, ["POST"]),
         "/api/suggestion": (p_suggestion, ["POST"]), "/api/boundary": (p_boundary, ["POST"]),
         "/api/stats": (lambda s, r, d: net.stats(s), ["GET"]),
+        "/api/recentmatches": (lambda s, r, d: net.recent_model_matches(s, r.query_params.get("last")), ["GET"]),
         "/api/compilermap": (p_compilermap, ["GET", "POST"]),
     }
     for path, (fn, methods) in routes.items():

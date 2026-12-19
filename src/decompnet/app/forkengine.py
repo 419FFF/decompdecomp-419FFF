@@ -62,6 +62,7 @@ from ..network import (
 from ..rom import RomError
 from ..scoring import percent_text
 from ..textedit import replace_once
+from . import crossref, pending
 
 _REPO = re.compile(r"^(https://(github\.com|gitlab\.com|codeberg\.org|git\.[\w.-]+)/[\w.-]+/[\w.-]+?)(\.git)?/?$")
 # A match has to come from C/C++: no inline assembly, asm functions, asm includes or embedded binaries.
@@ -149,6 +150,46 @@ def scaled(fuzzy: float | None, n_insns: int) -> int:
     if fuzzy is None:
         return n_insns * 100
     return 0 if fuzzy >= 100 else max(1, round((1 - fuzzy / 100) * n_insns * 100))
+
+
+def profile_trials_in(fp: ForkProject, console, source: str, profiles, step=lambda n: None):
+    """The trials of ForkEngine.file_profile_trials in a project nobody else uses (a private copy of it: no locks, no
+    cached scores): the file's own scores, and each profile's ({} when the file doesn't build with it). The copy's
+    settings are the file's own again at the end."""
+    own = console.file_compiler(fp, source)
+    own_flags = console.file_flags(fp, source)
+    units = fp.units_for(source)
+    if own is None or not units:
+        raise NetworkError(f"{source} isn't a source file whose compiler this project lets you choose")
+
+    def measure() -> dict[str, float]:
+        got: dict[str, float] = {}
+        for u in units:
+            if fp.build_unit(u)[0]:
+                try:
+                    got.update(fp.diff(u, None).unit_scores)
+                except (ObjdiffError, ForkError):
+                    pass
+        return got
+
+    before = measure()
+    out: dict = {}
+    try:
+        for n, (compiler, flags) in enumerate(profiles, 1):
+            flags = tuple(flags)
+            if compiler == own and (own_flags is None or flags == tuple(own_flags)):
+                out[(compiler, flags)] = before
+            else:
+                console.set_file_compiler(fp, source, compiler)
+                if own_flags is not None:
+                    console.set_file_flags(fp, source, list(flags))
+                out[(compiler, flags)] = measure()
+            step(n)
+    finally:
+        console.set_file_compiler(fp, source, own)
+        if own_flags is not None:
+            console.set_file_flags(fp, source, list(own_flags))
+    return before, out
 
 
 class _TreeLock:
@@ -730,6 +771,7 @@ class ForkEngine:
         if not self.is_fork(proj):
             raise NetworkError(f"{slug} isn't a fork")
         cfg = json.loads(proj["config"])
+        pending.recover(Path(proj["root"]))  # a draft a stopped compile left in a source file
         return proj, ForkProject(Path(proj["root"]), cfg.get("platform") or ""), cfg
 
     def _save_cfg(self, proj, cfg: dict) -> None:
@@ -2927,6 +2969,7 @@ class ForkEngine:
         if why and not unit.complete:
             lines += ["", f"### {unit.source} didn't link yet (file_status shows its data)", why]
         lines += self.net.dependency_brief(fn)
+        lines += crossref.lines(self.net, proj, fn)
         best = fn["best_score"] if fn["status"] != "matched" else None
         best_text = (f"{percent_text(max(0.0, 100.0 * (1 - best / (fn['n_insns'] * 100))))} (score {best})"
                      if best is not None and fn["n_insns"] else "")
@@ -3399,7 +3442,8 @@ class ForkEngine:
             raise NetworkError(f"unit {unit.name} has no source file, so there's nowhere to write it")
         symbol = meta.get("symbol") or fn["name"]
         linked = unit.complete and fp.linkable()  # the game is built from this file: changes must keep it identical
-        with self._tree(proj).exclusive() if linked else self._tree(proj).shared(), self._unit_lock(proj, unit.name):
+        with self._tree(proj).exclusive() if linked else self._tree(proj).shared(), self._unit_lock(proj, unit.name), \
+                pending.guard(fp.root) as draft:
             code, after, path, before = self._place(proj, fp, unit, fn, source, names, comment, prelude)
             with self.net.store.tx() as db:  # claim bookkeeping, as for ROM projects
                 self.net._expire_claims(db)
@@ -3455,6 +3499,7 @@ class ForkEngine:
                         p.write_text(t, encoding="utf-8")
 
             committed = [unit.source, *(p.relative_to(fp.root).as_posix() for p in renamed)]
+            draft.hold(fp.root, path, after)
             _rewrite(path, after)
 
             def remembered(text: str, score: int | None, kept: bool = True) -> str:
@@ -3565,6 +3610,8 @@ class ForkEngine:
                                   f"{best}), so {unit.source} keeps what it had; your attempt is recorded.\n"
                                   f"{d.render()}", score)
                 return {"text": text + stall, "score": score, "matched": False, "percent": pct}
+            if not was_matched:
+                draft.keep()  # this variant stays in the file
             self._keep_scores(proj, unit, after, d.unit_scores)
             self._hold(fn, code if d.literals else None)
             if was_matched:  # a rewrite of a matched function must keep matching
@@ -3572,10 +3619,12 @@ class ForkEngine:
                     self.net._record(fn, agent, score, code, 0)
                 if not matched:
                     undo()
+                    draft.keep()
                     why = "loads other constants" if d.literals else f"is {percent_text(pct)}"
                     return {"text": f"❌ {fn['name']} already matches; your version {why}, so the matching one was "
                                     "kept. Call claim_function for a function that still needs work.",
                             "score": score, "matched": False}
+                draft.keep()
                 self._commit_paths(proj, fp, committed, f"Tidy {meta.get('demangled') or symbol} (still matches)\n\n"
                                                         f"Edited by {agent.name} with decompdecomp.")
                 return {"text": f"✅ {fn['name']} still matches; your tidier version is committed.{_renamed_note(d)}",
@@ -4643,27 +4692,36 @@ class ForkEngine:
         self.net._update_cfg(slug, lambda c: c.update(compiler=compiler))
         return {"switched": len(sources) - len(stayed), "stayed": stayed[:20]}
 
-    def file_scores(self, slug: str, source: str, compiler: str) -> tuple[dict[str, float], dict[str, float]]:
-        """Every function of a source file, its match % built with the file's own compiler and with `compiler`, the
-        file keeping its own: the evidence of the compiler map's survey and range checks (app/filecompilers.py). The
-        second is empty when the file doesn't build with it."""
+    def file_scores(self, slug: str, source: str, compiler: str,
+                    flags: list[str] | None = None) -> tuple[dict[str, float], dict[str, float]]:
+        """Every function of a source file, its match % built with the file's own compiler and flags and with
+        `compiler` (and `flags`, where the console gives each file its own: Console.file_flags), the file keeping its
+        own: the evidence of the compiler map's survey and range checks (app/filecompilers.py) and of Find better
+        compiler settings (app/forkcompilertest.py). The second is empty when the file doesn't build with them."""
         proj, fp, cfg = self.get(slug)
         console = consoles.get(cfg.get("platform"))
         own = console.file_compiler(fp, source)
         units = fp.units_for(source)
         if own is None or not units:
             raise NetworkError(f"{source} isn't a source file whose compiler this project lets you choose")
+        own_flags = console.file_flags(fp, source)
+        if flags is not None and own_flags is None:
+            raise NetworkError(f"{source}: this project's build sets its flags itself")
         text = (fp.root / source).read_text(errors="replace", encoding="utf-8")
         with self._tree(proj).exclusive(), self._units_locked(proj, [u.name for u in units]):
             before: dict[str, float] = {}
             for u in units:
                 before.update(self._baseline(proj, fp, u, text)[0] or {})
-            if compiler == own:
+            new_flags = None if flags is None or list(flags) == list(own_flags) else list(flags)
+            if compiler == own and new_flags is None:
                 return before, before
             after: dict[str, float] = {}
             try:
                 with self._build_locks[proj["id"]]:  # (a build reads the map)
-                    console.set_file_compiler(fp, source, compiler)
+                    if compiler != own:
+                        console.set_file_compiler(fp, source, compiler)
+                    if new_flags is not None:
+                        console.set_file_flags(fp, source, new_flags)
                 for u in units:
                     if self._build_unit(proj, fp, u)[0]:
                         try:
@@ -4672,15 +4730,69 @@ class ForkEngine:
                             pass
             finally:
                 with self._build_locks[proj["id"]]:
-                    console.set_file_compiler(fp, source, own)
+                    if compiler != own:
+                        console.set_file_compiler(fp, source, own)
+                    if new_flags is not None:
+                        console.set_file_flags(fp, source, list(own_flags))
                 for u in units:
                     self._build_unit(proj, fp, u)  # the file's objects are its own compiler's again
         return before, after
 
-    def set_file_compiler_by_hand(self, slug: str, source: str, compiler: str) -> None:
-        """The user's choice of a source file's compiler (the project's Settings), kept only when every function of
-        the file that matched still matches with it: the rule try_compiler's switches follow. What matches with it
-        now is a match like any other."""
+    def file_profile_trials(self, slug: str, source: str, profiles: list[tuple[str, tuple[str, ...]]],
+                            step=lambda n: None):
+        """file_scores for many (compiler, flags) at once: the file's own scores, and each profile's ({} when the file
+        doesn't build with it), in one go: the tree and the file are taken once, and the file's objects are put
+        back by one build at the end, not one per profile (half the builds of asking each alone). `step(n)` is called
+        after each profile (progress, cancelling: whatever it raises, the file's own settings come back)."""
+        proj, fp, cfg = self.get(slug)
+        console = consoles.get(cfg.get("platform"))
+        own = console.file_compiler(fp, source)
+        units = fp.units_for(source)
+        if own is None or not units:
+            raise NetworkError(f"{source} isn't a source file whose compiler this project lets you choose")
+        own_flags = console.file_flags(fp, source)
+        text = (fp.root / source).read_text(errors="replace", encoding="utf-8")
+        out: dict[tuple[str, tuple[str, ...]], dict[str, float]] = {}
+        with self._tree(proj).exclusive(), self._units_locked(proj, [u.name for u in units]):
+            before: dict[str, float] = {}
+            for u in units:
+                before.update(self._baseline(proj, fp, u, text)[0] or {})
+            touched = False
+            try:
+                for n, (compiler, flags) in enumerate(profiles, 1):
+                    flags = tuple(flags)
+                    if compiler == own and (own_flags is None or flags == tuple(own_flags)):
+                        out[(compiler, flags)] = before  # (the file's own: already measured)
+                        step(n)
+                        continue
+                    touched = True
+                    with self._build_locks[proj["id"]]:  # (a build reads the map)
+                        console.set_file_compiler(fp, source, compiler)
+                        if own_flags is not None:
+                            console.set_file_flags(fp, source, list(flags))
+                    got: dict[str, float] = {}
+                    for u in units:
+                        if self._build_unit(proj, fp, u)[0]:
+                            try:
+                                got.update(fp.diff(u, None).unit_scores)
+                            except (ObjdiffError, ForkError):
+                                pass
+                    out[(compiler, flags)] = got
+                    step(n)
+            finally:
+                if touched:
+                    with self._build_locks[proj["id"]]:
+                        console.set_file_compiler(fp, source, own)
+                        if own_flags is not None:
+                            console.set_file_flags(fp, source, list(own_flags))
+                    for u in units:
+                        self._build_unit(proj, fp, u)  # the file's objects are its own settings' again
+        return before, out
+
+    def set_file_compiler_by_hand(self, slug: str, source: str, compiler: str, flags: list[str] | None = None) -> None:
+        """The user's choice of a source file's compiler (the project's Settings), or of its compiler and flags
+        (Find better compiler settings), kept only when every function of the file that matched still matches with
+        it: the rule try_compiler's switches follow. What matches with it now is a match like any other."""
         proj, fp, cfg = self.get(slug)
         console = consoles.get(cfg.get("platform"))
         own = console.file_compiler(fp, source)
@@ -4689,13 +4801,21 @@ class ForkEngine:
             raise NetworkError(f"{source} isn't a source file whose compiler this project lets you choose")
         if compiler not in {c.id for c in console.project_compilers(fp)}:
             raise NetworkError(f"{compiler!r} isn't one of this project's compilers")
-        if compiler == own:
+        own_flags = console.file_flags(fp, source)
+        if flags is not None and own_flags is None:
+            raise NetworkError(f"{source}: this project's build sets its flags itself")
+        new_flags = None if flags is None or list(flags) == list(own_flags) else list(flags)
+        if compiler == own and new_flags is None:
             return
         text = (fp.root / source).read_text(errors="replace", encoding="utf-8")
         with self._tree(proj).exclusive(), self._units_locked(proj, [u.name for u in units]):
             before = {u.name: self._baseline(proj, fp, u, text)[0] or {} for u in units}
+            changed: list[str] = []
             with self._build_locks[proj["id"]]:
-                rel = console.set_file_compiler(fp, source, compiler)
+                if compiler != own:
+                    changed.append(console.set_file_compiler(fp, source, compiler))
+                if new_flags is not None:
+                    changed.append(console.set_file_flags(fp, source, new_flags))
             after, broken = {}, []
             for u in units:
                 ok, log = self._build_unit(proj, fp, u)
@@ -4707,13 +4827,18 @@ class ForkEngine:
                            if (pct or 0) >= 100 and (after[u.name].get(n) or 0) < 100]
             if broken or not all(after.values()):
                 with self._build_locks[proj["id"]]:
-                    console.set_file_compiler(fp, source, own)
+                    if compiler != own:
+                        console.set_file_compiler(fp, source, own)
+                    if new_flags is not None:
+                        console.set_file_flags(fp, source, list(own_flags))
                 for u in units:
                     self._build_unit(proj, fp, u)
                 why = (f"{', '.join(sorted(broken)[:8])} no longer match with it" if broken
                        else f"the file doesn't build with it:\n{_tail(log)}")
                 raise NetworkError(f"{source} stays with {own}: {why}")
-            self._commit(proj, fp, rel, f"Build {source} with {compiler}\n\nChosen in decompdecomp's project settings.")
+            for rel in dict.fromkeys(changed):
+                label = compiler if new_flags is None else f"{compiler} {' '.join(new_flags)}".strip()
+                self._commit(proj, fp, rel, f"Build {source} with {label}\n\nChosen in decompdecomp's project settings.")
             self.net.bump_generation(proj["id"])  # (the file's compiler: earlier compiles aren't repeats any more)
             for u in units:
                 self._keep_scores(proj, u, text, after[u.name])

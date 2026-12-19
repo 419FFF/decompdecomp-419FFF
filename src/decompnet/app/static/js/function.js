@@ -77,6 +77,8 @@ async function refreshFn(first) {
     fnBadge(d);
     $("fnSetAside").hidden = d.status !== "open";
     $("fnActionsMenu").hidden = d.status !== "open";
+    $("fnCompare").hidden = S.ov.kind === "fork" && !(S.ov.compilers || []).length;
+    $("fnCompare").onclick = () => { $("fnActionsMenu").open = false; compareOneFunction(d.name); };
     $("fnSetAside").onclick = async () => {
       $("fnActionsMenu").open = false;
       const why = prompt(`Why does no C make ${d.name}? (optional: agents and you read it on its page)`, "hand-written assembly");

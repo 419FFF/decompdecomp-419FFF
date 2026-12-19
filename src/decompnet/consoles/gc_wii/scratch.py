@@ -39,6 +39,7 @@ from decompnet.hostenv import NO_WINDOW
 from ... import toolchains
 from ...forks import dtksplits
 from ...forks.project import ForkError, ForkProject, mark_ninja_stale
+from ...fsutil import replace_file
 from ...limits import capped
 from . import GAMECUBE, WII
 
@@ -383,7 +384,7 @@ def _write(path: Path, text: str) -> None:
     tmp = path.with_suffix(".tmp")
     with open(tmp, "w", encoding="utf-8", newline="") as f:
         f.write(text)
-    tmp.replace(path)
+    replace_file(tmp, path)
     if path.name == "configure.py":
         mark_ninja_stale(path.parent, path)
 

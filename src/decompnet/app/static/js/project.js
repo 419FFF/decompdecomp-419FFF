@@ -324,6 +324,7 @@ function renderStats(ov) {
   $("pctSub").textContent = (ov.bytes ? `${bytes(ov.matched_bytes)} of ${bytes(codeBytes(ov))}` : "") + linkedText(ov) + (S.today ? ` · ${S.today} matched today` : "");
   $("fnCount").textContent = `${ov.matched.toLocaleString()} / ${cFunctions(ov).toLocaleString()}`;
   renderAutopilot(ov);
+  renderDeepAutopilot(ov);
   renderSteering(ov);
   if (exportOpen()) renderSource(ov);
   renderCompilerNotice(ov);
@@ -396,6 +397,36 @@ function fnCounts() {
   return c;
 }
 
+/* "Who matched what", Recent: each model's matches within its latest N attempts (N is remembered). */
+const boardLast = () => { try { return Number(localStorage.getItem("boardLast")) || 100; } catch { return 100; } };
+async function loadRecentBoard() {
+  const slug = S.slug, last = boardLast();
+  let data;
+  try { data = await api(`/api/recentmatches?slug=${encodeURIComponent(slug)}&last=${last}`); } catch { return; }
+  if (slug !== S.slug || !S.boardRecent || last !== boardLast()) return;  // switched while loading
+  $("board").innerHTML = data.models.length ? data.models.map((r) => `<li><span class="who">${esc(r.model)}</span><span class="grow"></span>
+      <span class="mono small"><b class="ok">${r.matched.toLocaleString()}</b> matched in ${plural(r.attempts, "attempt")} · ${Math.round((100 * r.matched) / r.attempts)}%</span></li>`).join("")
+    : `<li class="muted small">No attempts yet.</li>`;
+}
+$("boardRange").onclick = (event) => {
+  const button = event.target.closest("button[data-range]");
+  if (!button) return;
+  S.boardRecent = button.dataset.range === "recent";
+  for (const b of $("boardRange").children) {
+    b.classList.toggle("on", b === button);
+    b.setAttribute("aria-checked", String(b === button));
+  }
+  $("boardLastBox").hidden = !S.boardRecent;
+  $("boardLast").value = boardLast();
+  renderOverview();
+};
+$("boardLast").onchange = () => {
+  const input = $("boardLast");
+  if (!input.value || !input.reportValidity()) return;
+  try { localStorage.setItem("boardLast", input.value); } catch { /* storage off: the default stays */ }
+  loadRecentBoard();
+};
+
 /* The overview's numbers: function states, pace, who matched what, recent matches. */
 function renderOverview() {
   if (!S.ov || S.tab !== "overview") return;
@@ -415,7 +446,8 @@ function renderOverview() {
     $("paceNum").textContent = `${ph[23]}`;
     $("paceBars").innerHTML = ph.map((n, i) => `<rect x="${i * 10 + 1}" y="${28 - Math.max(n ? 3 : 1, (26 * n) / max)}" width="8" height="${Math.max(n ? 3 : 1, (26 * n) / max)}" rx="1.5" class="${n ? "on" : ""}"><title>${n} matched ${23 - i ? `${23 - i} h ago` : "this hour"}</title></rect>`).join("");
     $("paceSub").textContent = `matched in the last hour · ${plural(st.compiles_last_hour, "compile")}` + (steady && togo > 0 ? ` · ≈\u00a0${duration(togo / last3)} to go at this pace` : "");
-    $("board").innerHTML = st.agents.length ? st.agents.slice(0, 8).map((r) => `<li><span class="who">${esc(r.agent)}</span><span class="grow"></span>
+    if (S.boardRecent) loadRecentBoard();
+    else $("board").innerHTML = st.agents.length ? st.agents.slice(0, 8).map((r) => `<li><span class="who">${esc(r.agent)}</span><span class="grow"></span>
         <span class="mono small">${r.matched ? `<b class="ok">${r.matched.toLocaleString()}</b> matched · ` : ""}${plural(r.compiles, "compile")}</span></li>`).join("")
       : `<li class="muted small">Nobody yet. Matches by agents, the autopilot and you show up here.</li>`;
   }

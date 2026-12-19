@@ -196,12 +196,20 @@ class CompilerMixin:
         return hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
 
     def find_better_compiler_settings(self, slug: str, log=print, *, flags_only=False,
-                                      used_profiles_only=False, untested_only=True, auto_apply=False) -> dict:
+                                      used_profiles_only=False, untested_only=True, auto_apply=False, workers: int = 1,
+                                      folder: str = "", apply_best=False, function: str = "") -> dict:
         """Compare saved C locally, persist results, and optionally apply each guarded improvement."""
-        if any(type(v) is not bool for v in (flags_only, used_profiles_only, untested_only, auto_apply)):
+        if any(type(v) is not bool for v in (flags_only, used_profiles_only, untested_only, auto_apply, apply_best)):
             raise NetworkError("Choose valid compiler comparison options.")
         if flags_only and used_profiles_only:
             raise NetworkError("Choose either flag variations or used profiles, not both.")
+        if self.fork_slug(slug):  # a project whose source files each have a compiler: DS, GameCube/Wii, Xbox/PC
+            from .. import forkcompilertest
+
+            return forkcompilertest.find_better(self, slug, log, flags_only=flags_only,
+                                                used_profiles_only=used_profiles_only,
+                                                untested_only=untested_only, auto_apply=auto_apply, workers=workers, folder=folder,
+                                                apply_best=apply_best, function=function)
         self._rom_only(slug, "the compiler comparison")
         proj = self._project(slug)
         cfg = self.cfg(proj)
@@ -209,6 +217,12 @@ class CompilerMixin:
                                                        used_profiles_only=used_profiles_only)
         rows = self.store.all("SELECT * FROM functions WHERE project_id=? AND status NOT IN ('matched','asm') "
                               "ORDER BY best_score IS NULL, best_score, id", proj["id"])
+        if function:
+            wanted = self._function(function, slug)
+            rows = [r for r in rows if r["id"] == wanted["id"]]
+            if not rows or not self._source_of(rows[0]):
+                raise NetworkError(f"{wanted['name']} needs to be unmatched, with saved C, to compare settings for it.")
+            untested_only = False
         prior = {r["function_id"]: r["input_digest"] for r in self.store.all(
             "SELECT t.function_id,t.input_digest FROM compiler_tests t JOIN functions f ON f.id=t.function_id "
             "WHERE f.project_id=?", proj["id"])} if untested_only else {}
@@ -280,7 +294,7 @@ class CompilerMixin:
                     if baseline is not None else f"{fn['name']}: best {best:.2f}% with {best_profile[0]} {' '.join(best_profile[1])}")
             if result["exact"]:
                 exact += 1
-            if auto_apply and best_profile and result["exact"]:
+            if best_profile and (apply_best or (auto_apply and result["exact"])):
                 progress({"phase": "applying", "function": fn["name"], "completed": index - 1,
                           "total": len(pending), "before": baseline, "best": best,
                           "improved": improved, "exact": exact, "skipped": skipped,
@@ -307,6 +321,10 @@ class CompilerMixin:
                 "improved": improved, "confirmed": exact, "applied_count": applied}
 
     def compiler_comparison_results(self, slug: str) -> list[dict]:
+        if self.fork_slug(slug):
+            from .. import forkcompilertest
+
+            return forkcompilertest.results(self, slug)
         proj = self._project(slug)
         rows = self.store.all("SELECT f.*,t.input_digest,t.completed_at,t.result FROM functions f "
                               "JOIN compiler_tests t ON t.function_id=f.id WHERE f.project_id=? "
@@ -322,6 +340,10 @@ class CompilerMixin:
 
     def apply_compiler_test_result(self, slug: str, function: str, toolchain: str, flags: list[str]) -> dict:
         """Apply a saved profile to one function only after validating inputs and the fresh byte comparison."""
+        if self.fork_slug(slug):
+            from .. import forkcompilertest
+
+            return forkcompilertest.apply(self, slug, function, toolchain, flags)
         self._rom_only(slug, "applying compiler settings")
         proj = self._project(slug)
         fn = self._function(function, slug)

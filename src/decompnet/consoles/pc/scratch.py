@@ -57,6 +57,7 @@ from decompnet.hostenv import NO_WINDOW
 from ... import kits, toolchains, wine
 from ...arch import x86 as x86_arch
 from ...forks.project import ForkError, ForkProject, mark_ninja_stale
+from ...fsutil import replace_file
 from ...kits.visualcpp import VC14_BUILDS, VISUAL_STUDIO, product_name, rich_version
 from . import debuginfo
 
@@ -2572,7 +2573,7 @@ def file_compilers(root: Path, version: str) -> dict[str, str]:
 def _write_compilers(path: Path, found: dict[str, str]) -> None:
     tmp = path.with_suffix(".tmp")  # a build reading it meanwhile sees the old map or the new one, never half
     tmp.write_text(json.dumps(dict(sorted(found.items())), indent=2) + "\n", encoding="utf-8")
-    tmp.replace(path)
+    replace_file(tmp, path)
     if len(path.parents) > 2:
         mark_ninja_stale(path.parents[2], path)
 

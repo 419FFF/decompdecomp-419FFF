@@ -22,6 +22,10 @@ from ..agents.api import API_PRESETS, endpoint_entry
 from ..network import NetworkError
 from ..rom import RomError
 from .agents import PER_SESSION
+from .deep_permuter import AUTOPILOT, DEFAULT_AUTOPILOT_MINUTES, DEFAULT_AUTOPILOT_PARALLEL, max_parallel
+
+DEFAULT_COMPARE_WORKERS = 4  # Find better compiler settings: files tested at once, each in its own copy of the project
+MAX_COMPARE_WORKERS = 128
 
 MAX_DISC = 16 * 1024 * 1024 * 1024  # dual-layer DVD and then some
 
@@ -141,7 +145,8 @@ class Jobs:
                 logger.info("job %s %s done in %.0fs", kind, jid, time.time() - job["t"])
             except BaseException as e:  # noqa: BLE001  a job must end, whatever went wrong
                 if cancel.is_set():
-                    job["error"] = "Opening the saved project was cancelled."
+                    job["error"] = ("Deep Autopilot was stopped." if kind == AUTOPILOT
+                                    else "Opening the saved project was cancelled.")
                     job["state"] = "cancelled"
                     logger.info("job %s %s cancelled", kind, jid)
                     return
@@ -309,6 +314,12 @@ class Settings:
                                     for a in self.accounts()], "endpoints": eps, "api": eps[0] if eps else {},
                 "per_session": self.data.get("per_session", PER_SESSION), "last_project": self.data.get("last_project"),
                 "autopilot": self.data.get("autopilot", True), "budget_usd": self.data.get("budget_usd") or 0,
+                "deep_autopilot_minutes": self.data.get("deep_autopilot_minutes", DEFAULT_AUTOPILOT_MINUTES),
+                "deep_autopilot_parallel": min(self.data.get("deep_autopilot_parallel", DEFAULT_AUTOPILOT_PARALLEL), max_parallel()),
+                "auto_deep_permute": bool(self.data.get("auto_deep_permute")),
+                "deep_autopilot_parallel_max": max_parallel(),
+                "compiler_test_workers": self.data.get("compiler_test_workers", DEFAULT_COMPARE_WORKERS),
+                "compiler_test_folder": str(self.data.get("compiler_test_folder") or ""),
                 "auto_update": bool(self.data.get("auto_update")), "check_updates": self.data.get("check_updates", True) is not False,
                 "auto_compiler": bool(self.data.get("auto_compiler")),
                 "rom_library": str(self.data.get("rom_library") or ""),

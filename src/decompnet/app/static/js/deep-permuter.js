@@ -143,3 +143,50 @@ $("fnExpand").onclick = () => {
   $("fnExpand").title = expanded ? "Restore width" : "Expand function view";
   if (S.ftab === "history" && S.fnDetail) renderFnChart(S.fnDetail);
 };
+
+
+// Use the project's normal live poll, so leaving the overview doesn't stop the run and reopening it restores progress.
+const deepAutopilotRequests = new Set();
+
+function renderDeepAutopilot(ov) {
+  const box = $("deepAutopilot"), button = $("deepApBtn"), bar = $("deepApProgress");
+  const status = $("deepApStatus"), job = ov.deep_autopilot, p = job?.progress;
+  const active = job?.state === "running", stopping = job?.stopping && active;
+  box.hidden = !ov.can_deep_autopilot && !active;
+  box.classList.toggle("on", active);
+  const summary = p ? `${p.processed.toLocaleString()} / ${p.total.toLocaleString()} processed · ${p.matched} matched · ${p.improved} improved · ${p.skipped} skipped.` : "";
+  const limit = S.st?.settings?.deep_autopilot_minutes ?? 1;
+  const idle = `Searches unmatched, unclaimed functions with saved, scored code. Up to ${limit} min per function (Settings); no AI tokens.`;
+  const current = p?.current ? ` Now searching ${p.current}${p.seconds_left == null ? "…" : ` (${deepDuration(p.seconds_left)} left).`}` : "";
+  const state = active ? (stopping ? "Stopping…" : (summary || "Getting ready…") + current)
+    : job?.state === "cancelled" ? `Stopped. Verified improvements were kept. ${summary}`
+    : job?.state === "error" ? `${job.error} ${summary}` : job ? `Finished. ${summary} ${p?.last_skip ? `Last skip: ${p.last_skip}` : ""}` : idle;
+  if (status.textContent !== state) status.textContent = state;
+  bar.hidden = !job;
+  if (p) { bar.max = Math.max(1, p.total); bar.value = p.processed; }
+  else bar.removeAttribute("value");
+  button.disabled = stopping || deepAutopilotRequests.has(ov.slug);
+  button.textContent = active ? (stopping ? "Stopping…" : "Stop") : (job ? "Run again" : "Run Deep Autopilot");
+  button.onclick = async () => {
+    const slug = ov.slug;
+    if (slug !== S.slug || button.disabled) return;
+    deepAutopilotRequests.add(slug);
+    button.disabled = true;
+    try {
+      if (active) {
+        const { cancelled } = await api("/api/job/cancel", { method: "POST", body: { id: job.id } });
+        if (cancelled && S.slug === slug) job.stopping = true;
+      } else {
+        const { job: id } = await api("/api/deep-autopilot", { method: "POST", body: { slug } });
+        if (S.slug === slug && S.ov.deep_autopilot?.id !== id) {
+          S.ov.deep_autopilot = { id, state: "running" };
+        }
+      }
+    } catch (error) {
+      if (S.slug === slug) toast(esc(error.message), "err");
+    } finally {
+      deepAutopilotRequests.delete(slug);
+      if (S.slug === slug) renderDeepAutopilot(S.ov);
+    }
+  };
+}

@@ -467,6 +467,61 @@ def _calls(body: str, name: str):
         yield m.end(), at - 1, [a for a in args if a]
 
 
+def _without_bodies(known: str) -> str:
+    """`known` with comments out and every function's body a ";": what is declared for the whole file. A declaration
+    inside one function's body (where autopilot's drafts put theirs) isn't visible in the next."""
+    text = re.sub(r"/\*.*?\*/|//[^\n]*", "", known, flags=re.S)
+    out, at, start = [], 0, 0
+    opening = re.compile(r"\)\s*(?:const\s*)?\{")
+    while m := opening.search(text, at):
+        depth, end = 1, m.end()
+        while end < len(text) and depth:
+            depth += {"{": 1, "}": -1}.get(text[end], 0)
+            end += 1
+        out.append(text[start:m.start() + 1] + ";")
+        at = start = end
+    out.append(text[start:])
+    return "".join(out)
+
+
+def _declared_as(name: str, texts) -> str | None:
+    """The declaration of `name` (a function or a global) as one of `texts` writes it, to say it again."""
+    for text in texts:
+        function = re.search(rf"^[ \t]*(?!(?:return|else|case|goto)\b)((?:extern[ \t]+)?[A-Za-z_]\w*[\w \t\*]*?[ \t\*]"
+                             rf"{name}[ \t]*\([^;{{}}()]*\))[ \t]*;", text, re.M)
+        if function:
+            return function.group(1).strip() + ";"
+        data = re.search(rf"^[ \t]*extern[ \t]+([A-Za-z_]\w*(?:[ \t]+[A-Za-z_]\w*)*?)[ \t]+"
+                         rf"([^;(){{}}]*\b{name}\b[^;(){{}}]*);", text, re.M)
+        if data:
+            declarator = next((d.strip() for d in data.group(2).split(",") if re.search(rf"\b{name}\b", d)), None)
+            if declarator and "=" not in declarator:
+                return f"extern {data.group(1)} {declarator};"
+    return None
+
+
+_WORD_TYPES = re.compile(r"^(?:(?:unsigned |signed )?(?:int|long|char|short)|uint|undefined[124]?|byte|BOOL|[su](?:8|16|32)"
+                         r"|[\w ]+\*)$")
+_INT_PROTOTYPE = re.compile(r"^int (?:__\w+ )?\w+\((?:void|int(?:, int)*)\);$")
+
+
+_BASIC = {"int", "char", "short", "long", "unsigned", "signed", "float", "double", "void"}
+
+
+def _parameter_types(declaration: str) -> list[str] | None:
+    """The types a prototype takes, to cast a call's arguments to, or None where that can't be told (`...`)."""
+    inside = re.search(r"\(([^()]*)\)\s*(?:const\s*)?;$", declaration)
+    if not inside or "..." in inside.group(1):
+        return None
+    types = []
+    for part in (p.strip() for p in inside.group(1).split(",")):
+        if part in ("", "void"):
+            continue
+        named = re.match(r"^(.*[\w\*][ \t\*]+)([A-Za-z_]\w*)$", part)
+        types.append(named.group(1).strip() if named and named.group(2) not in _BASIC else part)
+    return types
+
+
 def compilable(draft: str, symbol: str, symbols: dict[str, str], known: str = "") -> tuple[str, str] | None:
     """Ghidra's draft of a function as C++ that compiles in its source file, as (prelude, definition), or None when
     the draft holds what no C stands for (_UNWRITABLE). `symbol`: the function's decorated name (_func_00401000@8:
@@ -477,6 +532,7 @@ def compilable(draft: str, symbol: str, symbols: dict[str, str], known: str = ""
     callees are their symbols with no prototype, a global is `_D_<address>` when its address is taken (a byte, to
     Ghidra) and `__D_<address>` when it's read or written (a word)."""
     text = re.sub(r"/\*.*?\*/", "", draft, flags=re.S)
+    text = re.sub(r"\b__regparm\d[ \t]+", "", text)  # Ghidra's convention, which Visual C++ can't write
     head = _HEAD.search(text)
     if head is None or _UNWRITABLE.search(text) or c_name(symbol) is None:
         return None
@@ -517,11 +573,18 @@ def compilable(draft: str, symbol: str, symbols: dict[str, str], known: str = ""
     params_ = {p.split()[-1].lstrip("*"): (p.rsplit(None, 1)[0], "*" * p.split()[-1].count("*")) for p in params}
     types = {**params_, **locals_}
 
+    outer = _without_bodies(known)
     declared = {}
     for m in _GHIDRA_SYMBOL.finditer(body):
         other = f"{m.group(1)}_{m.group(2).upper()}"
-        if other in declared or other == name or re.search(rf"\b{other}\b", known):
+        if other in declared or other == name:
             declared.setdefault(other, None)
+            continue
+        if (said := _declared_as(other, (outer, known))) is not None:
+            declared[other] = said  # as the headers or the file have it (perhaps inside another function)
+            continue
+        if re.search(rf"\b{other}\b", outer):
+            declared[other] = None
             continue
         if other.startswith("D_"):
             wide = "__" + other in body or re.search(rf"\b__+{other}\b", body)
@@ -535,17 +598,35 @@ def compilable(draft: str, symbol: str, symbols: dict[str, str], known: str = ""
             declared[other] = f"int __stdcall {other}({', '.join(['int'] * word) or 'void'});"
         else:
             declared[other] = f"int {other}(...);"
+    # a declaration of this function already in the file decides what it returns (C++ can't overload on that)
+    before = _declared_as(name, (outer, known))
+    if before and cls is None and (was := re.match(rf"(?:extern )?(.+?)\s*(?:__\w+\s+)?\b{name}\s*\(", before)):
+        theirs = was.group(1).strip()
+        if theirs != ret and _WORD_TYPES.match(theirs) and _WORD_TYPES.match(ret):
+            signature = theirs + signature[len(ret):]
     # each symbol as the build names it: a global Ghidra saw as a byte at its address keeps that view
     body = re.sub(r"&_D_([0-9A-Fa-f]{8,16})(?:_\d+)?\b", lambda m: f"((undefined *)&D_{m.group(1).upper()})", body)
     body = _GHIDRA_SYMBOL.sub(lambda m: f"{m.group(1)}_{m.group(2).upper()}", body)
     for other, decl in declared.items():
-        if decl is None or "(" not in decl or decl.endswith("(...);"):
+        if decl is None or not _INT_PROTOTYPE.match(decl):
             continue
         wanted = decl.count("int") - 1 if "(void)" not in decl else 0
         for start, end, args in reversed(list(_calls(body, other))):
             if len(args) != wanted:
                 return None  # Ghidra passes another number of arguments than the callee takes
             body = body[:start] + ", ".join(f"(int)({a})" for a in args) + body[end:]
+    # a callee the file declares with its own types: each argument is cast to what it takes (Ghidra's types differ)
+    for other, decl in declared.items():
+        if decl is None or "(" not in decl or decl.endswith("(...);") or _INT_PROTOTYPE.match(decl):
+            continue
+        types_taken = _parameter_types(decl)
+        if types_taken is None:
+            continue
+        for start, end, args in reversed(list(_calls(body, other))):
+            if len(args) == len(types_taken):
+                cast = [f"({t})({a})" if _WORD_TYPES.match(t.removeprefix("const ")) else a
+                        for t, a in zip(types_taken, args)]
+                body = body[:start] + ", ".join(cast) + body[end:]
     # a call's result kept in a pointer, or returned as one, is cast to it (the callees return int)
     for var, (vtype, ptr) in types.items():
         if ptr:

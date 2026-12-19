@@ -28,6 +28,7 @@ from pathlib import Path
 
 from ... import toolchains
 from ...forks.project import ForkError, ForkProject, mark_ninja_stale
+from ...fsutil import replace_file
 from ...hostenv import NO_WINDOW
 
 DS_DEFAULT = "2.0/sp1p5"
@@ -151,7 +152,7 @@ def set_file_compiler(root: Path, version: str, source: str, compiler: str, defa
     path = compilers_file(root, version)
     tmp = path.with_suffix(".tmp")  # a build reading it meanwhile sees the old map or the new one, never half
     tmp.write_text(json.dumps(dict(sorted(found.items())), indent=2) + "\n", encoding="utf-8")
-    tmp.replace(path)
+    replace_file(tmp, path)
     mark_ninja_stale(root, path)
 
 
@@ -180,7 +181,7 @@ def set_own_compiler(root: Path, manifest: dict, compiler: str, sources: list[st
     path = compilers_file(root, version)
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps({s: v for s, v in sorted(has.items()) if v != new}, indent=2) + "\n", encoding="utf-8")
-    tmp.replace(path)
+    replace_file(tmp, path)
     cfg = root / "tools" / "configure.py"
     cfg.write_text(re.sub(r'^MWCC_VERSION = "[^"]*"', f'MWCC_VERSION = "{new}"', cfg.read_text(encoding="utf-8"),
                           count=1, flags=re.M), encoding="utf-8")

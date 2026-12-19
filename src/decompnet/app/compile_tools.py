@@ -18,6 +18,7 @@ from ..forks.objdiff import ObjdiffError
 from ..forks.project import STATE, ForkError
 from ..network import NetworkError
 from ..scoring import percent_text
+from . import pending
 
 MAX_SOURCE = 64 * 1024
 MAX_INPUTS = 32 * 1024 * 1024
@@ -210,7 +211,7 @@ def preview(engine, agent, slug, function, source):
         raise NetworkError('Inline assembly and binary includes are not allowed.')
     unit = fp.unit(fn['unit'])
     symbol = engine._meta(fn).get('symbol') or fn['name']
-    with _locked(engine, slug, function):
+    with _locked(engine, slug, function), pending.guard(fp.root) as draft:
         _claim(engine, agent, fn)
         _, after, path, before = engine._place(proj, fp, unit, fn, source,
                                                 engine._names(engine._meta(fn), fn))
@@ -226,6 +227,7 @@ def preview(engine, agent, slug, function, source):
         protected = {n for n, pct in baseline.unit_scores.items() if pct is not None and pct >= 100 and n not in held}
         try:
             _claim(engine, agent, fn)
+            draft.hold(fp.root, path, after)
             path.write_text(after, encoding='utf-8')
             ok, log = _fresh_build(engine, proj, fp, unit)
             if not ok:
@@ -245,6 +247,7 @@ def preview(engine, agent, slug, function, source):
             return {'text': f'Comparison failed: {exc}', 'score': None, 'matched': False}
         finally:
             path.write_bytes(raw)
+            draft.keep()
             restored, log = _fresh_build(engine, proj, fp, unit)
             if unit.complete and fp.linkable() and restored:
                 restored, log = engine._build_all(proj, fp)

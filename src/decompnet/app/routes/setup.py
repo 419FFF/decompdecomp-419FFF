@@ -4,8 +4,10 @@ restarting helpers, and the settings.
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
+from pathlib import Path
 
 import httpx
 from starlette.requests import Request
@@ -17,8 +19,8 @@ from ... import agents as kinds
 from ... import hostenv, linuxvm, toolchains
 from ...agents import api_anthropic
 from ...network import NetworkError
-from .. import agents
-from ..support import session_options, spread_sessions
+from .. import agents, deep_permuter
+from ..support import MAX_COMPARE_WORKERS, session_options, spread_sessions
 from . import App
 
 MAX_ENDPOINT_MODELS = 100  # an endpoint may list hundreds; the launcher shows this many at most
@@ -294,6 +296,38 @@ def register(app: App) -> None:
         if (bad := guard(request, write=True)):
             return bad
         data = await body(request)
+        if "deep_autopilot_minutes" in data:
+            try:
+                deep_permuter.validate_minutes(data["deep_autopilot_minutes"])
+            except NetworkError as e:
+                return fail(e)
+            settings.data["deep_autopilot_minutes"] = data["deep_autopilot_minutes"]
+        if "auto_deep_permute" in data:
+            settings.data["auto_deep_permute"] = bool(data["auto_deep_permute"])
+        if "deep_autopilot_parallel" in data:
+            try:
+                deep_permuter.validate_parallel(data["deep_autopilot_parallel"])
+            except NetworkError as e:
+                return fail(e)
+            settings.data["deep_autopilot_parallel"] = data["deep_autopilot_parallel"]
+        if "compiler_test_workers" in data:
+            n = data["compiler_test_workers"]
+            if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= MAX_COMPARE_WORKERS:
+                return fail(NetworkError(f"Choose from 1 to {MAX_COMPARE_WORKERS} workers."))
+            settings.data["compiler_test_workers"] = n
+        if "compiler_test_folder" in data:
+            folder = data["compiler_test_folder"]
+            if not isinstance(folder, str) or len(folder) > 500:
+                return fail(NetworkError("Choose a folder."))
+            if folder.strip():
+                try:
+                    probe = Path(folder.strip()).expanduser()
+                    probe.mkdir(parents=True, exist_ok=True)
+                    if not probe.is_dir() or not os.access(probe, os.W_OK):
+                        raise OSError("it isn't a folder this app can write to")
+                except OSError as e:
+                    return fail(NetworkError(f"That folder can't be used: {e}"))
+            settings.data["compiler_test_folder"] = folder.strip()
         if isinstance(data.get("api"), dict):  # (before 0.10.1: the one endpoint there was) the first one
             first = settings.endpoints()[0]["id"] if settings.endpoints() else ""
             settings.save_endpoint(data["api"] | {"id": first})

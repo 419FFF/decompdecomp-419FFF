@@ -32,6 +32,7 @@ from . import agents, collab, routes, saves, sessions, tools, updates, window
 from .engine import RomNetwork
 from .routes import forks, life, pages, projects, rooms, setup, state
 from .support import Jobs, Settings, session_options
+from . import auto_deep
 
 START_PAUSE_SECONDS = 0.02  # between projects in the console work at start (consoles_start)
 
@@ -162,6 +163,7 @@ def build(net: RomNetwork, home: Path, port: int, secret: str, pair: sessions.Se
         return now
     manager.options_now = options_now
     manager.resume()  # helpers that were working when the app last stopped carry on (their records say which)
+    auto_deep.AutoDeep(net, settings).start()
 
     mcp = tools.build_mcp(net, agent_of)
 

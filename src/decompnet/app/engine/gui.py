@@ -328,6 +328,41 @@ class GuiMixin:
                                   "WHERE f.project_id=? AND t.created_at > ?", pid, now - 3600)["n"]
         return {"agents": board[:24], "matches_per_hour": per_hour, "compiles_last_hour": compiles}
 
+    def recent_model_matches(self, slug: str, last=None) -> dict:
+        """What each model matched within its own latest `last` attempts (compiles), whatever their age. An attempt
+        belongs to the model of the helper session it was made in; one outside any session (yours, the autopilot's)
+        goes under the agent's name."""
+        pid = self._project(slug)["id"]
+        try:
+            last = max(1, min(int(last or 100), 100_000))
+        except (TypeError, ValueError):
+            last = 100
+        sessions = {}
+        for r in self.store.all("SELECT agent, model, kind, started_at, ended_at FROM helper_sessions WHERE project=?", slug):
+            sessions.setdefault(r["agent"], []).append((r["started_at"], r["ended_at"], r["model"] or r["kind"]))
+
+        def model_of(agent, at):
+            # the latest session begun by then (a match is recorded a moment before or after its session's end)
+            began = [s for s in sessions.get(agent, ()) if s[0] <= at and (s[1] is None or at <= s[1] + 5)]
+            return max(began, key=lambda s: s[0])[2] if began else agent
+
+        groups = {}
+        for r in self.store.all("SELECT a.name AS agent, t.created_at FROM attempts t JOIN functions f ON f.id=t.function_id "
+                                "JOIN agents a ON a.id=t.agent_id WHERE f.project_id=? ORDER BY t.id DESC", pid):
+            group = groups.setdefault(model_of(r["agent"], r["created_at"]), {"attempts": 0, "since": r["created_at"]})
+            if group["attempts"] < last:
+                group["attempts"] += 1
+                group["since"] = r["created_at"]
+        matched = {}
+        for r in self.store.all("SELECT a.name AS agent, f.matched_at FROM functions f JOIN agents a ON a.id=f.matched_agent_id "
+                                "WHERE f.project_id=? AND f.status='matched' AND f.matched_at IS NOT NULL", pid):
+            model = model_of(r["agent"], r["matched_at"])
+            if model in groups and r["matched_at"] >= groups[model]["since"] - 5:
+                matched[model] = matched.get(model, 0) + 1
+        rows = [{"model": m, "attempts": g["attempts"], "matched": matched.get(m, 0)} for m, g in groups.items()]
+        rows.sort(key=lambda r: (-r["matched"] / r["attempts"], -r["matched"]))
+        return {"last": last, "models": rows[:12]}
+
     def live(self, slug: str, since_event: int = 0, since_attempt: int = 0) -> dict:
         proj = self._project(slug)
         # the GUI asks every second: the writer's lock only when a claim really ran out, not on every poll

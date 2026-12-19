@@ -119,6 +119,11 @@ def _body_depths(text: str) -> list[int]:
     return depths
 
 
+# `int func_00401000(...);`, a callee whose arguments aren't known (Ghidra's drafts): C++ (and C23) only, and
+# pycparser stops on it. `()` is what it reads; the declaration gets its `...` back in each variant
+_ANY_ARGS = re.compile(r"\b([A-Za-z_]\w*)\s*\(\s*\.\.\.\s*\)")
+
+
 class Restorer:
     """The source as pycparser reads it, and each variant back as the source wrote it.
 
@@ -141,6 +146,8 @@ class Restorer:
         self.inline = found.group(0) if found else None
         self.suffixes = bool(_MSVC_SUFFIX.search(source))
         self.templates: list[str] = []
+        self.any_args = sorted(set(_ANY_ARGS.findall(source)))
+        source = _ANY_ARGS.sub(r"\1()", source)
         self.source = self._cxx_as_c(_EXTERN_C_AT.sub("", msvc_as_c(source)), set(types) | C_TYPE_WORDS)
 
     def name(self, function: str) -> str:
@@ -193,6 +200,9 @@ class Restorer:
 
     def restore(self, variant: str) -> str:
         variant = self._cxx_back(variant)
+        for name in self.any_args:  # its declaration (a type before the name), never a call without arguments
+            variant = re.sub(rf"(?m)^([ \t]*(?!(?:return|else|case|goto)\b)(?:[A-Za-z_]\w*[ \t\*]+)+){name}[ \t]*\([ \t]*\)[ \t]*;",
+                             rf"\g<1>{name}(...);", variant)
         variant = _STAND_IN.sub(lambda m: f"{'unsigned ' if m.group(1) else ''}__int{m.group(2)}", variant)
         if self.suffixes:
             variant = _C_SUFFIX.sub(lambda m: f"{m.group(1)}{m.group(2).lower()}i64", variant)
@@ -586,6 +596,7 @@ def main() -> int:
         source = plain_c(job["source"])
         directives = "".join(line + "\n" for line in source.splitlines() if line.lstrip().startswith("#"))
         header = cxx_as_c(msvc_as_c(plain_c(expand_macros(plain_c(job["header"])), directives=False)))
+        header = _ANY_ARGS.sub(r"\1()", header)
         own = expand_in_source(plain_c(source, directives=False), f"{plain_c(job['header'])}\n{directives}",
                                declared_types(header))
         types = declared_types(f"{STAND_INS}{type_names(header, msvc_as_c(own))}{header}")

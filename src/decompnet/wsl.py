@@ -189,6 +189,9 @@ def run(argv: list[str], cwd: Path, timeout: float, *, outputs: list[str] | None
         lines += [f"cd {q(stage)} || exit 1", shlex.join(argv), "rc=$?"]
         lines += [f"[ ! -e {q(o)} ] || cp {q(o)} {q(posixpath.join(here, o))} || rc=1" for o in outputs]
         body = "\n".join([*lines, 'exit "$rc"', ""])
+    # A period compiler can crash on odd C (the permuter writes plenty), and WSL saves a dump of about 1 GB for each
+    # one run through wibo. It ignores a core limit of 0; exactly 1 byte makes the kernel skip the dump.
+    body = "prlimit --pid=$$ --core=1:1 2>/dev/null\n" + body
     fd, script = tempfile.mkstemp(prefix="decomp-wsl-", suffix=".sh")
     try:
         with os.fdopen(fd, "wb") as f:

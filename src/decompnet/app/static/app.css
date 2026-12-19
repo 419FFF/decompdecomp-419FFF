@@ -646,10 +646,10 @@ a.ghost, a.primary { text-decoration: none; }
 .deep-results { display: grid; gap: 18px; }
 .deep-status-row { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; flex-wrap: wrap; }
 .deep-status-row strong { font-size: 15px; }
-#deepProgress { display: block; width: 100%; height: 6px; border: 0; border-radius: 4px; overflow: hidden; background: var(--line-soft); accent-color: var(--match); }
-#deepProgress::-webkit-progress-bar { background: var(--line-soft); }
-#deepProgress::-webkit-progress-value { background: var(--match); border-radius: 4px; }
-#deepProgress::-moz-progress-bar { background: var(--match); }
+#deepApProgress, #deepProgress { display: block; width: 100%; height: 6px; border: 0; border-radius: 4px; overflow: hidden; background: var(--line-soft); accent-color: var(--match); }
+#deepApProgress::-webkit-progress-bar, #deepProgress::-webkit-progress-bar { background: var(--line-soft); }
+#deepApProgress::-webkit-progress-value, #deepProgress::-webkit-progress-value { background: var(--match); border-radius: 4px; }
+#deepApProgress::-moz-progress-bar, #deepProgress::-moz-progress-bar { background: var(--match); }
 .deep-metrics { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); padding: 12px 0 6px; gap: 24px; }
 .deep-metrics > div { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .deep-metrics span { font-size: 12px; color: var(--muted); }

@@ -390,7 +390,7 @@ async function renderProjectSettings(keepRemoved = false) {
   if (!keepRemoved) S.removedParts = [];  // a Removed part stays only for the remove that made it, not the next redraw
   renderSaveLocation(ov);
   const fork = ov.kind === "fork";
-  $("installedCompilerTest").hidden = fork;
+  $("installedCompilerTest").hidden = fork && !(ov.compilers || []).length;  // (a fork whose files each have a compiler: DS, GameCube/Wii, Xbox)
   $("reimportGame").hidden = fork && !ov.reimports;  // (a PC project analyses its program again)
   // a fork's build sets its compilers, except where each source file has one (DS): then the same panel, with the
   // project's flags its build's and nothing for the ROM engine's survey to check
@@ -836,7 +836,7 @@ const compilerGroupsOpen = new Set();
 const compilerReasonsOpen = new Set();
 function renderCompilerParts(a) {
   if (compilerPartsSlug !== S.slug) { compilerPartsSlug = S.slug; compilerGroupsOpen.clear(); compilerReasonsOpen.clear(); compilerPartsSignature = null; }
-  $("installedCompilerTest").hidden = S.ov.kind === "fork";
+  $("installedCompilerTest").hidden = S.ov.kind === "fork" && !(S.ov.compilers || []).length;
   compilerPartsAnswer = a;
   const parts = a.parts || [], mode = $("compilerGroup").value, sort = $("compilerSort").value;
   // a range just removed stays listed, with Revert, until the next redraw that isn't its own (main's #removedParts)
@@ -949,6 +949,29 @@ $("compilerUsedProfilesOnly").onchange = () => { if ($("compilerUsedProfilesOnly
 $("compilerFlagsOnly").onchange = () => { if ($("compilerFlagsOnly").checked) $("compilerUsedProfilesOnly").checked = false; compilerScope(); };
 $("compilerRetest").onchange = compilerScope;
 
+// the two auto-apply choices are remembered
+for (const id of ["compilerAutoApply", "compilerApplyBest"]) {
+  try { const saved = localStorage.getItem(id); if (saved !== null) $(id).checked = saved === "1"; } catch { /* storage off */ }
+  $(id).onchange = () => { try { localStorage.setItem(id, $(id).checked ? "1" : "0"); } catch { /* storage off */ } };
+}
+
+/* One function's comparison, from its page: the same job and results, for its source file only. */
+async function compareOneFunction(name) {
+  const slug = S.slug;
+  if (compilerJob && compilerJobSlug === slug) { toast("A compiler comparison is already running.", "err"); return; }
+  try {
+    const {job} = await api("/api/compilermap", {method: "POST", body: {slug, find_better_settings: true, function: name,
+      auto_apply: $("compilerAutoApply").checked, apply_best: $("compilerApplyBest").checked}});
+    toast(`Testing compiler settings for <code>${esc(name)}</code>…`);
+    await followCompilerComparison(job, slug);
+    if (S.slug !== slug) return;
+    const row = compilerRows.find((r) => r.function === name);
+    if (!row) return;  // (the job's error is shown in the comparison panel)
+    toast(row.profile ? `<code>${esc(name)}</code>: ${esc(String((row.best ?? 0).toFixed(2)))}% with ${esc([row.profile[0], ...row.profile[1]].join(" "))}${row.applied ? ", applied" : row.apply_error ? ", not applied: " + esc(row.apply_error) : ""}.`
+      : `No setting that can be applied does better for <code>${esc(name)}</code>.`);
+  } catch (e) { toast(esc(e.message), "err"); }
+}
+
 function renderCompilerProgress(p, finished = false) {
   const box = $("compilerProgress");
   box.hidden = !p;
@@ -1015,7 +1038,7 @@ function renderCompilerResults() {
       const profile = value => value ? `${esc(value[0])} ${esc(value[1].join(" "))}` : "Unavailable for earlier comparisons";
       const delta = r.before == null || r.best == null ? "" : ` (${r.best - r.before >= 0 ? "+" : ""}${(r.best - r.before).toFixed(2)} points)`;
       const alternatives = (r.ranked || []).filter(p => p.percent != null && (!r.profile || p.toolchain !== r.profile[0] || JSON.stringify(p.flags) !== JSON.stringify(r.profile[1]))).slice(0, 12);
-      const apply = p => `<button class="ghost small-btn" type="button" data-apply-function="${esc(r.function)}" data-apply-toolchain="${esc(p.toolchain)}" data-apply-flags="${esc(JSON.stringify(p.flags))}"${r.stale || r.applied ? " disabled" : ""}>Apply these settings</button>`;
+      const apply = p => p.breaks_count ? `<span class="small muted" title="${esc((p.breaks || []).join(", "))}">would break ${p.breaks_count} matched function${p.breaks_count === 1 ? "" : "s"} in this file</span>` : `<button class="ghost small-btn" type="button" data-apply-function="${esc(r.function)}" data-apply-toolchain="${esc(p.toolchain)}" data-apply-flags="${esc(JSON.stringify(p.flags))}"${r.stale || r.applied ? " disabled" : ""}>Apply these settings</button>`;
       const winner = (r.ranked || []).find(p => r.profile && p.toolchain === r.profile[0] && JSON.stringify(p.flags) === JSON.stringify(r.profile[1]));
       return `<details class="compiler-result" data-function="${esc(r.function)}"${openFunctions.has(r.function) ? " open" : ""}><summary><button class="compiler-function-link" type="button" data-open-compiler-function="${esc(r.function)}" title="Open function ${esc(r.function)}">${esc(r.function)}</button> · ${score(r.before)} → ${score(r.best)}${delta}${r.exact ? " · byte identical" : ""}</summary>
         <div class="compiler-result-detail"><p><b>Score:</b> ${score(r.before)} → ${score(r.best)}${delta}${r.exact ? ' <span class="compiler-exact-badge">Byte identical</span>' : ""}</p>
@@ -1112,7 +1135,8 @@ async function startOrStopCompilerComparison() {
   try {
     const {job} = await api("/api/compilermap", {method: "POST", body: {slug, find_better_settings: true,
       flags_only: $("compilerFlagsOnly").checked, used_profiles_only: $("compilerUsedProfilesOnly").checked,
-      untested_only: !$("compilerRetest").checked, auto_apply: $("compilerAutoApply").checked}});
+      untested_only: !$("compilerRetest").checked, auto_apply: $("compilerAutoApply").checked,
+      apply_best: $("compilerApplyBest").checked}});
     followCompilerComparison(job, slug);
   } catch (e) { error.textContent = e.message; error.hidden = false; startButton.disabled = false; }
 }
