@@ -1,6 +1,6 @@
 # Xbox 360 (Visual C++ for PowerPC)
 
-Experimental: there is no rebuild of the whole program, so each function is judged on its own by objdiff.
+Only lightly touched on. There is no rebuild of the whole program, so each function is judged on its own by objdiff.
 
 - Define each function as `extern "C"` under the name the target has (`fn_8223CB38`). Files compile as C++
   with `-O2 -GR`.

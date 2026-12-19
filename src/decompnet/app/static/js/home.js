@@ -303,6 +303,7 @@ function identifyHead(head, file) {
       entry: imageBase + dv.getUint32(pe + 40, true),
       pack: pe64 ? consoleOf("pc")?.pack_x64 || "msvc2015" : pcPack(head, pe), target: pe64 ? "x64" : "x86" };
   }
+  if (text(0, 4) === "XEX2") return { ...base, platform: "xbox360", order: "Xbox 360 program (XEX)" };
   if (isXbe(head, dv)) return { ...base, platform: "xbox", order: "Xbox program (XBE)" };
   if (head.length >= 64 && text(0, 4) === "\x7fELF" && head[4] === 2 && head[5] === 1
       && [0xfe10, 0xfe04].includes(dv.getUint16(16, true)) && dv.getUint16(18, true) === 62)
@@ -360,7 +361,7 @@ function notSupported(head, file) {
   }
   if (ext === "nds") return "That doesn't look like a DS ROM: its header's checksum is wrong. Try a clean dump of your cartridge.";
   if (ext === "gba") return "That doesn't look like a Game Boy Advance ROM: its header's branch, fixed 0x96 byte or checksum is wrong. Try a clean dump of your cartridge.";
-  if (text(0, 4) === "XEX2" || ext === "xex") return "That's an Xbox 360 program. It's read where it is: use its path (the path button) instead of dropping it.";
+  if (["LIVE", "PIRS", "CON "].includes(text(0, 4))) return "That's an Xbox 360 package. Take default.xex out of it first, then drop that.";
   if (["nsp", "xci", "nso", "nro", "nca"].includes(ext) || text(0, 4) === "NSO0" || text(0, 4) === "PFS0") return "That's a Nintendo Switch file. Switch games aren't supported yet.";
   if (["sfc", "smc"].includes(ext)) return "That's a Super Nintendo ROM. SNES games were written in assembly, not compiled from C, so there's no C source to match.";
   if (["nes", "gb", "gbc", "md", "gen", "sms", "gg", "pce"].includes(ext)) return "Games for that console were written in assembly, not compiled from C, so there's no C source to match.";

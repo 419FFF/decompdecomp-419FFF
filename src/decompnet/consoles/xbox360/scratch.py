@@ -48,7 +48,10 @@ def game_info(path: Path) -> dict:
     while folder.name.lower() in ("orig", "x360", "") and folder != folder.parent:
         folder = folder.parent
     sha1 = hashlib.sha1(data).hexdigest()
-    return {"platform": "xbox360", "id": f"{title_id:08X}-{sha1[:8]}", "title": folder.name, "sha1": sha1,
+    title = folder.name
+    if folder.parent.name == "uploads":  # a dropped file: its folder is a random name
+        title = f"Xbox 360 game {title_id:08X}"
+    return {"platform": "xbox360", "id": f"{title_id:08X}-{sha1[:8]}", "title": title, "sha1": sha1,
             "compiler": COMPILERS.get(build), "build": build}
 
 

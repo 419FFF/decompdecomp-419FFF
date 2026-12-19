@@ -1,10 +1,13 @@
 # Xbox 360 support: staged plan
 
+**Status: only lightly touched on.** I don't plan on finishing this, as I'm focusing on other projects.
+The "passed" results below are first checks on one game, not proof that the support works in general.
+
 Written 2026-12-18. Each stage has a pass check. If a check fails, stop there and decide before going on.
 
 ## Already proven (stage 0)
 
-Tested on this PC with the compilers in our fork's GameCube/Wii pack
+Lightly touched on, on this PC, with the compilers in our fork's GameCube/Wii pack
 (`%LOCALAPPDATA%\decompnet\toolchains\mwcc\X360`: 14.00.2110 and 16.00.11886.00).
 
 | Check | 14.00.2110 | 16.00.11886.00 |

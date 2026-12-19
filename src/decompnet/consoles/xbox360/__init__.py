@@ -1,4 +1,5 @@
-"""Xbox 360: PowerPC programs (XEX) built with Microsoft's Visual C++ for Xbox 360, PROJECT mode. Experimental.
+"""Xbox 360: PowerPC programs (XEX) built with Microsoft's Visual C++ for Xbox 360, PROJECT mode. Only lightly touched on:
+not finished, and not planned to be.
 
 The import takes a default.xex (one already patched with a title update too), has jeff (github.com/rjkiv/jeff) split
 it into COFF objects, cuts the code into small units, and writes a project whose src/ objdiff judges against them.
