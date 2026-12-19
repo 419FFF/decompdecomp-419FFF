@@ -40,11 +40,11 @@ folder, `src/decompnet/consoles/<id>/`; a new console adds a column (CONTRIBUTIN
 | Kernel stubs set aside and named | — | set aside (BIOS calls) | ✓ | ✓ import stubs (NIDs) and `sc` calls | — | set aside, named by library and NID | set aside (BIOS calls) | — | ✓ import thunks | ✓ import thunks, named from the kernel export list | — (BIOS calls set aside, not named) | — |
 | Function-end reports (`report_boundary`) | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ (2-byte boundaries) | — | ✓ (agents agree, the rebuild checks) | ✓ | — | — |
 | Your own compiler (Setup: another build of one it has) | ✓ | ✓ | ✓ | ✓ your SDK | — | ✓ | ✓ | — | ✓ your Visual C++ (x86 and x64 copies): 32-bit and 64-bit games the pack's build doesn't match exactly | ✓ your XDK | — | the project's own build |
-| Compiler ranges and suggestions | ✓ | ✓ | ✓ | ✓ (ps3dev GCC, your SDK's) | — | ✓ | — | from scratch: per source file (`try_compiler`, Settings); else the project's build | per source file (`try_compiler`, Settings) | per source file (`try_compiler`, Settings): Visual C++ 7.0 / 7.1, your XDK's own | from scratch: per source file (`try_compiler`, Settings); else the project's build | the project's build |
-| Flag search (`search_flags`) | ✓ | ✓ | ✓ | ✓ | — | ✓ | — | — (the project's flags only) | per source file: every Visual C++ flag that changes code, by version (`consoles/pc/clflags.py`), swept or named (`flags=`) | per source file (the PC's catalogue) | — (the project's flags only) | the project's build |
+| Compiler ranges and suggestions | ✓ | ✓ | ✓ | ✓ (ps3dev GCC, your SDK's) | — | ✓ | ✓ (agbcc, old_agbcc) | from scratch: per source file (`try_compiler`, Settings); else the project's build | per source file (`try_compiler`, Settings) | per source file (`try_compiler`, Settings): Visual C++ 7.0 / 7.1, your XDK's own | from scratch: per source file (`try_compiler`, Settings); else the project's build | the project's build |
+| Flag search (`search_flags`) | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ (agbcc's and old_agbcc's own flags) | — (the project's flags only) | per source file: every Visual C++ flag that changes code, by version (`consoles/pc/clflags.py`), swept or named (`flags=`) | per source file (the PC's catalogue) | — (the project's flags only) | the project's build |
 | Find better compiler settings from saved C | ✓ | ✓ | ✓ | ✓ | — project mode | ✓ | ✓ | — project mode | — project mode | — project mode | — project mode | — public builds |
 | Compiler map and the judge's survey | ✓ | ✓ | ✓ | — | — | ✓ | — | ✓ from scratch: per source file (its own compilers, nearest first); else the project's build | ✓ per source file, Rich header | the XDK build's compiler (no Rich header: one per game) | ✓ from scratch: per source file (its own compilers, nearest first); else the project's build | — |
-| Range checks: a range applies after its neighbours confirm it | ✓ | ✓ | ✓ | — | — | ✓ | — | ✓ from scratch: per source file; else the project's build | ✓ over source files | ✓ | ✓ from scratch: per source file; else the project's build | — |
+| Range checks: a range applies after its neighbours confirm it | ✓ | ✓ | ✓ | — | — | ✓ | ✓ (the judge only) | ✓ from scratch: per source file; else the project's build | ✓ over source files | ✓ | ✓ from scratch: per source file; else the project's build | — |
 | C++ classes from the code (`get_class`) | ✓ | ✓ | ✓ | — | — | ✓ | — | — | ✓ (named by RTTI where the program has it) | ✓ (RTTI where the program has it) | — | — |
 | Struct layouts from loads and stores (`guess_struct`) | ✓ | ✓ | ✓ | — | — | ✓ | — | — | ✓ | ✓ | — | — |
 | The game's own debug symbols: names, types, prototypes | — | — | ✓ symbol table, STABS, DWARF 1; the compiler of each object file | names (types and prototypes: —) | — | ✓ symbol table, DWARF 1 | — | — | ✓ PDB (Visual C++ 6.0's PDB 2.0, MSF 7.00), linker map, COFF symbols (64-bit games': untested) | — (an XBE has none) | — | — |
@@ -601,14 +601,14 @@ Where to start on a gap:
   GBA were public decomps only after the rewrite; PS1 has its package, and GBA's is back with its header check,
   its demo, its splitter, its judge and its export.
 - **macOS app**: a native Cocoa/WKWebView window with the private window user agent,
-  native open/save panels, downloads, Edit/Reload/Quit menus and the page's close confirmation. A uv source
-  installer creates a Finder app in `~/Applications`. Intel and Apple Silicon CI exercise portable regressions
-  and the hidden native window. KMC GCC/binutils require Rosetta on Apple Silicon; unavailable Linux-only
-  compilers remain unavailable. PS1 GCC 2.6.3 builds natively from pinned source on Intel and Apple Silicon Macs
-  with Xcode Command Line Tools; GCC 2.7.2, 2.7.2 CDK and 2.8.1 use pinned native Apple Silicon builds with maspsx;
-  the other PS1 GCCs and EGCS 2.91.66 need Linux, or Windows through WSL 2. The assembler helper uses the app's
-  Python rather than Apple's older system Python. Mac workers use per-thread QoS so they don't lower the whole app's
-  priority.
+  native open/save panels, downloads, Edit/Reload/Quit menus and the page's close confirmation. A uv source installer
+  creates a Finder app in `~/Applications`. Intel and Apple Silicon CI exercise portable regressions and the hidden
+  native window (Intel without the N64 demo's linker: Homebrew builds no Intel bottles). KMC GCC/binutils require
+  Rosetta on Apple Silicon; unavailable Linux-only compilers remain unavailable. PS1 GCC 2.6.3 builds natively from
+  pinned source on Intel and Apple Silicon Macs with Xcode Command Line Tools; GCC 2.7.2, 2.7.2 CDK and 2.8.1 use
+  pinned native Apple Silicon builds with maspsx; the other PS1 GCCs and EGCS 2.91.66 need Linux, or Windows through
+  WSL 2. The assembler helper uses the app's Python rather than Apple's older system Python. Mac workers use
+  per-thread QoS so they don't lower the whole app's priority.
 - **Linux packages**: a `.deb`, an `.rpm` and an AppImage with their own Python, built for each release.
 - **Windows native app**: a WebView2 window, Start menu and desktop shortcuts, and a native tray icon.
   A custom native caption follows the app's theme, with Windows resizing, snapping and drag-to-restore. Scrollbars
@@ -753,12 +753,16 @@ The console, its header check, its demo, the luvdis splitter, the ARM/Thumb judg
 merged ones, 107 of the 114 with C match through the engine, and the export rebuilds it byte for byte with 71
 functions as C. What's left:
 
-- **Compilers and ranges.** agbcc's release also has `old_agbcc` and `agbcc_arm`, but the console lists only `agbcc`:
-  selecting them per file and the compiler map/range checks/suggestions (`try_compiler`, `search_flags`) are MIPS
-  only. GBA games built with another of the three need them. The local saved-C compiler comparison works in ROM
+- **Compilers and ranges.** The console lists `agbcc` and `old_agbcc` (some early games, and the SDK's sound
+  engine): `try_compiler`, `search_flags`, the compiler comparison and suggestions can give a function or an address
+  range `old_agbcc`, and the export builds each function with its own. A suggested range is checked on its
+  neighbours with the judge (on the demo, set to `old_agbcc`, an `agbcc` range from one function was confirmed by 7).
+  `search_flags` tries the flags each compiler takes: neither takes GCC's `-fno-schedule-insns` or `-G`, and only
+  `agbcc` has `-fprologue-bugfix`. Still missing: `agbcc_arm` (ARM code) as a selectable compiler, and the compiler
+  map, whose habits that rule a compiler out read MIPS code only. The local saved-C compiler comparison works in ROM
   mode on GBA, but project mode does not yet have this comparison panel.
-- **Free matches.** ARM/Thumb look-alikes and twins, and the permuter's GBA weights (`agbcc` now maps to GCC's
-  weights, but it wasn't run here); twins across games need the per-function Thumb mode too.
+- **Free matches.** ARM/Thumb look-alikes and twins, and the permuter's GBA weights (`agbcc` and `old_agbcc` now map
+  to GCC's weights, but it wasn't run here); twins across games need the per-function Thumb mode too.
 - **Code readers.** C++ classes (`get_class`), struct layouts (`guess_struct`, no `Arch.field_accesses` for ARM) and
   the game's own debug symbols aren't GBA readers yet.
 - **Pieces.** The analyzer finds pieces (`arch.arm.piece`), but ROM projects have no join tool; `report_boundary` and
@@ -969,6 +973,10 @@ app stops: a list of the paired browsers, with a way to end one, would suit a se
 - **macOS signed/notarized** distribution and a menu bar tray icon.
 - **macOS CPU and file-size caps** for compiler processes (Linux uses prlimit; macOS has the memory watchdog,
   `limits.CompilerMemoryWatchdog`).
+- **Intel Macs no longer supported from August 2027.** GitHub keeps its last Intel Mac runner, `macos-15-intel`,
+  until then ([actions/runner-images#13045](https://github.com/actions/runner-images/issues/13045)), and Homebrew
+  stopped building Intel bottles in September 2026. Then the Intel job leaves `check.yml`'s matrix and the README and
+  guide drop Intel Macs; until then CI runs the Intel tests without the N64 demo's linker, so those skip.
 - **Windows memory caps** for compilers and project builds: the Job Object each one already runs in (`limits.attach_job`,
   which stops the whole tree at the time limit) can also cap its memory, as Linux's scopes and macOS's watchdog do.
 

@@ -1,3 +1,5 @@
+Fork intended to add/change features to more benefit my own personal decompilation projects. Feel free to use the changes made here in your own projects.
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset=".github/assets/logo-dark.svg">

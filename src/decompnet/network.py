@@ -532,13 +532,19 @@ class Network:
             raise NetworkError(f"no function {name!r}" + (f" in {project!r}" if project else ""))
         return row
 
-    def _context(self, project_id: int, unit: str | None = ""):
+    def _context(self, project_id: int, unit: str | None = "", columns: str = "*"):
         """Latest header for a translation unit, falling back to the project-wide one. Real codebases have
-        one header set per source file; small projects just have the project-wide header ('' unit)."""
+        one header set per source file; small projects just have the project-wide header ('' unit).
+
+        Two look-ups in the index on (project_id, unit, version), the unit's own and then the project-wide one, each
+        reading one row: one query for both had to read every version of both to sort them. `columns` is what's read
+        of that row: a caller that only needs to know which header it is can leave its text unread."""
         unit = unit or ""
-        return self.store.one(
-            "SELECT * FROM context_versions WHERE project_id=? AND unit IN (?, '') "
-            "ORDER BY unit=? DESC, version DESC LIMIT 1", project_id, unit, unit)
+        sql = f"SELECT {columns} FROM context_versions WHERE project_id=? AND unit=? ORDER BY version DESC LIMIT 1"
+        row = self.store.one(sql, project_id, unit)
+        if row is None and unit:
+            row = self.store.one(sql, project_id, "")
+        return row
 
     def _unit_contexts(self, project_id: int) -> set[str]:
         return {r["unit"] for r in self.store.all(
@@ -1025,9 +1031,11 @@ class Network:
 
     def reopen(self, function: str, project: str | None = None) -> None:
         """The user gives a set-aside function back to the agents (they think C makes it after all): the agents'
-        verdicts on it are forgotten, and no check sets it aside again."""
+        verdicts on it are forgotten, and no check sets it aside again. Library code the project's import set aside
+        (set_aside.json: a match the user thinks wrong) is the game's own again, and the next sync keeps it so."""
         fn = self._function(function, project)
-        meta = {k: v for k, v in json.loads(fn["meta"] or "{}").items() if k not in ("not_c", "asm_code", "asm_twin")}
+        meta = {k: v for k, v in json.loads(fn["meta"] or "{}").items()
+                if k not in ("not_c", "asm_code", "asm_twin", "set_aside")}
         with self.store.tx() as db:
             db.execute("UPDATE functions SET status='open', meta=? WHERE id=? AND status='asm'",
                        (json.dumps({**meta, "reopened": True}), fn["id"]))
