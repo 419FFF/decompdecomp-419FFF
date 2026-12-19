@@ -132,6 +132,36 @@ def register(app: App) -> None:
         except (httpx.HTTPError, httpx.InvalidURL, ValueError, TypeError):
             return JSONResponse({"models": [], "unavailable": True})
 
+    @mcp.custom_route("/api/msvc", methods=["GET", "POST"])
+    async def api_msvc(request: Request) -> Response:
+        """The Visual C++ a program was built with (GET ?build=), installing it, or using the installed one."""
+        from ... import msvc_needed as msvc
+
+        if (bad := guard(request, write=request.method == "POST")):
+            return bad
+        try:
+            if request.method == "GET":
+                build = int(request.query_params.get("build") or 0)
+                if path := request.query_params.get("path"):  # (the path screen: the game is read here, not copied)
+                    game = hostenv.local_path(path)
+                    game = game / "GameAssembly.dll" if game.is_dir() else game
+                    with open(game, "rb") as f:
+                        build = msvc.rich_build(f.read(4096)) or 0
+                return JSONResponse(await call(msvc.describe, build))
+            data = await body(request)
+            found = await call(msvc.describe, int(data.get("build", 0)))
+            if data.get("action") == "install":
+                await call(msvc.install, str(found["toolset"]))
+                return JSONResponse({"started": True})
+            if not found["installed"]:
+                raise ValueError("that toolset isn't installed yet")
+            from ...kits.visualcpp import use_installed
+
+            job = jobs.start("msvc", lambda log: use_installed(found["installed"], log=log))
+            return JSONResponse({"job": job})
+        except (ValueError, OSError, subprocess.SubprocessError) as e:
+            return fail(e)
+
     @mcp.custom_route("/api/agents/start", methods=["POST"])
     async def api_agents_start(request: Request) -> Response:
         if (bad := guard(request, write=True)):

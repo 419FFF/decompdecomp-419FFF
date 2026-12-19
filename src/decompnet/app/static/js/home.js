@@ -440,9 +440,58 @@ async function pickFile(file, extras = []) {
     $("romByPath").onclick = (e) => { e.stopPropagation(); resetDrop(); askPath(); };
   }
   setupCompilers(info);
+  if (p === "win32") offerCompiler(head);
   $("dropIdle").hidden = true;
   $("dropPicked").hidden = false;
   updateAnalyse();
+}
+
+/* The compiler build that made most of a Windows program's C++ (its Rich header), as app/msvc.py reads it. */
+function richBuild(head) {
+  const dv = new DataView(head.buffer), pe = dv.getUint32(0x3c, true), counts = {};
+  let at = -1;
+  for (let p = 0x80; p + 8 <= Math.min(pe, head.length); p += 4) if (dv.getUint32(p, true) === 0x68636952) { at = p; break; }
+  if (at < 0) return null;
+  const key = dv.getUint32(at + 4, true), words = [];
+  for (let p = at - 4; p > 0x3c; p -= 4) {
+    const w = (dv.getUint32(p, true) ^ key) >>> 0;
+    if (w === 0x536e6144) break;
+    words.unshift(w);
+  }
+  for (let i = 3; i + 1 < words.length; i += 2) {
+    if ([260, 261].includes(words[i] >>> 16)) counts[words[i] & 0xffff] = (counts[words[i] & 0xffff] || 0) + words[i + 1];
+  }
+  const best = Object.entries(counts).sort((a, b) => b[1] - a[1])[0];
+  return best ? Number(best[0]) : null;
+}
+
+/* Says which Visual C++ the picked program needs, with a button to install it or to use the installed one. */
+async function offerCompiler(head) {
+  const build = richBuild(head);
+  if (!build) return;
+  const found = await api(`/api/msvc?build=${build}`).catch(() => null);
+  if (!found?.toolset || !picked) return;
+  compilerLine($("romFacts"), found, "beforeend");
+}
+
+/* One line about a toolset (msvc_needed.describe) with its button, put into `box`. */
+function compilerLine(box, found, where) {
+  box.querySelector(".msvc-line")?.remove();
+  const have = found.installed
+    ? (found.exact ? "installed" : `installed as build ${found.installed_build}, a different patch`) : "not installed";
+  const label = found.installed ? "Use it" : "Install it";
+  box.insertAdjacentHTML(where, `<div class="msvc-line"><dt>Built with</dt> <dd>Visual C++ ${esc(found.toolset)} (build ${found.build}): ${have}
+    ${found.installed || found.component ? `<button type="button" class="link-btn msvc-go">${label}</button>` : ""}</dd></div>`);
+  const go = box.querySelector(".msvc-go");
+  if (!go) return;
+  go.onclick = async (e) => {
+    e.preventDefault(); e.stopPropagation();
+    try {
+      await api("/api/msvc", { method: "POST", body: { build: found.build, action: found.installed ? "use" : "install" } });
+      toast(found.installed ? "Adding your Visual C++ to the app's compilers."
+        : "Visual Studio's installer is starting. When it has finished, pick the game again.");
+    } catch (err) { toast(esc(err.message), "err"); }
+  };
 }
 
 function setupCompilers(info) {
@@ -619,6 +668,14 @@ function askPath(why = "") {
     <label class="check"><input type="checkbox" id="ppOwn"><span>This is my own copy of this game, obtained legally. The results stay with me for my own use.</span></label>
     <div class="row"><button class="primary" id="ppGo" type="button" disabled>Start decompiling</button><button class="ghost" data-close type="button">Cancel</button></div>`);
   body.querySelector("#ppOwn").onchange = () => { $("ppGo").disabled = !$("ppOwn").checked; };
+  $("ppPath").addEventListener("change", showNeeded);
+  $("ppPath").addEventListener("input", showNeeded);
+  async function showNeeded() {  // a Windows program's compiler, said as soon as its path is there
+    const path = $("ppPath").value.trim();
+    if (!/\.(dll|exe)$/i.test(path)) return;
+    const found = await api(`/api/msvc?path=${encodeURIComponent(path)}`).catch(() => null);
+    if (found?.toolset && $("ppPath")?.value.trim() === path) compilerLine($("ppPath").closest("label").parentElement, found, "beforeend");
+  }
   body.querySelector("#ppGo").onclick = () => {
     const path = $("ppPath").value.trim();
     if (!path) return;

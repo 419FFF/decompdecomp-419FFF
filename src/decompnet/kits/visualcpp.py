@@ -248,3 +248,11 @@ class VisualCpp(Kit):
 
 
 VISUALCPP = VisualCpp()
+
+
+def use_installed(folder: str, log=print) -> None:
+    """Record a toolset Visual Studio installed as one of the user's copies (the import screen's "Use it": the user
+    accepted Visual Studio's license when installing it)."""
+    from .. import toolchains
+
+    toolchains.install(VisualCpp.id, log=log, accept_license=True, folder=folder)

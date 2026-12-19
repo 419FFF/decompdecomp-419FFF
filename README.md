@@ -18,6 +18,19 @@ A fork to add and change features for my own decompilation projects. Feel free t
   the permuter failing on `(...)` declarations, WSL saving a 1 GB dump each time a compiler crashed, and file-access
   errors while comparing compiler settings.
 
+## Unity IL2CPP games (Windows, early)
+
+Point the import at a game's `GameAssembly.dll` (its `_Data` folder beside it). Only the game's own code is split out,
+with its class and method names, and agents or autopilot write C++ that compiles to the same bytes.
+
+- The import screen says which Visual C++ the game was built with and offers to install it. Visual Studio only offers
+  the latest patch of each version, so it may not be the game's exact build.
+- You need [Il2CppDumper](https://github.com/Perfare/Il2CppDumper) in the app's toolchains folder, under
+  `il2cppdumper`, and Visual Studio or its Build Tools.
+- The result is matching C++, not the original C#. The program as a whole is not rebuilt.
+
+More detail: [docs/il2cpp-plan.md](docs/il2cpp-plan.md).
+
 ## Xbox 360 (only lightly touched on)
 
 I don't plan on finishing this, as I'm focusing on other projects. Treat it as a starting point. Windows only.

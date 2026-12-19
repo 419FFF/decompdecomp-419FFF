@@ -656,6 +656,7 @@ class Console:
 def _registry() -> list[Console]:
     from .gba import GBA
     from .gc_wii import GAMECUBE, WII
+    from .il2cpp import IL2CPP
     from .n64 import N64
     from .nds import NDS
     from .pc import PC
@@ -671,7 +672,7 @@ def _registry() -> list[Console]:
     # the order sniff is asked in: a file is the first console's that says it's its own (the PSP and the PS1 before
     # the PS2, whose sniff takes any ISO 9660 disc and any MIPS ELF; the Xbox before them all: a full Xbox disc dump
     # starts with a DVD video partition; the PS3 before the PS2 too, though the PS2 takes only 32-bit MIPS ELFs)
-    return [N64, XBOX360, XBOX, PSP, PS1, PS3, PS2, PS4_CONSOLE, GBA, GAMECUBE, WII, PC, NDS, *PUBLIC_ONLY]
+    return [N64, IL2CPP, XBOX360, XBOX, PSP, PS1, PS3, PS2, PS4_CONSOLE, GBA, GAMECUBE, WII, PC, NDS, *PUBLIC_ONLY]
 
 
 CONSOLES: list[Console] = _registry()
