@@ -28,11 +28,10 @@ from starlette.responses import JSONResponse, Response
 from .. import agents as kinds
 from .. import hostenv, wine
 from ..network import NetworkError
-from . import agents, collab, routes, saves, sessions, tools, updates, window
+from . import agents, auto_deep, collab, routes, saves, sessions, tools, updates, window
 from .engine import RomNetwork
 from .routes import forks, life, pages, projects, rooms, setup, state
 from .support import Jobs, Settings, session_options
-from . import auto_deep
 
 START_PAUSE_SECONDS = 0.02  # between projects in the console work at start (consoles_start)
 

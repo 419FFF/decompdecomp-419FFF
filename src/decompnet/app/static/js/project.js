@@ -10,10 +10,21 @@ async function openProject(slug, tab = "overview") {
   S.apFeed = null; S.stats = null; S.map = []; S.mapSig = null; geo = null;
   S.primed = false; S.openedAt = Date.now() / 1000;
   $("activity").innerHTML = ""; $("thoughts").innerHTML = ""; $("now").innerHTML = ""; S.logFor = null; renderLog();
+  const before = overviewsSeen.get(slug);
   try {
-    const [ov] = await Promise.all([api(`/api/project?slug=${slug}`), S.st ? null : loadState()]);
-    if (gen !== S.gen) return;  // another project opened meanwhile
-    S.ov = ov;
+    // seen before: draw it now from what was last shown; the header catches up when the app answers
+    if (before && mapsSeen.has(slug) && S.st) {
+      S.ov = before;
+      api(`/api/project?slug=${slug}`).then((ov) => {
+        if (gen !== S.gen) return;
+        S.ov = ov; overviewsSeen.set(slug, ov); renderHeader(ov); renderStats(ov);
+      }).catch(() => {});
+    } else {
+      const [ov] = await Promise.all([api(`/api/project?slug=${slug}`), S.st ? null : loadState()]);
+      if (gen !== S.gen) return;  // another project opened meanwhile
+      S.ov = ov;
+      if (!ov.missing && (ov.kind !== "fork" || ov.ready)) overviewsSeen.set(slug, ov);
+    }
   } catch (e) {
     if (gen !== S.gen) return;
     toast(esc(e.message), "err");
@@ -39,7 +50,13 @@ async function openProject(slug, tab = "overview") {
   if (setup) { renderForkSetup(); return; }
   setTab(tab);
   renderStats(S.ov);
-  await refreshMap();
+  const kept = mapsSeen.get(slug);
+  if (kept) {  // seen before: show it at once, then check it for changes (a rename isn't in the map's signature)
+    S.map = kept.map; S.mapSig = kept.sig;
+    showMap(slug);
+    S.lastMapFetch = Date.now();
+    refreshMap(false).catch(() => {});  // only what changed since
+  } else await refreshMap();
   if (gen !== S.gen) return;
   await poll();
   if (gen !== S.gen) return;  // (or its timers would poll the next project too)
@@ -100,6 +117,8 @@ async function refreshMap(force = true) {
   S.lastMapFetch = Date.now();
   if (data.same) return;
   S.mapSig = data.sig;
+  const rows = JSON.stringify(data.rows);
+  if (mapsSeen.get(slug)?.rows === rows && mapsSeen.get(slug).map === S.map) return;  // nothing to redraw
   const was = new Map(S.map.map((f) => [f.vram, f]));  // its compiler colours until loadMapColumns brings new ones
   S.map = data.rows.map((r) => {
     const f = {}; data.keys.forEach((k, i) => { f[k] = r[i]; });
@@ -107,6 +126,15 @@ async function refreshMap(force = true) {
     if (old && old.cc) { f.cc = old.cc; f.ccx = old.ccx; }
     return f;
   });
+  mapsSeen.set(slug, { map: S.map, sig: data.sig, rows });
+  showMap(slug);
+}
+
+/* Each project's map as last fetched, so switching back to a project draws it without waiting for the server. */
+const mapsSeen = new Map();
+const overviewsSeen = new Map();  // and its header, as last fetched
+
+function showMap(slug) {
   S.byName = new Map(S.map.map((f, i) => [f.name, i]));
   S.map.forEach((f, i) => { f.i = i; });
   baseDirty = true;
@@ -156,6 +184,7 @@ async function poll() {
     renderNow(live.claims);
     renderStats(live.overview);
     const claimSig = live.claims.map((c) => c.name + "\u0000" + c.agent).join("\n");
+    if (first) mapDirty = false;  // (its events are history: the map was only now fetched, or checked for changes)
     if (live.cut && !first) mapDirty = true;  // (attempts it didn't send: the map's counts come again)
     if (mapDirty || Date.now() - S.lastMapFetch > MAP_EVERY_MS) await refreshMap(mapDirty);
     else {

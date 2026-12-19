@@ -14,6 +14,7 @@ import json
 import os
 import secrets
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -23,6 +24,7 @@ import urllib.request
 from pathlib import Path
 
 from .. import hostenv
+from ..hostenv import NO_WINDOW
 from . import edition, sessions, tray, window
 
 PORTS_TO_TRY = 50
@@ -146,6 +148,9 @@ def _restart_state() -> dict | None:
         return None
 
 
+_splash = None  # the loading window, held so its pipe stays open while the app lives
+
+
 def _open_when_ready(port: int) -> None:
     def wait():
         for _ in range(int(READY_WAIT_SECONDS / READY_POLL_SECONDS)):
@@ -156,7 +161,21 @@ def _open_when_ready(port: int) -> None:
     threading.Thread(target=wait, daemon=True, name="open-window").start()
 
 
+def _loading_window():
+    """A small "Starting…" window while the app loads (splash.py): it closes itself when the app's window shows, or
+    when this process ends. Windows only; a test or experiment (DECOMP_HOME) has none."""
+    if sys.platform != "win32" or os.environ.get("DECOMP_HOME") or not window.wanted():
+        return None
+    try:
+        return subprocess.Popen([sys.executable, "-I", str(Path(__file__).with_name("splash.py"))],
+                                stdin=subprocess.PIPE, creationflags=NO_WINDOW)
+    except OSError:
+        return None  # only for show: the app starts without it
+
+
 def run(args, serve: bool = False) -> int:
+    global _splash
+    _splash = None if serve else _loading_window()  # first: before the slow imports below
     import uvicorn
 
     from . import cleanup

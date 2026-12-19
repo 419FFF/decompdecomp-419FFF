@@ -11,8 +11,8 @@ import hashlib
 import json
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 
 from ..network import NetworkError
 from ..project import compiler_for

@@ -160,7 +160,8 @@ def test_compiler_comparison_route_passes_options_and_reuses_running_job(tmp_pat
     finally:
         release.set()
     assert seen == [('comparison-route', {'flags_only': True, 'used_profiles_only': False,
-                                          'untested_only': True, 'auto_apply': False})]
+                                          'untested_only': True, 'auto_apply': False,
+                                          'apply_best': False, 'workers': 4, 'folder': '', 'function': ''})]
 
 
 def test_a_project_remembers_which_functions_helpers_take_first(app):

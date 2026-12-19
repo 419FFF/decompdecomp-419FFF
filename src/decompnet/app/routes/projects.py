@@ -16,8 +16,8 @@ from ... import consoles, hostenv, toolchains
 from ...forks.project import SCOPES
 from ...network import NetworkError
 from .. import deep_permuter, saves
-from ..support import DEFAULT_COMPARE_WORKERS
 from ..engine import parse_ranges
+from ..support import DEFAULT_COMPARE_WORKERS
 from . import App
 
 
