@@ -33,7 +33,9 @@ class Xbox360(Console):
     layout = "jeff"
     compilers = (Compiler("X360/16.00.11886.00", "Visual C++ 16.00.11886 for Xbox 360", "games from 2010 on"),
                  Compiler("X360/14.00.2110", "Visual C++ 14.00.2110 for Xbox 360", "earlier games"))
-    packs = (("mwcc", "the Xbox 360 compilers, in the decomp community's compiler archive (proprietary)"),
+    own_drafts = True  # autopilot's: Ghidra's, from the program's raw code (drafts.py)
+    packs = (("ghidra", "drafts of its functions for autopilot (540 MB, needs Java 21+)"),
+             ("mwcc", "the Xbox 360 compilers, in the decomp community's compiler archive (proprietary)"),
              ("jeff", "splits an Xbox 360 program into the objects functions are compared with"))
     guides = ("ppc", "xbox360", "cpp")
     ram = (0x82000000, 0x90000000)
@@ -84,6 +86,16 @@ class Xbox360(Console):
         from . import scratch
 
         return scratch.tool_args()
+
+    def ghidra_drafts(self, fp) -> dict[str, str]:
+        from . import drafts
+
+        return drafts.drafts(fp.root)
+
+    def compilable_draft(self, fp, symbol: str, draft: str, known: str = "") -> tuple[str, str] | None:
+        from . import drafts
+
+        return drafts.compilable(symbol, draft, known)
 
     def function_addresses(self, fp) -> dict[tuple[str, str], int]:
         """jeff names a function it has no name for after its address."""

@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -27,15 +28,38 @@ JAVA_NEEDED = 21  # what the pinned Ghidra needs
 HEAP_DEFAULT = 2 << 30  # analyzeHeadless's own Java heap (MAXMEM_DEFAULT)
 
 
+def installed_jdk() -> Path | None:
+    """Windows: a new enough JDK installed where its installers put one, though `java` isn't on PATH. The oldest that
+    will do (21, what Ghidra is tested with, before a newer one)."""
+    if os.name != "nt":
+        return None
+    found: list[tuple[int, Path]] = []
+    for root in filter(None, (os.environ.get("ProgramFiles"), os.environ.get("ProgramW6432"))):
+        for vendor in ("Eclipse Adoptium", "Java", "Amazon Corretto", "Microsoft", "Zulu", "BellSoft"):
+            for home in Path(root, vendor).glob("*"):
+                if not (home / "bin" / "javac.exe").is_file():
+                    continue
+                try:
+                    version = re.search(r'^JAVA_VERSION="(\d+)', (home / "release").read_text(errors="replace"), re.M)
+                except OSError:
+                    continue
+                if version and int(version[1]) >= JAVA_NEEDED:
+                    found.append((int(version[1]), home))
+    return min(found)[1] if found else None
+
+
 def java_home() -> Path | None:
-    """The JDK Ghidra runs with: None for the computer's own (a JDK, new enough), else the pinned one (toolchains.toml
-    `jdk`), installed or not."""
-    return None if toolchains.jdk_version() >= JAVA_NEEDED else toolchains.path("jdk")
+    """The JDK Ghidra runs with: None for the one on PATH (a JDK, new enough), else one installed on this computer,
+    else the pinned one (toolchains.toml `jdk`), installed or not."""
+    if toolchains.jdk_version() >= JAVA_NEEDED:
+        return None
+    return installed_jdk() or toolchains.path("jdk")
 
 
 def available() -> bool:
     home = java_home()
-    return toolchains.installed("ghidra") is not None and (home is None or toolchains.installed("jdk") is not None)
+    pinned = home is not None and home == toolchains.path("jdk")
+    return toolchains.installed("ghidra") is not None and (not pinned or toolchains.installed("jdk") is not None)
 
 
 def _env() -> dict:
@@ -74,7 +98,8 @@ def _run_script(binary: Path, script: str, timeout: float, *, analyse: bool = Tr
         try:
             # (stop_all: a decompiler process killed at the cap is Ghidra's to replace, not the end of the analysis)
             res = subprocess.run(capped(argv, stop_all=False), capture_output=True, text=True, timeout=timeout, env=_env(),
-                                 encoding="utf-8", errors="replace", creationflags=NO_WINDOW)
+                                 encoding="utf-8", errors="replace", creationflags=NO_WINDOW,
+                                 stdin=subprocess.DEVNULL)  # (its .bat waits for a key when Java is missing)
         except subprocess.TimeoutExpired:
             return []
         except OSError as e:

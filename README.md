@@ -36,8 +36,10 @@ version can't be imported unless you own the development kit it came from: put i
 `%LOCALAPPDATA%\decompnet\toolchains\x360-own\<build number>\`. The import's error message names the number. This
 hasn't been tried with a real kit.
 
+**Autopilot** works: it drafts functions with Ghidra and keeps what matches exactly, without AI tokens. Most of what
+it matches is very small. It needs Ghidra and Java 21 or newer.
+
 **What doesn't work**
-- No autopilot: there are no machine drafts for this console.
 - The deep permuter starts on Xbox 360 functions, but it isn't confirmed to try any variations.
 - The whole program is never rebuilt: a match is judged one function at a time.
 - The title update field and dropping files in the app haven't been tried by hand.

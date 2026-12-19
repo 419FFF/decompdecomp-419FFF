@@ -3033,7 +3033,8 @@ class ForkEngine:
                                 unit.source, compiler_hint=hint)
             text = text and "/* m2c */\n" + text
             if not text and unit.target is not None and unit.target.exists() and ghidra.available():
-                found = ghidra.decompile_object(unit.target, fp.root / STATE / "ghidra")
+                own = getattr(consoles.get(cfg.get("platform")), "ghidra_drafts", None)  # (its own way: Xbox 360's)
+                found = own(fp) if own else ghidra.decompile_object(unit.target, fp.root / STATE / "ghidra")
                 names = [meta.get("symbol") or fn["name"], *self._names(meta, fn)]
                 body = next((found[n] for n in names if n in found), None)
                 text = body and "/* Ghidra */\n" + consoles.get(cfg.get("platform") or "").adapt_draft(body.strip())
