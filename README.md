@@ -8,7 +8,7 @@ A fork to add and change features for my own decompilation projects. Feel free t
 
 ## What's new in this fork
 
-- **Deep Autopilot** is back, and can search several functions at once.
+- **Deep Autopilot** is added, and can search several functions at once.
 - **Automatic deep permuting:** a setting that searches the functions agents give back, without using AI tokens.
 - **Find better compiler settings** for DS, GameCube, Wii and Xbox, for a whole project or one function, with an option
   to apply the best one.
