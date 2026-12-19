@@ -1,4 +1,54 @@
-Fork intended to add/change features to more benefit my own personal decompilation projects. Feel free to use the changes made here in your own projects.
+# decompdecomp: 419FFF's fork
+
+A fork to add and change features for my own decompilation projects. Feel free to use the changes in yours.
+
+> [!NOTE]
+> Most of these changes were written with Claude (AI) and have had little testing. The install instructions further
+> down are the original project's: they install [the original](https://github.com/n-delic/decompdecomp), not this fork.
+
+## What's new in this fork
+
+- **Deep Autopilot** is back, and can search several functions at once.
+- **Automatic deep permuting:** a setting that searches the functions agents give back, without using AI tokens.
+- **Find better compiler settings** for DS, GameCube, Wii and Xbox, for a whole project or one function, with an option
+  to apply the best one.
+- **Recent matches** in "Who matched what": how many matches each model made over its last attempts.
+- **Cross-console references:** agents see a function already matched on another console's version of the same game.
+- **Fixes:** Xbox machine drafts that didn't compile, half-written drafts left in source files after a cut-off compile,
+  the permuter failing on `(...)` declarations, WSL saving a 1 GB dump each time a compiler crashed, and file-access
+  errors while comparing compiler settings.
+
+## Xbox 360 (only lightly touched on)
+
+I don't plan on finishing this, as I'm focusing on other projects. Treat it as a starting point. Windows only.
+
+**What you can import**
+- a disc image (`.iso`), a downloaded game package (often a file with no extension) or a `default.xex`;
+- optionally, a title update to apply (the update package or its `default.xexp`).
+
+Games on Demand folders and archives such as `.7z` have to be unpacked first. Supply your own copy of the game.
+
+**What it does:** [jeff](https://github.com/rjkiv/jeff) splits the program, the code is cut into small units, and each
+function is compared with what Visual C++ for Xbox 360 builds from your C++.
+
+**Compilers:** 16.00.11886 and 14.00.2110 come from the decomp community's compiler archive. A game built with another
+version can't be imported unless you own the development kit it came from: put its `cl.exe` and the DLLs beside it in
+`%LOCALAPPDATA%\decompnet\toolchains\x360-own\<build number>\`. The import's error message names the number. This
+hasn't been tried with a real kit.
+
+**What doesn't work**
+- No autopilot: there are no machine drafts for this console.
+- The deep permuter starts on Xbox 360 functions, but it isn't confirmed to try any variations.
+- The whole program is never rebuilt: a match is judged one function at a time.
+- The title update field and dropping files in the app haven't been tried by hand.
+
+More detail: [docs/x360-plan.md](docs/x360-plan.md).
+
+---
+
+# The original README
+
+Everything below is from the original decompdecomp. Where it says Xbox 360 works through public decomps only, see above.
 
 <p align="center">
   <picture>
