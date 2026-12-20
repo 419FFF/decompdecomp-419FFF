@@ -28,7 +28,7 @@ from starlette.responses import JSONResponse, Response
 from .. import agents as kinds
 from .. import hostenv, wine
 from ..network import NetworkError
-from . import agents, auto_deep, collab, crossref, routes, saves, sessions, tools, updates, window
+from . import agents, auto_deep, collab, crossref, pending, routes, saves, sessions, tools, updates, window
 from .auto_transfer import AutoTransfer
 from .engine import RomNetwork
 from .routes import forks, life, pages, projects, rooms, setup, state
@@ -80,6 +80,9 @@ def build(net: RomNetwork, home: Path, port: int, secret: str, pair: sessions.Se
         window.close_app()
         manager.shutdown()
         flush_progress()
+        # last, when the helpers are gone: a compile still running has its draft in a source file
+        if left := pending.restore_all():
+            jobs.logger.info("took %d unfinished draft(s) out of the source files", left)
         wine.stop()  # (its wine server would otherwise stay up to 10 minutes after the last compile)
         os._exit(0)
 
@@ -165,6 +168,10 @@ def build(net: RomNetwork, home: Path, port: int, secret: str, pair: sessions.Se
     manager.resume()  # helpers that were working when the app last stopped carry on (their records say which)
     net.linked_projects = lambda: settings.data.get("linked_projects") or {}
     net.paired_matched = lambda slug: crossref.matched_names(net, net._project(slug))
+    # what a crash or a forced close left in a source file comes out now, not at that project's next compile
+    for row in net.store.all("SELECT root FROM projects"):
+        if row["root"]:
+            pending.recover(Path(row["root"]))
     auto_deep.AutoDeep(net, settings).start()
     AutoTransfer(net, settings, home / "cross_platform_tried.json").start()
 

@@ -252,8 +252,7 @@ def preview(engine, agent, slug, function, source):
         protected = {n for n, pct in baseline.unit_scores.items() if pct is not None and pct >= 100 and n not in held}
         try:
             _claim(engine, agent, fn)
-            draft.hold(fp.root, path, after)
-            path.write_text(after, encoding='utf-8')
+            draft.write(fp.root, path, after, lambda: path.write_text(after, encoding='utf-8'))
             ok, log = _fresh_build(engine, proj, fp, unit)
             if not ok:
                 return {'text': 'BUILD ERROR: ' + log[-1500:], 'score': None, 'matched': False}

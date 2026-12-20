@@ -3510,8 +3510,7 @@ class ForkEngine:
                         p.write_text(t, encoding="utf-8")
 
             committed = [unit.source, *(p.relative_to(fp.root).as_posix() for p in renamed)]
-            draft.hold(fp.root, path, after)
-            _rewrite(path, after)
+            draft.write(fp.root, path, after, lambda: _rewrite(path, after))
 
             def remembered(text: str, score: int | None, kept: bool = True) -> str:
                 """A result as repeat_of gives it back later (agents' tries only), plus the note when this variant
@@ -4380,11 +4379,11 @@ class ForkEngine:
         """Edit a unit's source file: rebuild and measure just that unit, keep everything that matched before."""
         linked = any(u.complete for u in units) and fp.linkable()
         with self._tree(proj).exclusive() if linked else self._tree(proj).shared(), \
-                self._units_locked(proj, [u.name for u in units]):
+                self._units_locked(proj, [u.name for u in units]), pending.guard(fp.root) as draft:
             existed, text, updated = self._edited(p, rel, old, new)
             bases = {u.name: self._baseline(proj, fp, u, text) for u in units}
             p.parent.mkdir(parents=True, exist_ok=True)
-            _rewrite(p, updated)
+            draft.write(fp.root, p, updated, lambda: _rewrite(p, updated))
 
             def undo() -> None:
                 if existed:
@@ -4421,6 +4420,7 @@ class ForkEngine:
                 undo()
                 return (f"❌ REJECTED and undone: {rel} is linked into the game, and with your edit the game no longer "
                         f"builds byte for byte:\n{_tail(ok[1])}")
+            draft.keep()
             for u in units:
                 if after[u.name] is not None:
                     self._keep_scores(proj, u, updated, after[u.name])
@@ -4440,7 +4440,7 @@ class ForkEngine:
     def _edit_shared(self, agent: Agent, proj, fp: ForkProject, slug: str, p: Path, rel: str, old: str, new: str,
                      message: str) -> str:
         """Edit a header (or any file several units may use): rebuild and measure the whole project."""
-        with self._tree(proj).exclusive():
+        with self._tree(proj).exclusive(), pending.guard(fp.root) as draft:
             existed, text, updated = self._edited(p, rel, old, new)
             failed_before: list[str] = []
             self._build_all(proj, fp, failed=failed_before)  # what already doesn't build, so it isn't blamed on the edit
@@ -4449,7 +4449,7 @@ class ForkEngine:
             protected = {(r["unit"], self._meta(r).get("symbol")) for r in self.net.store.all(
                 "SELECT unit, meta FROM functions WHERE project_id=? AND status='matched'", proj["id"])}
             p.parent.mkdir(parents=True, exist_ok=True)
-            _rewrite(p, updated)
+            draft.write(fp.root, p, updated, lambda: _rewrite(p, updated))
 
             def undo() -> None:
                 if existed:
@@ -4489,6 +4489,7 @@ class ForkEngine:
                 p.parent.mkdir(parents=True, exist_ok=True)
                 _rewrite(p, updated)
                 self._build_all(proj, fp)
+            draft.keep()
             self._scores = {k: v for k, v in self._scores.items() if k[0] != proj["id"]}
             self._commit(proj, fp, rel, f"{message.strip()}\n\nEdited by {agent.name} with decompdecomp.")
             with self.net.store.tx() as db:
@@ -4876,14 +4877,14 @@ class ForkEngine:
         linked = unit.complete and fp.linkable()
         try:
             with self._tree(proj).exclusive() if linked else self._tree(proj).shared(), \
-                    self._unit_lock(proj, unit.name):
+                    self._unit_lock(proj, unit.name), pending.guard(fp.root) as draft:
                 _, after, path, before = self._place(proj, fp, unit, fn, source, names)
                 existed = path.exists()
                 target = unit.target.stat().st_mtime_ns if unit.target is not None and unit.target.exists() else None
                 key = self.net.compile_key(fn, unit.name, source, after, before, str(target))
                 if key in self._best_diffs:
                     return dict(self._best_diffs[key])
-                _rewrite(path, after)
+                draft.write(fp.root, path, after, lambda: _rewrite(path, after))
                 try:
                     ok, log = self._build_unit(proj, fp, unit)
                     if not ok:
