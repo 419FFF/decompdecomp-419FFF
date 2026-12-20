@@ -5,6 +5,7 @@ restarting helpers, and the settings.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -19,7 +20,7 @@ from ... import agents as kinds
 from ... import hostenv, linuxvm, toolchains
 from ...agents import api_anthropic
 from ...network import NetworkError
-from .. import agents, deep_permuter
+from .. import agents, crossref, deep_permuter
 from ..support import MAX_COMPARE_WORKERS, session_options, spread_sessions
 from . import App
 
@@ -189,6 +190,8 @@ def register(app: App) -> None:
             return fail(ValueError("choose at least one model"))
         options = {k: v for k, v in given.items() if k in ("model", "per_session", "task", "endpoints")}  # task: "readable" polishes
         options.setdefault("per_session", settings.data.get("per_session", agents.PER_SESSION))
+        if given.get("only_sent"):
+            options["claim_order"] = agents.ONLY_SENT
         count = max(1, min(int(data.get("count", 1)), agents.MAX_AT_ONCE))
         total = (len(requested_models) if requested_models else 1) * count
         if total > agents.MAX_PER_START:
@@ -288,6 +291,31 @@ def register(app: App) -> None:
             await call(manager.stop, str(data["id"]))
         return JSONResponse({"ok": True})
 
+    @mcp.custom_route("/api/agents/order", methods=["POST"])
+    async def api_agents_order(request: Request) -> Response:
+        """Which functions one helper takes first ("": the project's setting)."""
+        if (bad := guard(request, write=True)):
+            return bad
+        data = await body(request)
+        try:
+            await call(manager.set_order, str(data.get("id", "")), str(data.get("order", "")))
+        except ValueError as e:
+            return fail(e)
+        return JSONResponse({"ok": True})
+
+    @mcp.custom_route("/api/agents/send", methods=["POST"])
+    async def api_agents_send(request: Request) -> Response:
+        """Give one helper a function to take next, or take it back ({remove: true})."""
+        if (bad := guard(request, write=True)):
+            return bad
+        data = await body(request)
+        try:
+            said = await call(manager.send, str(data.get("id", "")), str(data.get("function", "")),
+                              bool(data.get("remove")))
+        except ValueError as e:
+            return fail(e)
+        return JSONResponse({"ok": True, "said": said})
+
     @mcp.custom_route("/api/agents/restart", methods=["POST"])
     async def api_agents_restart(request: Request) -> Response:
         """Start a stopped or paused helper again."""
@@ -332,6 +360,34 @@ def register(app: App) -> None:
             except NetworkError as e:
                 return fail(e)
             settings.data["deep_autopilot_minutes"] = data["deep_autopilot_minutes"]
+        if "project_order" in data:
+            order = data["project_order"]
+            if not isinstance(order, list) or not all(isinstance(s, str) for s in order):
+                return fail(NetworkError("The project order must be a list of projects."))
+            settings.data["project_order"] = list(dict.fromkeys(order))
+        if "project_colour" in data:
+            pick = data["project_colour"] if isinstance(data["project_colour"], dict) else {}
+            slug, colour = pick.get("slug"), pick.get("colour")
+            preset = type(colour) is int and 0 <= colour < 12
+            if not isinstance(slug, str) or not (colour is None or preset or
+                                                 isinstance(colour, str) and re.fullmatch("#[0-9a-f]{6}", colour)):
+                return fail(NetworkError("That isn't a project colour."))
+            colours = dict(settings.data.get("project_colours") or {})
+            if colour is None:  # back to the automatic one
+                colours.pop(slug, None)
+            else:
+                colours[slug] = colour
+            settings.data["project_colours"] = colours
+        if "linked_projects" in data:
+            groups = data["linked_projects"]
+            if not isinstance(groups, dict) or not all(type(v) is int and 1 <= v <= 9 for v in groups.values()):
+                return fail(NetworkError("Linked projects: each project's group is a number from 1 to 9."))
+            settings.data["linked_projects"] = groups
+            crossref.forget()
+        if "auto_lookalike" in data:
+            settings.data["auto_lookalike"] = bool(data["auto_lookalike"])
+        if "auto_cross_platform" in data:
+            settings.data["auto_cross_platform"] = bool(data["auto_cross_platform"])
         if "auto_deep_permute" in data:
             settings.data["auto_deep_permute"] = bool(data["auto_deep_permute"])
         if "deep_autopilot_parallel" in data:
@@ -340,6 +396,11 @@ def register(app: App) -> None:
             except NetworkError as e:
                 return fail(e)
             settings.data["deep_autopilot_parallel"] = data["deep_autopilot_parallel"]
+        if "autopilot_parallel" in data:
+            n = data["autopilot_parallel"]
+            if type(n) is not int or n < 1:
+                return fail(NetworkError("Choose 1 or more functions at once."))
+            settings.data["autopilot_parallel"] = n
         if "compiler_test_workers" in data:
             n = data["compiler_test_workers"]
             if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= MAX_COMPARE_WORKERS:

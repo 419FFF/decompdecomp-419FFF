@@ -20,6 +20,7 @@ from ...agents.api import API_PRESETS
 from ...forks.project import SCOPES
 from ...network import NetworkError
 from .. import cleanup, edition, picker, saves, updates
+from ..cached import Cached
 from ..engine import COMPILERS, TOOLS
 from ..support import MAX_DISC, job_error, static_file
 from . import App
@@ -41,11 +42,26 @@ def register(app: App) -> None:
     manager, jobs, settings, guard, call, body = app.manager, app.jobs, app.settings, app.guard, app.call, app.body
     fail = app.fail
 
-    def state() -> dict:
+    def look() -> tuple[list, list]:
+        """The compilers and tools installed, and every console's facts: many file checks (app/cached.py)."""
         tcs = [t for t in toolchains.status() if t["id"] in COMPILERS or t["id"] in TOOLS]
         for t in tcs:
             t["use"] = COMPILERS.get(t["id"]) or TOOLS[t["id"]]
             t["name"] = consoles.compiler_name(t["id"]) if t["id"] in COMPILERS else t["name"]
+        return tcs, [c.describe() for c in consoles.CONSOLES]
+
+    installed = Cached(look)
+
+    def changed() -> tuple:
+        """What tells the kept look is out of date: an install or import that ended, or a setting saved."""
+        try:
+            saved = (home / "settings.json").stat().st_mtime_ns
+        except OSError:
+            saved = 0
+        return sum(j["state"] != "running" for j in list(jobs.jobs.values())), saved
+
+    def state() -> dict:
+        tcs, known = installed.get(changed())
         return {"version": __version__, "build": build_id, "install": updates.installed(), "dev": edition.DEV,
                 "platform": toolchains.current_platform(), "system": system_name(), "home": hostenv.shown_path(home.parent),
                 "log_file": hostenv.shown_path(home / "logs" / "decomp.log"),
@@ -54,14 +70,14 @@ def register(app: App) -> None:
                 "bridges_removed": [] if settings.data.get("bridges_removed_seen") else cleanup.report(home),
                 "account_usage": manager.account_usage(), "api_presets": API_PRESETS, "settings": settings.public(), "mcp_url": mcp_url,
                 # every console: names, status, compilers, layout, features (consoles/, Console.describe)
-                "consoles": [c.describe() for c in consoles.CONSOLES]}
+                "consoles": known}
 
     def autopilot(slug: str) -> None:
         """Free matches first, in the background, when the user wants that (the default): a game started from
         scratch, on any platform, as soon as it's ready. A public decomp, or one not set up yet, says no."""
         if settings.data.get("autopilot", True):
             try:
-                net.start_autopilot(slug)
+                net.start_autopilot(slug, settings.data.get("autopilot_parallel"))
             except NetworkError:
                 pass
 
@@ -87,7 +103,25 @@ def register(app: App) -> None:
                 else:
                     out.append({"slug": p["slug"], "title": p["name"] or p["slug"], "working": 0,
                                 "broken": job_error(e, jobs.log_path)})
-        return out
+        # Each project's colour: the one the user picked, else by when it was made, so moving it keeps it
+        picked = settings.data.get("project_colours") or {}
+        for i, p in enumerate(out):
+            p["colour"] = picked.get(p["slug"], (len(out) - 1 - i) % 6)
+        # The user's own order. A project made since (not in it yet) is first, newest first as before.
+        place = {slug: i for i, slug in enumerate(settings.data.get("project_order") or [])}
+        return sorted(out, key=lambda p: place.get(p["slug"], -1))
+
+    @mcp.custom_route("/api/elsewhere", methods=["GET"])
+    async def api_elsewhere(request: Request) -> Response:
+        """How many of a project's open functions are matched on another platform (app/crossref.py)."""
+        from .. import crossref
+        if (bad := guard(request)):
+            return bad
+        try:
+            slug = str(request.query_params.get("slug", ""))
+            return JSONResponse(await call(lambda: crossref.left(net, net._project(slug))))
+        except NetworkError as e:
+            return fail(e)
 
     @mcp.custom_route("/api/projects", methods=["GET"])
     async def api_projects(request: Request) -> Response:

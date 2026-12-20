@@ -32,17 +32,30 @@ async function loadNav(timer = false) {
   }
   renderNav();
 }
-/* Each project's colour, the same in the sidebar and in every notification, so a glance says which game it was. In
-   the order the projects were made (app.css orders the colours so that neighbours differ most): a new project never
-   changes the colours of the ones before it. Past six projects the colours come round again. */
-const PROJECT_COLOURS = 6;  // app.css: .pc-0 ... .pc-5
+/* Each project's colour, the same in the sidebar and in every notification, so a glance says which game it was. The
+   server gives it (routes/state.py): the user's pick, else by when the project was made (app.css orders the first six
+   so that neighbours differ most). Returns the end of a .pc-* class. */
+const PROJECT_COLOURS = 6;  // the automatic ones, and a team's computers: .pc-0 ... .pc-5
+const PICKABLE_COLOURS = 12;  // app.css: .pc-0 ... .pc-11
 let colourList = null, colours = new Map();
+const ownColours = new Set();
+/* A colour of the user's own has no class in app.css, and the page's CSP allows no inline styles: it gets a rule. */
+function colourClass(colour) {
+  if (typeof colour !== "string") return colour;
+  const name = `x${colour.slice(1)}`;
+  if (!ownColours.has(name)) {
+    ownColours.add(name);
+    const sheet = document.styleSheets[0];
+    sheet.insertRule(`.pc-${name} { --pc: ${colour}; }`, sheet.cssRules.length);
+  }
+  return name;
+}
 function colourOf(slug) {
   if (colourList !== S.projects) {  // (a look-up per row: finding each one in the list was n² for hundreds of games)
     colourList = S.projects;
-    colours = new Map(S.projects.map((p, i) => [p.slug, (S.projects.length - 1 - i) % PROJECT_COLOURS]));  // newest first
+    colours = new Map(S.projects.map((p) => [p.slug, p.colour ?? 0]));
   }
-  return colours.get(slug) ?? 0;
+  return colourClass(colours.get(slug) ?? 0);
 }
 /* Past NAV_FILTER_FROM projects the sidebar gets a filter box: hundreds of games don't fit a glance. */
 const NAV_FILTER_FROM = 12;
@@ -69,16 +82,140 @@ function renderNav() {
       <span class="np-top"><span class="np-name">${esc(p.title)}</span></span>
       <span class="np-meta"><span>can't be opened: hover for why</span></span></a>`;
     return `<a class="nav-proj" href="#/p/${esc(p.slug)}" data-slug="${esc(p.slug)}" title="${esc(p.progress_error || p.title)}">
-      <span class="np-top"><span class="swatch pc-${colourOf(p.slug)}" aria-hidden="true"></span><span class="np-name">${esc(p.title)}</span>${state}${p.room ? `<span class="np-room" title="${p.room === "host" ? "you share this project" : "in a team room"}">●●</span>` : ""}</span>
+      <span class="np-top"><span class="swatch pc-${colourOf(p.slug)}" title="Colour and order" aria-hidden="true"></span><span class="np-name">${esc(p.title)}</span>${state}${p.room ? `<span class="np-room" title="${p.room === "host" ? "you share this project" : "in a team room"}">●●</span>` : ""}</span>
       <span class="np-meta"><span>${p.progress_error ? "progress needs attention" : esc(short)}</span><span class="grow"></span><span>${p.kind === "fork" && !p.ready ? "set up" : pctNum(pct) + "%"}</span></span>
       <span class="np-bar"><i data-w="${pct.toFixed(2)}"></i></span></a>`;
   }).join("");
-  if (html !== navDrawn) {  // (the same list isn't rebuilt: hundreds of rows, every few seconds)
+  if (html !== navDrawn && !dragSlug) {  // (the same list isn't rebuilt: hundreds of rows, every few seconds)
     box.innerHTML = navDrawn = html;
     setWidths(box);
   }
   markNav();
 }
+
+/* The projects' order and colours: drag a project to move it; right-click it (or click its square) for the rest. */
+async function saveProjects(body) {
+  try {
+    await api("/api/settings", { method: "POST", body });
+    await loadNav();
+    if (!$("home").hidden) showHome();  // (its cards show the same order and colours)
+  } catch (e) { toast(esc(e.message), "err"); }
+}
+/* `slug` goes just before or after `target` in the whole list (the sidebar may show a filtered part of it). */
+function moveProject(slug, target, after) {
+  if (slug === target) return;
+  const moved = S.projects.find((p) => p.slug === slug);
+  const rest = S.projects.filter((p) => p !== moved);
+  const at = rest.findIndex((p) => p.slug === target);
+  if (!moved || at < 0) return;
+  rest.splice(at + (after ? 1 : 0), 0, moved);
+  S.projects = rest;
+  navSig = "";
+  renderNav();
+  saveProjects({ project_order: rest.map((p) => p.slug) });
+}
+let dragSlug = null;  // the project being dragged (renderNav leaves the list alone meanwhile)
+let press = null, dragged = false;
+const DRAG_PX = 6;  // further than a click's wobble
+const clearDropMarks = () => document.querySelectorAll(".drop-before, .drop-after")
+  .forEach((a) => a.classList.remove("drop-before", "drop-after"));
+const lowerHalf = (e, a) => { const r = a.getBoundingClientRect(); return e.clientY > r.top + r.height / 2; };
+const under = (e) => document.elementFromPoint(e.clientX, e.clientY)?.closest("#navProjects .nav-proj");
+/* Pointer events, not the browser's own drag and drop: in the app's window that could start and never say it ended,
+   and the list then stayed as it was whatever moved. */
+function endDrag() {
+  press = dragSlug = null;
+  clearDropMarks();
+}
+$("navProjects").addEventListener("dragstart", (e) => e.preventDefault());  // (a link drags itself otherwise)
+$("navProjects").addEventListener("pointerdown", (e) => {
+  endDrag();
+  dragged = false;
+  const a = e.target.closest(".nav-proj");
+  if (a && e.button === 0 && e.pointerType !== "touch") press = { slug: a.dataset.slug, x: e.clientX, y: e.clientY };
+});
+document.addEventListener("pointermove", (e) => {
+  if (!press) return;
+  if (!(e.buttons & 1)) { endDrag(); renderNav(); return; }  // (let go where no pointerup reached the page)
+  if (!dragSlug) {
+    if (Math.hypot(e.clientX - press.x, e.clientY - press.y) < DRAG_PX) return;
+    dragSlug = press.slug;
+    dragged = true;
+    closeProjectMenu();
+  }
+  e.preventDefault();  // (no text selected on the way)
+  clearDropMarks();
+  const a = under(e);
+  if (a && a.dataset.slug !== dragSlug) a.classList.add(lowerHalf(e, a) ? "drop-after" : "drop-before");
+});
+document.addEventListener("pointerup", (e) => {
+  const slug = dragSlug, a = slug && under(e);
+  endDrag();
+  if (a) moveProject(slug, a.dataset.slug, lowerHalf(e, a));
+  else if (slug) renderNav();
+});
+document.addEventListener("pointercancel", () => { endDrag(); renderNav(); });
+$("navProjects").addEventListener("click", (e) => {  // a drag's end isn't a click on the project
+  if (dragged) { e.preventDefault(); e.stopPropagation(); }
+  dragged = false;
+}, true);
+
+let projectMenu = null;
+function closeProjectMenu() { projectMenu?.remove(); projectMenu = null; }
+function openProjectMenu(a, x, y) {
+  closeProjectMenu();
+  const slug = a.dataset.slug;
+  const project = S.projects.find((p) => p.slug === slug);
+  if (!project) return;
+  const shown = [...$("navProjects").querySelectorAll(".nav-proj")].map((el) => el.dataset.slug);
+  const at = shown.indexOf(slug);
+  const squares = Array.from({ length: PICKABLE_COLOURS }, (_, i) =>
+    `<button type="button" class="pm-colour pc-${i}${project.colour === i ? " on" : ""}" data-colour="${i}" aria-label="Colour ${i + 1}"></button>`).join("");
+  const menu = projectMenu = document.createElement("div");
+  menu.className = "proj-menu";
+  menu.setAttribute("role", "dialog");
+  menu.setAttribute("aria-label", `Colour and order of ${project.title}`);
+  menu.innerHTML = `<p class="nav-label">Colour</p><div class="pm-colours">${squares}</div>
+    <label class="pm-own">Your own<input type="color" value="${typeof project.colour === "string" ? esc(project.colour) : "#3b82f6"}"></label>
+    <button type="button" data-auto>Automatic colour</button>
+    <button type="button" data-move="top"${at > 0 ? "" : " disabled"}>Move to top</button>
+    <button type="button" data-move="up"${at > 0 ? "" : " disabled"}>Move up</button>
+    <button type="button" data-move="down"${at < shown.length - 1 ? "" : " disabled"}>Move down</button>`;
+  document.body.append(menu);
+  menu.style.left = `${Math.max(8, Math.min(x, innerWidth - menu.offsetWidth - 8))}px`;
+  menu.style.top = `${Math.max(8, Math.min(y, innerHeight - menu.offsetHeight - 8))}px`;
+  const colour = (value) => { closeProjectMenu(); saveProjects({ project_colour: { slug, colour: value } }); };
+  menu.querySelector("input").onchange = (e) => colour(e.target.value.toLowerCase());
+  menu.onclick = (e) => {
+    e.stopPropagation();
+    const b = e.target.closest("button");
+    if (!b) return;
+    if (b.dataset.colour) colour(Number(b.dataset.colour));
+    else if (b.dataset.auto !== undefined) colour(null);
+    else {
+      closeProjectMenu();
+      const move = b.dataset.move;
+      moveProject(slug, move === "top" ? S.projects[0].slug : shown[at + (move === "up" ? -1 : 1)], move === "down");
+    }
+  };
+  menu.querySelector("button").focus();
+}
+$("navProjects").addEventListener("contextmenu", (e) => {
+  const a = e.target.closest(".nav-proj");
+  if (!a) return;
+  e.preventDefault();
+  const r = a.getBoundingClientRect();
+  openProjectMenu(a, e.clientX || r.left + 16, e.clientY || r.bottom);  // (the keyboard's menu key has no pointer)
+});
+$("navProjects").addEventListener("click", (e) => {
+  const square = e.target.closest(".swatch");
+  if (!square) return;
+  e.preventDefault();
+  e.stopPropagation();
+  openProjectMenu(square.closest(".nav-proj"), e.clientX, e.clientY);
+});
+document.addEventListener("click", (e) => { if (projectMenu && !projectMenu.contains(e.target)) closeProjectMenu(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeProjectMenu(); });
 if ($("navFilter")) $("navFilter").oninput = (e) => { navFilter = e.target.value.trim().toLowerCase(); renderNav(); };
 setInterval(() => loadNav(true), 5000);
 function openNav() { document.body.classList.add("nav-open"); $("navShade").hidden = false; }

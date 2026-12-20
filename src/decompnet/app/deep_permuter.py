@@ -220,9 +220,26 @@ class Search(Permuter):
         return score
 
 
-def run(net, slug: str, name: str, minutes: int, max_variants: int, log):
-    """Use the same limited, lower-priority worker pool as automatic permutation."""
-    return workers.pool().submit(_run, net, slug, name, minutes, max_variants, log).result()
+EXTRA_THREADS = 10_000  # no limit in practice: a thread is made only when a search needs one
+_extra: ThreadPoolExecutor | None = None
+_extra_lock = threading.Lock()
+
+
+def extra_pool() -> ThreadPoolExecutor:
+    """Workers for searches past the suggested number. The shared pool would only make them wait their turn."""
+    global _extra
+    with _extra_lock:
+        if _extra is None:
+            _extra = ThreadPoolExecutor(EXTRA_THREADS, thread_name_prefix="deep-extra",
+                                        initializer=workers._lower_priority)
+        return _extra
+
+
+def run(net, slug: str, name: str, minutes: int, max_variants: int, log, extra: bool = False):
+    """Use the same limited, lower-priority worker pool as automatic permutation; `extra` when the user asked for
+    more searches at once than suggested, so they really run side by side."""
+    pool = extra_pool() if extra else workers.pool()
+    return pool.submit(_run, net, slug, name, minutes, max_variants, log).result()
 
 
 def _run(net, slug: str, name: str, minutes: int, max_variants: int, log):
@@ -299,21 +316,22 @@ def autopilot_queue(net, slug: str):
     return proj["id"], rows
 
 
-def max_parallel() -> int:
-    """How many functions Deep Autopilot may search at once: the shared pool's workers, less the one left for the
-    automatic permuter and the drafts (see max_searches)."""
+def suggested_parallel() -> int:
+    """How many functions at once are worth it for Deep Autopilot: the shared pool's workers, less the one left for
+    the automatic permuter and the drafts (see max_searches). A suggestion: the user may ask for more."""
     return max(1, workers.WORKERS - 1)
 
 
 def validate_parallel(value):
-    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= max_parallel():
-        raise NetworkError(f"Choose from 1 to {max_parallel()} functions at once.")
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise NetworkError("Choose 1 or more functions at once.")
     return value
 
 
 def run_autopilot(net, slug: str, project_id: int, queue, minutes: int, log, parallel: int = 1):
     """Run independent searches, up to `parallel` at once. Each gets a fresh clock and the same judge as a manual search."""
-    parallel = max(1, min(int(parallel or 1), max_parallel(), len(queue) or 1))
+    parallel = max(1, min(int(parallel or 1), len(queue) or 1))
+    extra = {"extra": True} if parallel > suggested_parallel() else {}
     counts = dict(total=len(queue), processed=0, matched=0, improved=0, skipped=0, tested=0,
                   minutes=minutes, last_skip=None, parallel=parallel)
     lock = threading.Lock()
@@ -364,7 +382,7 @@ def run_autopilot(net, slug: str, project_id: int, queue, minutes: int, log, par
             try:
                 if fn is None:
                     raise NetworkError("The function or its saved candidate is no longer available.")
-                result = run(net, slug, name, minutes, MAX_VARIANTS, quiet)
+                result = run(net, slug, name, minutes, MAX_VARIANTS, quiet, **extra)
             except NetworkError as error:
                 with lock:
                     counts["skipped"] += 1

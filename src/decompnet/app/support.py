@@ -22,7 +22,8 @@ from ..agents.api import API_PRESETS, endpoint_entry
 from ..network import NetworkError
 from ..rom import RomError
 from .agents import PER_SESSION
-from .deep_permuter import AUTOPILOT, DEFAULT_AUTOPILOT_MINUTES, DEFAULT_AUTOPILOT_PARALLEL, max_parallel
+from .deep_permuter import AUTOPILOT, DEFAULT_AUTOPILOT_MINUTES, DEFAULT_AUTOPILOT_PARALLEL, suggested_parallel
+from .engine.autopilot import DEFAULT_PARALLEL as AUTOPILOT_PARALLEL
 
 DEFAULT_COMPARE_WORKERS = 4  # Find better compiler settings: files tested at once, each in its own copy of the project
 MAX_COMPARE_WORKERS = 128
@@ -313,11 +314,15 @@ class Settings:
         return {"agent_accounts": [a | {"signin": agent_kind(a["kind"]).account_signin(a["config_dir"])}
                                     for a in self.accounts()], "endpoints": eps, "api": eps[0] if eps else {},
                 "per_session": self.data.get("per_session", PER_SESSION), "last_project": self.data.get("last_project"),
-                "autopilot": self.data.get("autopilot", True), "budget_usd": self.data.get("budget_usd") or 0,
+                "autopilot": self.data.get("autopilot", True), "autopilot_parallel": self.data.get("autopilot_parallel", AUTOPILOT_PARALLEL),
+                "budget_usd": self.data.get("budget_usd") or 0,
                 "deep_autopilot_minutes": self.data.get("deep_autopilot_minutes", DEFAULT_AUTOPILOT_MINUTES),
-                "deep_autopilot_parallel": min(self.data.get("deep_autopilot_parallel", DEFAULT_AUTOPILOT_PARALLEL), max_parallel()),
+                "deep_autopilot_parallel": self.data.get("deep_autopilot_parallel", DEFAULT_AUTOPILOT_PARALLEL),
                 "auto_deep_permute": bool(self.data.get("auto_deep_permute")),
-                "deep_autopilot_parallel_max": max_parallel(),
+                "auto_cross_platform": bool(self.data.get("auto_cross_platform", True)),
+                "linked_projects": self.data.get("linked_projects") or {},
+                "auto_lookalike": bool(self.data.get("auto_lookalike", True)),
+                "deep_autopilot_parallel_suggested": suggested_parallel(),
                 "compiler_test_workers": self.data.get("compiler_test_workers", DEFAULT_COMPARE_WORKERS),
                 "compiler_test_folder": str(self.data.get("compiler_test_folder") or ""),
                 "auto_update": bool(self.data.get("auto_update")), "check_updates": self.data.get("check_updates", True) is not False,

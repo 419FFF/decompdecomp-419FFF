@@ -17,11 +17,13 @@ from ...project import compiler_for, unknown_compiler_message
 # each, all fighting for the same cores. The others wait their turn ("queued"), first come first served.
 MAX_RUNNING = 2
 _slots = threading.Semaphore(MAX_RUNNING)
+DEFAULT_PARALLEL = 3  # functions one Autopilot tries at once: the suggested number (the user may set another)
+FORK_PARALLEL = 2  # for a project with its own build, where each try builds a file: fewer at once
 QUEUE_POLL_SECONDS = 0.5  # how often a queued one looks for a slot (and whether it was stopped meanwhile)
 
 
 class AutopilotMixin:
-    def start_autopilot(self, slug: str, workers: int = 3) -> dict:
+    def start_autopilot(self, slug: str, workers: int | None = None) -> dict:
         """Try every open function's machine draft (m2c, compilable form) through the judge, smallest first, in the
         background. Whatever already matches is saved before any agent spends a token on it; drafts that compile
         become the function's best attempt, so agents start from them. Agents and autopilot never collide: a
@@ -43,7 +45,7 @@ class AutopilotMixin:
         try:
             if fork:  # a GameCube, Wii or DS game started from scratch: its own build judges
                 ids = self.forks.autopilot_prepare(fork)
-                try_one, workers = self.forks.autopilot_one, min(workers, 2)  # each try builds a file: fewer at once
+                try_one, workers = self.forks.autopilot_one, workers or FORK_PARALLEL
             else:
                 if not seeds.available():
                     raise NetworkError("autopilot's drafts need m2c, the draft decompiler: install it in Setup")
@@ -61,6 +63,7 @@ class AutopilotMixin:
         state = {"state": "running", "total": len(ids), "tried": 0, "matched": 0, "near": 0, "twins": 0,
                  "phase": "queued", "no_drafts": no_drafts, "started_at": time.time(), "stop": threading.Event()}
         self.autopilots[slug] = state
+        workers = workers or DEFAULT_PARALLEL
         threading.Thread(target=self._autopilot_run, args=(slug, ids, state, workers, try_one),
                          daemon=True, name=f"autopilot-{slug}").start()
         return state

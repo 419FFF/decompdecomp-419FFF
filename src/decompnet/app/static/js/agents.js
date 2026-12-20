@@ -115,6 +115,9 @@ function sessionOrder(a, b) {
   return (a.task === "readable") - (b.task === "readable") || ended(a) - ended(b) || a.label.localeCompare(b.label);
 }
 
+const ORDER_NAMES = { "": "each agent's own choice", easiest: "Smallest first", hardest: "Largest first",
+  closest: "Closest to matching first", untried: "Not yet tried first", paired: "Matched elsewhere first",
+  odds: "Best odds first", tough: "Hardest first", beneficial: "Most beneficial" };
 function renderSessions(sessions) {
   renderCosts();
   const box = $("sessions");
@@ -145,11 +148,26 @@ function renderSessions(sessions) {
       ${todo ? `<span class="todo-line">${esc(todo)}</span>` : ""}
       ${s.last_message ? `<q class="said" title="${esc(s.last_message)}">${esc(s.last_message)}</q>` : ""}
       <span class="facts-line">${facts.join(" · ")}</span>
+      ${s.task === "readable" ? "" : `<label class="agent-order small muted">Takes first <select data-order="${id}">${
+        [["", `Project setting (${ORDER_NAMES[(S.ov && S.ov.claim_order) || ""]})`], ...Object.entries(ORDER_NAMES).filter(([k]) => k)]
+          .concat([["sent", "Only what I send it"]])
+          .map(([k, n]) => `<option value="${k}" ${(s.claim_order || "") === k ? "selected" : ""}>${n}</option>`).join("")}</select></label>`}
+      ${(s.sent || []).length ? `<span class="small muted">Sent to it next: ${s.sent.map((f) => esc(f)).join(", ")}</span>` : ""}
       <span class="row"><button class="link-btn" data-agent-prompts="${id}" type="button">Prompts</button>
       <button class="link-btn" data-agent-tools="${id}" type="button">Tools</button>
       <button class="link-btn" data-log="${id}" type="button" aria-pressed="${S.logFor === s.id}">${S.logFor === s.id ? "Back to everything" : "What it said and did"}</button></span></div>`;
   }).join("");
-  setHtml(box, html);
+  if (!box.contains(document.activeElement) || !document.activeElement.matches("[data-order]")) setHtml(box, html);
+  box.querySelectorAll("[data-order]").forEach((sel) => {
+    sel.onchange = async () => {
+      sel.blur();
+      await api("/api/agents/order", { method: "POST", body: { id: sel.dataset.order, order: sel.value } })
+        .then(() => toast(sel.value ? "This agent's order saved. It applies from its next function."
+          : "This agent follows the project's setting again."))
+        .catch((e) => toast(esc(e.message), "err"));
+      poll(false);
+    };
+  });
   box.querySelectorAll(".fn").forEach((x) => { x.onclick = () => openFn(x.dataset.fn); });
   $("noSessions").hidden = sessions.length > 0;
   renderRoomAgents();
@@ -288,6 +306,7 @@ async function startAgents(a, model, count, btn, extra = {}, models = []) {
     if ((a.uses_endpoints || models.length) && effortOf(a)) options.effort = effortOf(a);
     else if (effortOf(a) && !model && !models.length) throw new Error("pick a model to set its effort");
     if (LZ.per) options.per_session = LZ.per;
+    if (LZ.onlySent && LZ.task !== "readable") options.only_sent = true;
     if (LZ.task) options.task = LZ.task;
     await api("/api/agents/start", { method: "POST", body: { kind: a.id, slug: S.slug, count, options } });
     S.st.settings.launcher = { account_id: options.account_id || "", kind: a.id, model: model || "", models, multiple: LZ.multiple, count,
@@ -381,7 +400,8 @@ function renderLauncher(box, compact = true) {
     TASKS.map(([k, label, what]) => `<button type="button" role="radio" aria-checked="${LZ.task === k}" class="${LZ.task === k ? "on" : ""}" data-task="${k}" title="${what}">${label}</button>`).join("")}</div>
     <span class="muted small">${esc(TASKS.find(([k]) => k === LZ.task)[2])}</span></div>` : "";
   if (!tasks) LZ.task = "";
-  box.innerHTML = `${tasks}<div class="lz-kinds">${kinds}</div>
+  const waits = LZ.task === "readable" ? "" : `<label class="check inline"><input type="checkbox" data-only-sent ${LZ.onlySent ? "checked" : ""}><span>Wait for functions I send <span class="muted small">(no tokens until then)</span></span></label>`;
+  box.innerHTML = `${tasks}${waits}<div class="lz-kinds">${kinds}</div>
     <div class="lz-body">${body}
       ${ready ? `<div class="lz-row">
         <div class="field"><span>How many</span><span class="stepper"><button type="button" data-step="-1">−</button><output>${LZ.count}</output><button type="button" data-step="1">+</button></span></div>
@@ -394,6 +414,8 @@ function renderLauncher(box, compact = true) {
   const account = box.querySelector('[data-f="account"]');
   if (account) account.onchange = () => { LZ.account = account.value; renderLauncher(box, compact); };
   const rerender = () => renderLauncher(box, compact);
+  const only = box.querySelector("[data-only-sent]");
+  if (only) only.onchange = () => { LZ.onlySent = only.checked; };
   box.querySelectorAll("[data-task]").forEach((b) => { b.onclick = () => { LZ.task = b.dataset.task; rerender(); }; });
   box.querySelectorAll(".lz-kind").forEach((b) => { b.onclick = () => {
     LZ.byKind[LZ.kind] = { model: LZ.model, customModel: LZ.customModel, apiSingleModel: LZ.apiSingleModel,

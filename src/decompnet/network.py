@@ -82,7 +82,7 @@ NOTES_FOUND = 20  # search_notes' answer at most
 # found "nothing left to claim" among exactly the ten functions their names gave up on in earlier runs, while a new
 # Opus helper claimed at once. After that the function still comes to it last.
 SELF_RELEASE_WINDOW = RELEASE_COOLDOWN
-MACHINE_AGENTS = ("autopilot", "permuter", "deep-permuter")  # decompdecomp's own workers: their claims never mean "given up on"
+MACHINE_AGENTS = ("autopilot", "permuter", "deep-permuter", "cross-platform")  # decompdecomp's own workers: their claims never mean "given up on"
 # (the deep permuter, the user's long search of one function, is a worker of its own, not "permuter": sharing that
 # identity let it renew or let go of the automatic permuter's claim on the same function, and a claim by one looked
 # like its own to the other, #244)
@@ -166,6 +166,10 @@ WAITING = ("SELECT w.function_id FROM waits w JOIN functions n ON n.id=w.needs_i
 READY = "SELECT w.function_id FROM waits w JOIN functions n ON n.id=w.needs_id WHERE n.status = 'matched'"
 WANTED = "SELECT w.needs_id FROM waits w JOIN functions b ON b.id=w.function_id WHERE b.status = 'open'"
 # (a failing part waits even for its twins: they'd fail the same way)
+# The odds of a claim matching fall with a function's size and with how often agents gave it up: on 18,788 past
+# claims, 1 / (sqrt(size) * (give-ups + 1) ** 2) picked matches best (23% of the top fifth, at 13 compiles a match;
+# smallest first 22% at 22). This is that rule's reciprocal squared, in whole numbers: low is good.
+_POOR_ODDS = "f.n_insns * (f.abandons + 1) * (f.abandons + 1) * (f.abandons + 1) * (f.abandons + 1)"
 _EASIEST = (f"{_FAILING}, " + _TWINS + f"f.abandons > 0, (f.n_insns + {SIZE_STEP - 1}) / {SIZE_STEP} ASC, "
             f"{_SHARE} DESC, f.n_insns ASC")
 STRATEGIES = {
@@ -182,6 +186,12 @@ STRATEGIES = {
     # a first pass over everything before polishing near misses: what nobody compiled yet, then easiest's order
     "untried": f"f.attempts > 0, {_EASIEST}",
     "random": "RANDOM()",
+    # most code for the compiles spent: on the same past claims its top fifth matched nearly what largest first did
+    # with a third of the compiles (over 400 instructions, under 1% of claims match)
+    "beneficial": "f.n_insns > 400, MIN(f.abandons, 2), f.n_insns DESC",
+    "odds": f"{_POOR_ODDS} ASC, f.n_insns ASC",
+    "tough": f"{_POOR_ODDS} DESC, f.n_insns DESC",
+    "paired": f"f.name NOT IN (SELECT value FROM json_each(:paired)), {_EASIEST}",
 }
 # What a project's owner can choose for the order helpers take functions in (its config's "claim_order"): each names
 # the strategy it uses and the sentence agents read. Absent (""): the agent's own strategy, as before.
@@ -190,6 +200,11 @@ CLAIM_ORDERS = {
     "hardest": "largest functions first",
     "closest": "functions closest to matching first",
     "untried": "functions nobody has tried yet first, then the smallest",
+    "paired": "functions already matched on another platform first, then the smallest",
+    "odds": "the best odds of matching first (small, and rarely given up on)",
+    "tough": "the hardest functions first (large, and often given up on)",
+    "beneficial": "the functions that add the most code for the effort first (large, up to 400 instructions, and rarely "
+                  "given up on)",
 }
 
 
@@ -786,16 +801,46 @@ class Network:
                             f"({', '.join(models)}) found no C makes it and nothing else is left: set it aside in its "
                             f"panel, or let an agent of another model look")
 
+    def helper_order(self, slug: str, name: str) -> str:
+        """The order the owner set for one helper (the app's helpers set this); "": the project's."""
+        return ""
+
+    def linked_projects(self) -> dict[str, int]:
+        """slug -> the owner's group of linked projects (app/crossref.py); none: it tells by itself."""
+        return {}
+
+    def paired_matched(self, slug: str) -> list[str]:
+        """The functions whose counterpart on another platform is matched (the app's, app/crossref.py)."""
+        return []
+
+    def helper_sent(self, slug: str, name: str) -> list[str]:
+        """The functions the owner sent one helper, in the order sent (the app's helpers set these)."""
+        return []
+
+    def helper_reserved(self, slug: str, name: str) -> list[str]:
+        """Functions sent to other helpers at work: not handed to this one."""
+        return []
+
+    def helper_only_sent(self, slug: str, name: str) -> bool:
+        """Whether this helper takes only the functions its owner sends it."""
+        return False
+
+    def helper_took(self, slug: str, name: str, function: str) -> None:
+        """A helper claimed a function: if it was sent it, that's done."""
+
     def claim_row(self, agent: Agent, project: str | None = None, function: str | None = None,
                   strategy: str = "easiest"):
         """Claim (or renew) a function and return its row, or None when nothing is left."""
         proj = self._project(project) if (project or not function) else None
         if not function:  # the owner's order wins over the agent's, but a function asked for by name still comes
-            order = json.loads(proj["config"]).get("claim_order") or ""
+            # (the owner's order for this one helper wins over the project's)
+            order = self.helper_order(proj["slug"], agent.name) or json.loads(proj["config"]).get("claim_order") or ""
             strategy = order if order in CLAIM_ORDERS else strategy
         if strategy not in STRATEGIES:
             raise NetworkError(f"strategy must be one of {', '.join(STRATEGIES)}")
         now = time.time()
+        # (worked out before the claim's transaction: it reads the other projects)
+        paired = self.paired_matched(proj["slug"]) if strategy == "paired" and not function else []
         with self.store.tx() as db:  # its own transaction: a claim by name of the set-aside function still drops it
             self._drop_dead_claims(db, agent.id)  # #283: a function set aside while it held it isn't a hold
         with self.store.tx() as db:
@@ -809,14 +854,32 @@ class Network:
                 held = None
             if held is not None:
                 if function and held["id"] != self._function(function, proj["slug"] if proj else None)["id"]:
+                    asked = self._function(function, proj["slug"] if proj else None)
+                    also = db.execute("SELECT f.* FROM claims c JOIN functions f ON f.id=c.function_id WHERE "
+                                      "c.agent_id=? AND c.function_id=?", (agent.id, asked["id"])).fetchone()
+                    if also is not None:  # (the one it needs, taken alongside: claim_needed)
+                        held = also
+                if function and held["id"] != self._function(function, proj["slug"] if proj else None)["id"]:
                     want = self._function(function, proj["slug"] if proj else None)["name"]
                     raise NetworkError(f"you already hold {held['name']}; match it or release_function it first (if "
                                        f"{held['name']} needs {want} done first, release_function with "
-                                       f"needs=\"{want}\": that records it and hands you {want})")
+                                       f"needs=\"{want}\": that records it and hands you {want}. Or keep both: "
+                                       f"claim_function(function=\"{want}\", needed_for=\"{held['name']}\"))")
                 fn = held
                 db.execute("UPDATE claims SET expires_at=? WHERE function_id=?", (now + self.claim_ttl, fn["id"]))
+            elif not function and (fn := self._sent_row(db, proj, agent)) is None \
+                    and self.helper_only_sent(proj["slug"], agent.name):
+                return None
+            elif not function and fn is not None:
+                db.execute("INSERT INTO claims VALUES(?,?,?,?)", (fn["id"], agent.id, now, now + self.claim_ttl))
+                self._event(db, fn["project_id"], agent.id, "claim", fn["name"])
             elif function:
                 fn = self._function(function, proj["slug"] if proj else None)
+                slug = db.execute("SELECT slug FROM projects WHERE id=?", (fn["project_id"],)).fetchone()["slug"]
+                if self.helper_only_sent(slug, agent.name) and fn["name"] not in self.helper_sent(slug, agent.name):
+                    raise NetworkError(f"the project's owner set you to take only the functions they send you, and "
+                                       f"{fn['name']} isn't one. Call claim_function without a name; if it has "
+                                       "nothing for you, end your session.")
                 if fn["status"] == "matched":
                     raise NetworkError(f"{fn['name']} is already matched; use get_function to read its source")
                 if fn["status"] == "asm":
@@ -848,6 +911,8 @@ class Network:
                         WHERE f.project_id=:pid AND f.status='open' AND (f.size IS NULL OR f.size > 0)
                         AND (:weak = 0 OR f.abandons < :escalate)
                         AND f.id NOT IN (SELECT function_id FROM claims)
+                        AND f.name NOT IN (SELECT value FROM json_each(:reserved))
+                        AND (:only_paired = 0 OR f.name IN (SELECT value FROM json_each(:paired)))
                         AND f.name NOT IN (SELECT detail FROM events WHERE project_id=:pid AND agent_id=:agent
                                            AND kind='release' AND created_at > :mine)
                         AND json_extract(f.meta, '$.not_c.' || json_quote(:name)) IS NULL
@@ -866,8 +931,13 @@ class Network:
                 args = {"pid": proj["id"], "agent": agent.id, "name": agent.name, "kin": json.dumps(kin),
                         "cooled": now - RELEASE_COOLDOWN,
                         "overall": overall, "escalate": escalate, "weak": route == "weak", "strong": route == "strong",
-                        "mine": self._own_release_cutoff(db, agent.id, now)}
+                        "mine": self._own_release_cutoff(db, agent.id, now),
+                        "reserved": json.dumps(self.helper_reserved(proj["slug"], agent.name)),
+                        "paired": json.dumps(paired), "only_paired": bool(paired)}
                 fn = db.execute(query, args).fetchone()
+                if fn is None and args["only_paired"]:  # no paired one left to take: the usual queue
+                    args["only_paired"] = False
+                    fn = db.execute(query, args).fetchone()
                 if fn is None and route == "weak":  # only what stronger models are for is left: better tried than idle
                     fn = db.execute(query, args | {"weak": False}).fetchone()
                 if fn is None:
@@ -877,7 +947,19 @@ class Network:
             # a wait that's over has had its turn at the front once it's claimed
             db.execute("DELETE FROM waits WHERE function_id=? AND needs_id IN (SELECT id FROM functions "
                        "WHERE status='matched')", (fn["id"],))
+        row = self.store.one("SELECT slug FROM projects WHERE id=?", fn["project_id"])
+        self.helper_took(row["slug"], agent.name, fn["name"])  # (outside the claim's transaction: it writes its own)
         return fn
+
+    def _sent_row(self, db, proj, agent: Agent):
+        """The first function sent to this helper that it can take now."""
+        for name in self.helper_sent(proj["slug"], agent.name):
+            row = db.execute("SELECT * FROM functions WHERE project_id=? AND name=? AND status='open' AND "
+                             "(size IS NULL OR size > 0) AND id NOT IN (SELECT function_id FROM claims)",
+                             (proj["id"], name)).fetchone()
+            if row is not None:
+                return row
+        return None
 
     @staticmethod
     def _escalation(db, project_id: int) -> int:

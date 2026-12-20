@@ -31,7 +31,7 @@ class AutoDeep:
         self.waiting: set[tuple[int, str]] = set()      # (project id, function name) released, not searched yet
         self.running: dict[tuple[int, str], object] = {}
         self.searched: set[tuple[int, str]] = set()     # (function id, its C): not searched twice as it was
-        self.pool = ThreadPoolExecutor(deep_permuter.max_parallel(), thread_name_prefix="auto-deep")
+        self.pool = ThreadPoolExecutor(deep_permuter.EXTRA_THREADS, thread_name_prefix="auto-deep")
 
     def on(self) -> bool:
         return bool(self.settings.data.get("auto_deep_permute"))
@@ -64,10 +64,12 @@ class AutoDeep:
                     and event["agent"] not in MACHINE_AGENTS:
                 self.waiting.add((event["project_id"], event["detail"]))
         self.running = {key: run for key, run in self.running.items() if not run.done()}
-        lanes = min(self.settings.data.get("deep_autopilot_parallel", deep_permuter.DEFAULT_AUTOPILOT_PARALLEL),
-                    deep_permuter.max_parallel())
+        lanes = self._lanes()
         if len(self.running) < lanes and self.waiting:
             self._fill(lanes)
+
+    def _lanes(self) -> int:
+        return self.settings.data.get("deep_autopilot_parallel", deep_permuter.DEFAULT_AUTOPILOT_PARALLEL)
 
     def _fill(self, lanes: int) -> None:
         ready = []
@@ -106,7 +108,8 @@ class AutoDeep:
         minutes = self.settings.data.get("deep_autopilot_minutes", deep_permuter.DEFAULT_AUTOPILOT_MINUTES)
         log.info("automatic deep permuter: searching %s (%s) for up to %s min", name, slug, minutes)
         try:
-            result = deep_permuter.run(self.net, slug, name, minutes, deep_permuter.MAX_VARIANTS, quiet)
+            extra = {"extra": True} if self._lanes() > deep_permuter.suggested_parallel() else {}
+            result = deep_permuter.run(self.net, slug, name, minutes, deep_permuter.MAX_VARIANTS, quiet, **extra)
         except _Stopped:
             log.info("automatic deep permuter: stopped %s", name)
         except NetworkError as error:

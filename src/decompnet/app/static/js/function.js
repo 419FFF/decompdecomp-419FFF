@@ -79,6 +79,8 @@ async function refreshFn(first) {
     $("fnActionsMenu").hidden = d.status !== "open";
     $("fnCompare").hidden = S.ov.kind === "fork" && !(S.ov.compilers || []).length;
     $("fnCompare").onclick = () => { $("fnActionsMenu").open = false; compareOneFunction(d.name); };
+    $("fnActionsMenu").ontoggle = () => { if ($("fnActionsMenu").open) renderSendTo(d.name); };
+    if ($("fnActionsMenu").open && !$("fnSend").querySelector(`[data-fn="${CSS.escape(d.name)}"]`)) renderSendTo(d.name);
     $("fnSetAside").onclick = async () => {
       $("fnActionsMenu").open = false;
       const why = prompt(`Why does no C make ${d.name}? (optional: agents and you read it on its page)`, "hand-written assembly");
@@ -144,6 +146,27 @@ async function refreshFn(first) {
   } catch (e) {
     if (first) toast(esc(e.message), "err");
   } finally { fnBusy = false; }
+}
+
+/* "Send to": the project's decompiling agents; the one picked takes this function next. */
+function renderSendTo(name) {
+  const agents = (S.sessions || []).filter((s) => s.task !== "readable");
+  $("fnSend").innerHTML = `<span class="muted small" data-fn="${esc(name)}">Send to an agent</span>` + (agents.length
+    ? agents.map((s) => `<button class="ghost small-btn" type="button" data-send="${esc(s.id)}">${esc(s.label)}${
+      (s.sent || []).includes(name) ? " ✓" : ["starting", "working", "waiting"].includes(s.state) ? "" : ` (${esc(s.state)})`}</button>`).join("")
+    : `<span class="muted small">No agents on this project yet: start one first.</span>`);
+  $("fnSend").querySelectorAll("[data-send]").forEach((b) => {
+    b.onclick = async () => {
+      $("fnActionsMenu").open = false;
+      const s = agents.find((x) => x.id === b.dataset.send);
+      try {
+        const { said } = await api("/api/agents/send", { method: "POST",
+          body: { id: s.id, function: name, remove: (s.sent || []).includes(name) } });
+        toast(esc(said));
+        poll(false);
+      } catch (e) { toast(esc(e.message), "err"); }
+    };
+  });
 }
 
 /* Editing a function yourself: a highlighted editor over a textarea, judged like an agent's attempt. */

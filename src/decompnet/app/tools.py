@@ -13,7 +13,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from .. import __version__, agents, arch, consoles
 from ..network import CLAIM_ORDERS, Agent, NetworkError
-from . import compile_tools
+from . import compile_tools, crossref
 from .engine import RomNetwork
 
 # The guides every console shares (app/guide/); each console's own are in its package (consoles/<id>/guides/)
@@ -280,11 +280,54 @@ def _project_info(net: RomNetwork, slug: str) -> str:
 
 
 # name -> handler(net, agent, slug, **args); every handler returns text for the model
-def _claim(net: RomNetwork, agent: Agent, slug: str, function: str, strategy: str, count: int = 1) -> str:
+PART_CHARS = 24_000  # a tool result this long reaches the agent whole; agent programs cut much longer ones
+
+
+def _parts(text: str) -> list[str]:
+    """`text` in pieces of whole lines, about PART_CHARS each (one, when it isn't much longer than that)."""
+    if len(text) <= PART_CHARS * 5 // 4:
+        return [text]
+    parts, lines, size = [], [], 0
+    for line in text.split("\n"):
+        if lines and size + len(line) > PART_CHARS:
+            parts.append("\n".join(lines))
+            lines, size = [], 0
+        lines.append(line)
+        size += len(line) + 1
+    return [*parts, "\n".join(lines)]
+
+
+def paged(text: str, function: str, part: int = 1) -> str:
+    parts = _parts(text)
+    if not 1 <= part <= len(parts):
+        raise NetworkError(f"{function} has {len(parts)} part{'s' * (len(parts) != 1)}: part {part} isn't one")
+    if len(parts) == 1:
+        return text
+    more = (f'\n\n--- Part {part} of {len(parts)}. Next: get_function(function="{function}", part={part + 1}). '
+            "Read every part before writing the whole function: the assembly runs on, and the draft and notes "
+            "come after it. ---" if part < len(parts) else f"\n\n--- Part {part} of {len(parts)}: the last. ---")
+    return parts[part - 1] + more
+
+
+def _claimed(text: str) -> str:
+    """A claim's text, its first part only when it's long (get_function has the rest, counted from part 1)."""
+    parts = _parts(text)
+    if len(parts) == 1:
+        return text
+    return (parts[0] + f"\n\n--- Long function: this is only the beginning. Read it all with get_function(function="
+            f"<its name>, part=1), then part=2 and on (about {len(parts)} parts), before writing it. ---")
+
+
+def _claim(net: RomNetwork, agent: Agent, slug: str, function: str, strategy: str, count: int = 1,
+           needed_for: str = "") -> str:
     """A claim; one asked for that's matched, set aside (no C makes it) or someone else's is the next free function
     instead (an agent asking for those has nothing better to do than the next one, and is told why). count > 1: a
     batch of small ones."""
     strategy = strategy or ("finish" if net.fork_slug(slug) else "easiest")
+    if needed_for:
+        if not function:
+            raise NetworkError("needed_for goes with function: the one you need")
+        return net.claim_needed(agent, slug, needed_for, function)
     if not function and int(count or 1) > 1:
         return net.claim_many(agent, slug, int(count), strategy)
     try:
@@ -315,9 +358,16 @@ def _add_note(net: RomNetwork, agent: Agent, slug: str, text: str, function: str
 
 HANDLERS: dict[str, Callable[..., str]] = {
     "project_info": lambda net, agent, slug: project_info(net, slug),
-    "claim_function": lambda net, agent, slug, function="", strategy="", count=1:
-        _claim(net, agent, slug, function, strategy, count),
-    "get_function": lambda net, agent, slug, function: net.get_function(function, slug, agent),
+    "claim_function": lambda net, agent, slug, function="", strategy="", count=1, needed_for="":
+        _claimed(_claim(net, agent, slug, function, strategy, count, needed_for)),
+    "get_function": lambda net, agent, slug, function, part=1:
+        paged(net.get_function(function, slug, agent), function, int(part or 1)),
+    "counterpart": lambda net, agent, slug, function:
+        crossref.describe(net, net._project(slug), net._function(function, slug)),
+    "search_linked": lambda net, agent, slug, query, limit=8:
+        crossref.search(net, net._project(slug), query, limit),
+    "mark_pair": lambda net, agent, slug, function, project, other, same=False:
+        crossref.mark(net, net._project(slug), net._function(function, slug), project, other, bool(same), agent.name),
     "function_brief": lambda net, agent, slug, function:
         compile_tools.brief(net, agent, _fork(net, slug, "function_brief"), function),
     "compile_patch": lambda net, agent, slug, function, revision, edits:
@@ -371,7 +421,7 @@ HANDLERS: dict[str, Callable[..., str]] = {
         net.forks.propose_join(agent, _fork(net, slug, "join_functions"), function, with_function, reason),
 }
 
-READ_ONLY = frozenset({"project_info", "get_function", "last_diff", "get_context", "read_data", "get_class",
+READ_ONLY = frozenset({"search_linked", "counterpart", "project_info", "get_function", "last_diff", "get_context", "read_data", "get_class",
                        "guess_struct", "compiler_map", "list_functions", "search_flags", "search_notes",
                        "find_similar", "guide", "read_file", "search_code", "file_status", "standins_for", "function_brief"})
 
@@ -514,7 +564,7 @@ def build_mcp(net: RomNetwork, agent_of: Callable[[Context], tuple[Agent, str]])
         return await run(ctx, "project_info")
 
     @mcp.tool(meta=ALWAYS_LOAD)
-    async def claim_function(ctx: Context, function: str = "", strategy: str = "", count: int = 1) -> str:
+    async def claim_function(ctx: Context, function: str = "", strategy: str = "", count: int = 1, needed_for: str = "") -> str:
         """Claim the next function to decompile (or a specific one by name or address).
 
         Returns its assembly, the best previous attempt and notes from earlier agents, plus (ROM projects)
@@ -528,16 +578,38 @@ def build_mcp(net: RomNetwork, agent_of: Callable[[Context], tuple[Agent, str]])
                 (functions nobody has compiled yet, then the smallest), random. If the project's owner
                 chose an order helpers take first, claiming without a function follows theirs, whatever
                 you pass here; a function you name still comes.
+            needed_for: a function you hold that can't be matched until `function` is: you get `function`
+                too and keep the held one (match the needed one first)
             count: up to 6: small functions come as a batch (neighbours in one file) to write together and
                 judge in one compile_and_diff; a big one comes alone
         """
-        return await run(ctx, "claim_function", function=function, strategy=strategy, count=count)
+        return await run(ctx, "claim_function", function=function, strategy=strategy, count=count,
+                         needed_for=needed_for)
 
     @mcp.tool(meta=ALWAYS_LOAD)
-    async def get_function(ctx: Context, function: str) -> str:
+    async def get_function(ctx: Context, function: str, part: int = 1) -> str:
         """Show any function (by name or address): assembly, status, best attempt, notes. Read matched
-        functions to learn how this codebase is written."""
-        return await run(ctx, "get_function", function=function)
+        functions to learn how this codebase is written. A long one comes in parts: ask for part 2 and on."""
+        return await run(ctx, "get_function", function=function, part=part)
+
+    @mcp.tool()
+    async def counterpart(ctx: Context, function: str) -> str:
+        """The same function in the same game's other platforms (linked projects): its matched C there, or the best
+        attempt and notes. A starting point when yours is unmatched."""
+        return await run(ctx, "counterpart", function=function)
+
+    @mcp.tool()
+    async def search_linked(ctx: Context, query: str, limit: int = 8) -> str:
+        """Search the same game's other platforms (linked projects) for functions that do something similar. Every
+        word must be found in a function's C, strings, constants, struct field offsets (0x5c) or calls; a function
+        name of your project stands for its counterpart there (so: who calls it). Matched ones come first."""
+        return await run(ctx, "search_linked", query=query, limit=limit)
+
+    @mcp.tool()
+    async def mark_pair(ctx: Context, function: str, project: str, other: str, same: bool = False) -> str:
+        """Say whether `other` in `project` (as counterpart() names them) really is this function: a wrong pair isn't
+        offered again, a right one comes first."""
+        return await run(ctx, "mark_pair", function=function, project=project, other=other, same=same)
 
     @mcp.tool(meta=ALWAYS_LOAD)
     async def function_brief(ctx: Context, function: str) -> str:

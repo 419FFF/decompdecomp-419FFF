@@ -328,7 +328,7 @@ def register(app: App) -> None:
         if data.get("action") == "stop":
             net.stop_autopilot(slug)
         else:
-            net.start_autopilot(slug)
+            net.start_autopilot(slug, settings.data.get("autopilot_parallel"))
         return net.overview(slug)
 
     def start_deep_job(slug, kind, name, prepare):

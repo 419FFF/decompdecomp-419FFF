@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import json
 import threading
 import time
 from pathlib import Path
@@ -69,6 +70,8 @@ class JudgeMixin:
         if count == 1 or self._link(project) is not None:
             return self.claim(agent, project, None, strategy)
         proj = self._project(project)
+        if self.helper_only_sent(proj["slug"], agent.name):  # (no neighbours: only what was sent)
+            return self.claim(agent, project, None, strategy)
         with self.store.tx() as db:  # #283: a claim on a function set aside while held isn't a hold
             self._drop_dead_claims(db, agent.id)
         held = self.store.all("SELECT f.* FROM claims c JOIN functions f ON f.id=c.function_id WHERE c.agent_id=? "
@@ -82,7 +85,9 @@ class JudgeMixin:
         first = held[0]
         rows = list(held)
         if first["n_insns"] <= BATCH_INSNS and len(rows) < count:
-            rows += self._batch_more(agent, proj, first, count - len(rows))
+            order = self.helper_order(proj["slug"], agent.name) or self.claim_order(proj["slug"]) or strategy
+            only = self.paired_matched(proj["slug"]) if order == "paired" else None
+            rows += self._batch_more(agent, proj, first, count - len(rows), only)
         if len(rows) == 1:
             return self.claim(agent, project, None, strategy)
         names = [r["name"] for r in rows]
@@ -94,7 +99,7 @@ class JudgeMixin:
         briefs = [self.forks.brief(r, agent, "CLAIMED") if fork else self._brief(r, agent, "CLAIMED") for r in rows]
         return "\n\n---\n\n".join([head, *briefs])
 
-    def _batch_more(self, agent: Agent, proj, first, n: int) -> list:
+    def _batch_more(self, agent: Agent, proj, first, n: int, only: list[str] | None = None) -> list:
         """Up to n more small open functions next to `first` (same file, nearest address), claimed for the agent."""
         now = time.time()
         with self.store.tx() as db:
@@ -102,8 +107,10 @@ class JudgeMixin:
             rows = db.execute(
                 "SELECT f.* FROM functions f WHERE f.project_id=? AND f.status='open' AND f.boost >= 0 AND f.n_insns <= ? "
                 f"AND f.abandons = 0 AND f.unit=? AND f.id NOT IN (SELECT function_id FROM claims) AND f.id NOT IN ({WAITING}) "
+                "AND (? = 0 OR f.name IN (SELECT value FROM json_each(?))) "
                 "ORDER BY ABS(COALESCE(f.vram, 0) - ?), f.id LIMIT ?",
-                (proj["id"], BATCH_INSNS, first["unit"], first["vram"] or 0, n)).fetchall()
+                (proj["id"], BATCH_INSNS, first["unit"], only is not None, json.dumps(only or []),
+                 first["vram"] or 0, n)).fetchall()
             for r in rows:
                 db.execute("INSERT INTO claims VALUES(?,?,?,?)", (r["id"], agent.id, now, now + self.claim_ttl))
                 self._event(db, proj["id"], agent.id, "claim", r["name"])
@@ -257,6 +264,35 @@ class JudgeMixin:
                      "functions left are the hard ones, and that's no reason to stop early.")
         return said
 
+    def claim_needed(self, agent: Agent, project: str | None, held: str, needed: str) -> str:
+        """The function `held` needs, claimed alongside it: the agent keeps both, matches the needed one, then goes
+        on with the first. One extra at a time, so nobody hoards the queue."""
+        if self._link(project) is not None:
+            raise NetworkError("in a room the host hands functions out: release_function(needs=...) instead")
+        fn = self._function(held, project)
+        need = self._prerequisite(agent, fn, needed, project)
+        now = time.time()
+        with self.store.tx() as db:
+            self._expire_claims(db)
+            mine = [r["function_id"] for r in db.execute("SELECT function_id FROM claims WHERE agent_id=?", (agent.id,))]
+            if fn["id"] not in mine:
+                raise NetworkError(f"needed_for: you don't hold {fn['name']}. Claim the one you need on its own.")
+            if need["id"] not in mine:
+                if len(mine) > 1:
+                    raise NetworkError("you already hold more than one function: finish or release one first")
+                if (other := db.execute("SELECT agent_id FROM claims WHERE function_id=?", (need["id"],)).fetchone()):
+                    raise NetworkError(f"{need['name']} is claimed by {self._agent_name(other['agent_id'])}: go on "
+                                       f"with {fn['name']}, or release it with needs=\"{need['name']}\"")
+                db.execute("INSERT INTO claims VALUES(?,?,?,?)", (need["id"], agent.id, now, now + self.claim_ttl))
+                self._event(db, need["project_id"], agent.id, "claim", need["name"])
+            db.execute("UPDATE claims SET expires_at=? WHERE agent_id=?", (now + self.claim_ttl, agent.id))
+        self.wait_for(agent, fn, need)
+        row = self.store.one("SELECT * FROM functions WHERE id=?", need["id"])
+        brief = self.forks.brief(row, agent, "CLAIMED") if self.fork_slug(project) else \
+            self._brief(row, agent, "CLAIMED")
+        return (f"You hold {fn['name']} and {need['name']}, which it needs. Match {need['name']} first (or "
+                f"release_function it if you can't), then go on with {fn['name']}.\n\n{brief}")
+
     def _pivot(self, agent: Agent, project: str | None, need) -> str:
         """The function a release said it needs, claimed for the agent when it's free: what to tell it."""
         fork = self.fork_slug(project)
@@ -355,7 +391,9 @@ class JudgeMixin:
                  ("Compile it (a release with no compile isn't taken)." if not n else
                   f"release_function goes through at {after} compiles in a row without a better score, or if you "
                   "ask again now with notes saying why it can't get closer.")
-                 + " If it needs another function done first, release_function(..., needs=\"<that function>\") "
+                 + " If it needs another function done first, claim_function(function=\"<that function>\", "
+                 f"needed_for=\"{fn['name']}\") gives you that one too and you keep this one; or "
+                 "release_function(..., needs=\"<that function>\") "
                  "records that, puts that one first in the queue and hands it to you."]
         return "\n".join(lines)
 

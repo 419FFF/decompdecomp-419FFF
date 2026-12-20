@@ -93,6 +93,8 @@ function decompClose() {
 
 /* ------------------------------------------------------------------ steering: instructions, what waits for you */
 function renderSteering(ov) {
+  renderLinks();
+  renderElsewhere();
   const sp = ov.spend;
   const n = ov.helper_matches || 0;
   $("spendLine").textContent = sp && sp.usd ? `· ${tokenCost(sp.usd)}${n ? ` · ${money(sp.usd / n)}/match` : ""}`
@@ -219,7 +221,67 @@ const CLAIM_ORDER_TEXT = {
   hardest: "Helpers take the largest functions first.",
   closest: "Helpers take the functions closest to matching first (near misses).",
   untried: "Helpers take functions nobody has tried yet first, then the smallest.",
+  paired: "Helpers take functions already matched on another platform first (linked projects), then the smallest.",
+  odds: "Helpers take the functions likeliest to match first: small ones agents have rarely given up on.",
+  beneficial: "Helpers take what adds the most code for the effort: the largest up to 400 instructions that few have given up on.",
+  tough: "Helpers take the hardest functions first: large ones often given up on. Few match; use your strongest models.",
 };
+/* Link this project with others (the same game): its group in Settings' Linked projects, ticked here. */
+const LINK_FAMILY = { Xbox: 1, GameCube: 1, Wii: 1, PS2: 1, GBA: 2, DS: 2 };  // (what can pair with what)
+function renderLinks() {
+  const all = S.projects || [], me = all.find((p) => p.slug === S.slug);
+  const family = me && LINK_FAMILY[me.platform_short];
+  $("linkBox").hidden = !family || !S.st;
+  if ($("linkBox").hidden) return;
+  const groups = S.st.settings.linked_projects || {}, mine = groups[S.slug];
+  const others = all.filter((p) => p.slug !== S.slug && LINK_FAMILY[p.platform_short] === family);
+  $("linkState").textContent = mine ? "Linked by you: only the ticked projects are used."
+    : "Automatic: the same game is found by its contents. Tick a project to choose yourself instead.";
+  setHtml($("linkList"), others.map((p) => `<label class="check"><input type="checkbox" data-linkwith="${esc(p.slug)}" ${mine && groups[p.slug] === mine ? "checked" : ""}><span>${esc(p.title)} <span class="muted small">${esc(p.platform_short)}</span></span></label>`).join("")
+    || `<p class="muted small">No other project can be linked with this one yet.</p>`);
+  $("linkList").querySelectorAll("[data-linkwith]").forEach((box) => { box.onchange = () => setLink(box.dataset.linkwith, box.checked); });
+}
+async function setLink(other, on) {
+  const groups = { ...(S.st.settings.linked_projects || {}) };
+  if (on) {
+    const g = groups[S.slug] || groups[other] || [1, 2, 3, 4, 5, 6, 7, 8, 9].find((n) => !Object.values(groups).includes(n));
+    if (!g) { toast("There are already nine groups: untick some first.", "err"); renderLinks(); return; }
+    groups[S.slug] = groups[other] = g;
+  } else delete groups[other];
+  for (const [slug, g] of Object.entries(groups)) {  // (a group of one links nothing: back to automatic)
+    if (Object.values(groups).filter((x) => x === g).length < 2) delete groups[slug];
+  }
+  try {
+    await api("/api/settings", { method: "POST", body: { linked_projects: groups } });
+    S.st.settings.linked_projects = groups;
+    toast("Linked projects saved.");
+  } catch (e) { toast(esc(e.message), "err"); }
+  renderLinks();
+}
+
+/* How many open functions are matched on another platform: asked at most once a minute (the pairs take a while). */
+const ELSEWHERE = {};  // slug -> {at, data}
+const ELSEWHERE_EVERY = 60000;
+function showElsewhere(data) {
+  const line = $("elsewhereCount");
+  line.hidden = !data || !data.supported;
+  if (line.hidden) return;
+  const by = Object.entries(data.by).map(([where, n]) => `${n.toLocaleString()} on ${where}`).join(", ");
+  line.textContent = data.left
+    ? `${data.left.toLocaleString()} of ${data.open.toLocaleString()} open functions are already matched elsewhere (${by}).`
+    : data.ready ? "No open function is matched elsewhere right now." : "Still pairing functions with the other projects…";
+}
+async function renderElsewhere() {
+  const slug = S.slug, seen = ELSEWHERE[slug];
+  showElsewhere(seen && seen.data);
+  if (seen && Date.now() - seen.at < ELSEWHERE_EVERY) return;
+  ELSEWHERE[slug] = { at: Date.now(), data: seen && seen.data };
+  try {
+    ELSEWHERE[slug].data = await api(`/api/elsewhere?slug=${encodeURIComponent(slug)}`);
+  } catch { return; }  // (an app not restarted since: nothing to show)
+  if (S.slug === slug) showElsewhere(ELSEWHERE[slug].data);
+}
+
 function renderClaimOrder(ov) {
   const value = (ov && ov.claim_order) || "";
   $("claimOrder").value = value;

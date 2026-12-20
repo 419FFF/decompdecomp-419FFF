@@ -357,12 +357,21 @@
               <option value="hardest">Largest first</option>
               <option value="closest">Closest to matching first (near misses)</option>
               <option value="untried">Not yet tried first</option>
+              <option value="paired">Matched on another platform first</option>
+              <option value="odds">Best odds first (small, rarely given up on)</option>
+              <option value="beneficial">Most beneficial (largest up to 400, fresh first)</option>
+              <option value="tough">Hardest first (large, often given up on)</option>
             </select>
           </label>
           <p class="muted small" id="claimOrderHint">Helpers that claim without naming a function follow this, whatever order they ask for; a function they name still comes.</p>
           <!-- What goes before or after the order whatever it is (claim_row and Network.claim_row's queue): the
                setting only said the order, and a helper handed a starred function or a twin looked like it ignored
                it (#286). Folded so the hint stays one line. -->
+          <p class="small" id="elsewhereCount" hidden></p>
+          <div class="field" id="linkBox" hidden><span>Linked projects</span>
+            <p class="muted small" id="linkState"></p>
+            <div id="linkList"></div>
+          </div>
           <details class="more" id="claimOrderExceptions">
             <summary>What comes before or after the order</summary>
             <div class="more-body muted small">
@@ -553,7 +562,7 @@
       <div class="row">
         <span class="badge" id="fnStatus"></span>
         <button class="ghost small-btn pin" id="fnPin" type="button" title="Agents take this function next">★ Next</button>
-        <details class="fn-menu" id="fnActionsMenu"><summary class="ghost icon" aria-label="More function actions" title="More actions">⋯</summary><div class="fn-menu-body"><button class="ghost small-btn" id="fnSetAside" type="button" hidden>Set aside: no C makes it</button><button class="ghost small-btn" id="fnCompare" type="button">Find better compiler settings</button></div></details>
+        <details class="fn-menu" id="fnActionsMenu"><summary class="ghost icon" aria-label="More function actions" title="More actions">⋯</summary><div class="fn-menu-body"><button class="ghost small-btn" id="fnSetAside" type="button" hidden>Set aside: no C makes it</button><button class="ghost small-btn" id="fnCompare" type="button">Find better compiler settings</button><div class="fn-send" id="fnSend"></div></div></details>
         <button class="ghost icon" id="fnExpand" type="button" aria-label="Expand function view" aria-pressed="false" title="Expand function view">⤢</button>
         <button class="ghost icon" id="fnPrev" type="button" aria-label="Previous function" title="Previous function (K)"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10.3 2.7 11.4 3.8 7.2 8l4.2 4.2-1.1 1.1L5 8z"/></svg></button>
         <button class="ghost icon" id="fnNext" type="button" aria-label="Next function" title="Next function (J)"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.7 2.7 4.6 3.8 8.8 8l-4.2 4.2 1.1 1.1L11 8z"/></svg></button>

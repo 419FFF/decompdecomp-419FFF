@@ -28,7 +28,8 @@ from starlette.responses import JSONResponse, Response
 from .. import agents as kinds
 from .. import hostenv, wine
 from ..network import NetworkError
-from . import agents, auto_deep, collab, routes, saves, sessions, tools, updates, window
+from . import agents, auto_deep, collab, crossref, routes, saves, sessions, tools, updates, window
+from .auto_transfer import AutoTransfer
 from .engine import RomNetwork
 from .routes import forks, life, pages, projects, rooms, setup, state
 from .support import Jobs, Settings, session_options
@@ -162,7 +163,10 @@ def build(net: RomNetwork, home: Path, port: int, secret: str, pair: sessions.Se
         return now
     manager.options_now = options_now
     manager.resume()  # helpers that were working when the app last stopped carry on (their records say which)
+    net.linked_projects = lambda: settings.data.get("linked_projects") or {}
+    net.paired_matched = lambda slug: crossref.matched_names(net, net._project(slug))
     auto_deep.AutoDeep(net, settings).start()
+    AutoTransfer(net, settings, home / "cross_platform_tried.json").start()
 
     mcp = tools.build_mcp(net, agent_of)
 

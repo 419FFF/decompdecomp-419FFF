@@ -261,9 +261,14 @@ async function showSettingsPage() {
       <small class="muted">Each worker tests in its own temporary copy of the project (about the project's size in disk space), so builds run side by side. 1 tests one file at a time in the project itself. More than your processor cores rarely helps.</small></label>
     <label class="field"><span>Folder for the workers' copies (leave empty for the system's temporary folder, e.g. D:\\Decomp-workers)</span><input id="compareFolder" type="text" spellcheck="false" placeholder="D:\\Decomp-workers" value="${esc(st.settings.compiler_test_folder || "")}">
       <small class="muted">Needs about the project's size times the worker count in free space. The copies are deleted when a run ends.</small></label>
+    <label class="field"><span>Autopilot: functions tried at once</span><input id="autopilotParallel" type="number" min="1" step="1" required value="${esc(st.settings.autopilot_parallel ?? 3)}">
+      <small class="muted">Suggested: 3 (2 for projects with their own build, which is what's used until you set a number). You can set more, but compiles then wait their turn and the app may respond more slowly. Applies to the next run.</small></label>
+    <label class="check"><input id="autoCross" type="checkbox"${st.settings.auto_cross_platform ? " checked" : ""}><span><b>Try other platforms' matches automatically</b><small>The same game on Xbox, GameCube, Wii or PS2: each function matched on one is tried on the others, and kept when it matches or gets closer. No AI tokens.</small></span></label>
+    <label class="check"><input id="autoAlike" type="checkbox"${st.settings.auto_lookalike ? " checked" : ""}><span><b>Try look-alike functions automatically</b><small>Each matched function's C is tried on the open functions of the same project that look like it, and kept when it matches or gets closer. No AI tokens.</small></span></label>
+    <details class="more"><summary>Linked projects</summary><p class="muted small">Projects in one group are the same game: agents see each other's functions there. Automatic: told apart by their contents. A group replaces that for its projects.</p>${(S.projects || []).map((p) => `<label class="field"><span>${esc(p.title)} <span class="muted small">${esc(p.platform_short || "")}</span></span><select data-link="${esc(p.slug)}"><option value="">Automatic</option>${[1, 2, 3, 4].map((n) => `<option value="${n}" ${(st.settings.linked_projects || {})[p.slug] === n ? "selected" : ""}>Group ${n}</option>`).join("")}</select></label>`).join("")}</details>
     <label class="check"><input id="autoDeep" type="checkbox"${st.settings.auto_deep_permute ? " checked" : ""}><span><b>Deep permute released functions automatically</b><small>Each function an agent gives back unmatched gets one deep search, closest first, with the time limit and count below. No AI tokens.</small></span></label>
-    <label class="field"><span>Deep Autopilot: functions searched at once</span><input id="deepAutopilotParallel" type="number" min="1" max="${esc(st.settings.deep_autopilot_parallel_max ?? 1)}" step="1" required value="${esc(st.settings.deep_autopilot_parallel ?? 1)}">
-      <small class="muted">Up to ${esc(st.settings.deep_autopilot_parallel_max ?? 1)} on this computer (the app's background workers, less one kept free). Beyond 2 or 3 the gain is small. Applies to the next run.</small></label>
+    <label class="field"><span>Deep Autopilot: functions searched at once</span><input id="deepAutopilotParallel" type="number" min="1" step="1" required value="${esc(st.settings.deep_autopilot_parallel ?? 1)}">
+      <small class="muted">Suggested for this computer: ${esc(st.settings.deep_autopilot_parallel_suggested ?? 1)}. You can set more, but the searches then share the same processor time, the app may respond more slowly and the gain is small. Applies to the next run.</small></label>
     <label class="field"><span>Deep Autopilot time limit (minutes per function)</span><input id="deepAutopilotMinutes" type="number" min="1" max="120" step="1" required value="${esc(st.settings.deep_autopilot_minutes ?? 1)}">
       <small class="muted">Applies to the next Deep Autopilot run. It works through unmatched functions with saved, scored code, without using an AI model.</small></label>`;
   const theme = savedTheme();
@@ -313,12 +318,22 @@ async function showSettingsPage() {
   };
   $("perSession").onchange = () => save({ per_session: Number($("perSession").value) }, "Saved.");
   $("autopilotSet").onchange = () => save({ autopilot: $("autopilotSet").checked }, "Saved.");
+  $("autopilotParallel").onchange = (event) => {
+    const input = event.currentTarget;
+    if (input.reportValidity()) save({ autopilot_parallel: input.valueAsNumber }, "Autopilot parallelism saved.");
+  };
   $("compareWorkers").onchange = (event) => {
     const input = event.currentTarget;
     if (input.reportValidity()) save({ compiler_test_workers: input.valueAsNumber }, "Worker count saved.");
   };
   $("compareFolder").onchange = () => save({ compiler_test_folder: $("compareFolder").value.trim() }, "Folder saved.");
   $("autoDeep").onchange = () => save({ auto_deep_permute: $("autoDeep").checked }, "Saved.");
+  $("autoCross").onchange = () => save({ auto_cross_platform: $("autoCross").checked }, "Saved.");
+  $("autoAlike").onchange = () => save({ auto_lookalike: $("autoAlike").checked }, "Saved.");
+  document.querySelectorAll("[data-link]").forEach((sel) => {
+    sel.onchange = () => save({ linked_projects: Object.fromEntries([...document.querySelectorAll("[data-link]")]
+      .filter((s) => s.value).map((s) => [s.dataset.link, Number(s.value)])) }, "Linked projects saved.");
+  });
   $("deepAutopilotParallel").onchange = (event) => {
     const input = event.currentTarget;
     if (input.reportValidity()) save({ deep_autopilot_parallel: input.valueAsNumber }, "Deep Autopilot parallelism saved.");

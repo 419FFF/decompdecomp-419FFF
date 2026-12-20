@@ -330,6 +330,11 @@ def _fresh_usage() -> dict:
     return {"usd": 0.0, "tokens": 0, "turns": 0, "tool_calls": 0} | {k: 0 for k in TOKEN_KINDS}
 
 
+ONLY_SENT = "sent"  # a helper's claim_order: none but the functions its owner sends it
+AWAITING = "waiting for you to send it a function (a function's ⋯ menu)"
+SENT_CHECK = 3.0  # seconds between looks for one
+
+
 @dataclass
 class Session:
     """A helper: its record (the `helpers` row, id as text) and, while it runs, its thread, process and feed."""
@@ -381,6 +386,8 @@ class Session:
         return {"id": self.id, "kind": self.kind, "kind_name": agents.get(self.kind).name, "label": self.label,
                 "account_id": self.options.get("account_id") or "", "account_name": self.options.get("account_name") or "",
                 "task": self.options.get("task") or "",  # "readable": it polishes matched code
+                "claim_order": self.options.get("claim_order") or "",
+                "sent": list(self.options.get("sent") or []),
                 "slug": self.slug, "agent": self.agent_name, "model": self.model, "state": self.state, "why": self.why,
                 "todo": self.todo, "until": self.until, "stopped_by": self.stopped_by,
                 "last_message": self.last_message, "runs": self.runs, "restarts": self.restarts, "error": self.error,
@@ -497,6 +504,9 @@ class Manager:
     def __init__(self, net: RomNetwork, home: Path, mcp_url: str):
         self.net, self.home, self.mcp_url = net, home, mcp_url
         self.sessions: dict[str, Session] = {}
+        net.helper_order = self.order_of
+        net.helper_only_sent = self.only_sent
+        net.helper_sent, net.helper_reserved, net.helper_took = self.sent_to, self.reserved_from, self.took
         self.assignments: dict[int, str] = {}  # agent id -> project slug
         self._lock = threading.RLock()
         self._prep: dict[str, threading.Event] = {}  # slug -> giving its code source files before agents claim
@@ -607,6 +617,86 @@ class Manager:
                 kept = {k: v for k, v in session.options.items() if k != 'api_key'}
                 db.execute('UPDATE helpers SET options=? WHERE id=?', (json.dumps(kept), session.id))
 
+    def order_of(self, slug: str, name: str) -> str:
+        for s in list(self.sessions.values()):
+            if s.slug == slug and s.agent_name == name:
+                order = s.options.get("claim_order") or ""
+                return order if order in network.CLAIM_ORDERS else ""
+        return ""
+
+    def only_sent(self, slug: str, name: str) -> bool:
+        return any(s.options.get("claim_order") == ONLY_SENT for s in list(self.sessions.values())
+                   if s.slug == slug and s.agent_name == name)
+
+    def set_order(self, sid: str, order: str) -> None:
+        """Which functions this one helper takes first; "": the project's setting, and whatever it changes to;
+        ONLY_SENT: none but those sent to it."""
+        if order not in ("", ONLY_SENT, *network.CLAIM_ORDERS):
+            raise ValueError(f"order must be left empty or be one of {', '.join(network.CLAIM_ORDERS)}")
+        with self._lock:
+            session = self.sessions.get(sid)
+            if session is None:
+                raise ValueError("This agent no longer exists. Refresh the agents list.")
+            if order:
+                session.options["claim_order"] = order
+            else:
+                session.options.pop("claim_order", None)
+            with self.net.store.tx() as db:
+                kept = {k: v for k, v in session.options.items() if k != "api_key"}
+                db.execute("UPDATE helpers SET options=? WHERE id=?", (json.dumps(kept), session.id))
+
+    def _keep_options(self, session: Session) -> None:
+        with self.net.store.tx() as db:
+            kept = {k: v for k, v in session.options.items() if k != "api_key"}
+            db.execute("UPDATE helpers SET options=? WHERE id=?", (json.dumps(kept), session.id))
+
+    def sent_to(self, slug: str, name: str) -> list[str]:
+        for s in list(self.sessions.values()):
+            if s.slug == slug and s.agent_name == name:
+                return list(s.options.get("sent") or [])
+        return []
+
+    def reserved_from(self, slug: str, name: str) -> list[str]:
+        return [f for s in list(self.sessions.values()) if s.slug == slug and s.agent_name != name and s.state in LIVE
+                for f in s.options.get("sent") or []]
+
+    def took(self, slug: str, name: str, function: str) -> None:
+        for s in list(self.sessions.values()):  # whoever took it, it's no longer waiting for anyone
+            if s.slug == slug and function in (s.options.get("sent") or []):
+                s.options["sent"] = [f for f in s.options["sent"] if f != function]
+                self._keep_options(s)
+
+    def send(self, sid: str, function: str, remove: bool = False) -> str:
+        """Give one helper a function to take next (remove: take that back). Returns what will happen, in words."""
+        with self._lock:
+            session = self.sessions.get(sid)
+            if session is None:
+                raise ValueError("This agent no longer exists. Refresh the agents list.")
+            queue = [f for f in session.options.get("sent") or [] if f != function]
+            if remove:
+                session.options["sent"] = queue
+                self._keep_options(session)
+                return f"{function} is no longer waiting for {session.agent_name}."
+            row = self.net.store.one("SELECT f.id, f.status FROM functions f JOIN projects p ON p.id=f.project_id "
+                                     "WHERE p.slug=? AND f.name=?", session.slug, function)
+            if row is None or row["status"] != "open":
+                raise ValueError(f"{function} isn't open: only an unmatched function that isn't set aside can be sent.")
+            holder = self.net.store.one("SELECT a.name FROM claims c JOIN agents a ON a.id=c.agent_id "
+                                        "WHERE c.function_id=? AND c.expires_at>?", row["id"], time.time())
+            if holder is not None:
+                if holder["name"] == session.agent_name:
+                    return f"{session.agent_name} is already working on {function}."
+                raise ValueError(f"{holder['name']} is working on {function}. Stop that agent or wait for it, then "
+                                 "send it.")
+            for other in self.sessions.values():  # one helper at a time
+                if other is not session and other.slug == session.slug and function in (other.options.get("sent") or []):
+                    other.options["sent"] = [f for f in other.options["sent"] if f != function]
+                    self._keep_options(other)
+            session.options["sent"] = queue + [function]
+            self._keep_options(session)
+            when = "takes it next" if session.state in LIVE else "takes it when you start it again"
+            return f"Sent: {session.agent_name} {when}."
+
     def app_instructions(self, session: Session) -> str:
         from .prompt_settings import for_session
         return for_session(self.net, session)['instructions']
@@ -623,7 +713,7 @@ class Manager:
         kept = {k: v for k, v in options.items() if k != "api_key"}  # the key stays in the settings
         s = next((x for x in self.sessions.values() if x.slug == slug and x.agent_name == name), None)
         if s is not None:
-            options = {k: v for k, v in s.options.items() if k in ('prompts', 'disabled_tools')} | options
+            options = {k: v for k, v in s.options.items() if k in ('prompts', 'disabled_tools', 'claim_order', 'sent')} | options
             kept = {k: v for k, v in options.items() if k != 'api_key'}
             s.kind, s.label, s.options = kind, label, dict(options)
             with self.net.store.tx() as db:
@@ -964,6 +1054,16 @@ class Manager:
                                  "AND (size IS NULL OR size > 0)", proj["id"])
         return row["n"]
 
+    def _has_work(self, s: Session, agent_id: int) -> bool:
+        """A function sent to it that it can take, or one it holds already."""
+        project = self.net.project_row(s.slug)["id"]
+        if self.net.store.one("SELECT 1 FROM claims c JOIN functions f ON f.id=c.function_id WHERE c.agent_id=? AND "
+                              "f.project_id=? AND c.expires_at>?", agent_id, project, time.time()):
+            return True
+        return any(self.net.store.one("SELECT 1 FROM functions WHERE project_id=? AND name=? AND status='open' AND id "
+                                      "NOT IN (SELECT function_id FROM claims)", project, name)
+                   for name in s.options.get("sent") or [])
+
     def _ruled_out(self, slug: str, agent_name: str) -> int:
         """How many functions are open when this helper said of every one that no C makes it (0 otherwise): the claim
         order never hands them back to it (Network.claim_row), so a session could only find nothing to do. Its
@@ -1081,6 +1181,13 @@ class Manager:
                                 f"{'them' if ruled != 1 else 'it'} aside in {'their' if ruled != 1 else 'its'} panel, "
                                 "or start a helper of another model to look")
                 break
+            # one that takes only what it's sent has no session (and spends no tokens) until there is something
+            if task != "readable" and self.only_sent(s.slug, agent.name) and not self._has_work(s, agent.id):
+                if s.why != AWAITING:
+                    s.push("info", AWAITING)
+                    self._set(s, "waiting", AWAITING)
+                s.stop.wait(SENT_CHECK)
+                continue
             if (cap := self.over_budget(s.slug)) is not None:
                 self._finish(s, f"the agents on this project report ≈ ${cap:.2f} in tokens, its budget (Setup)")
                 break
@@ -1233,7 +1340,10 @@ class Manager:
             text += f"\n{known}\n"
         if (wish := self.net.instructions(s.slug)):
             text += f"\nThe user's instructions for this project (they come first):\n{wish}\n"
-        if (order := self.net.claim_order(s.slug)):
+        if self.only_sent(s.slug, s.agent_name):
+            text += ("\nThe project's owner set you to take only the functions they send you: claim_function without "
+                     "a name hands them over. When it has nothing for you, end your session.\n")
+        elif (order := self.order_of(s.slug, s.agent_name) or self.net.claim_order(s.slug)):
             text += (f"\nThe project's owner chose the order helpers take functions in: {network.CLAIM_ORDERS[order]}. "
                      "claim_function without a function follows it; one you name still comes.\n")
         return text

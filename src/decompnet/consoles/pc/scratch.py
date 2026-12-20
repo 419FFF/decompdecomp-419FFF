@@ -1296,7 +1296,7 @@ def _whole_register(ins, reg: int) -> str | None:
     """The register's whole 64-bit register, by name; None where there is no register: a memory operand with an
     index and no base (`lea eax, [rcx*4 + 7]`, which compilers use to multiply and add) has capstone's
     X86_REG_INVALID as its base, which capstone has no name for."""
-    name = ins.reg_name(reg)
+    name = ins.reg_name(reg) or ""  # (None: no base register, as gs:[0x58])
     if not name:
         return None
     return _WHOLE_REGISTER.get(name, name.rstrip("bdw") if name[:1] == "r" and name[1:2].isdigit() else name)

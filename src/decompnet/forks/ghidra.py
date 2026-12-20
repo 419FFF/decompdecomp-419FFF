@@ -71,6 +71,10 @@ def _env() -> dict:
         env["GHIDRA_HEADLESS_MAXMEM"] = f"{max(HEAP_DEFAULT, default_cap() // 2) >> 20}M"
     if (home := java_home()) is not None:
         env.update(JAVA_HOME=str(home), PATH=os.pathsep.join([str(home / "bin"), env.get("PATH", "")]))
+    # Ghidra keeps the scripts it compiled in its settings folder, shared with the user's own Ghidra: one built by a
+    # newer Java stopped every analysis on an older one. Ours get a folder of their own, a Java version each.
+    java = re.search(r"(?:jdk|java)-?(\d+)", str(home or env.get("JAVA_HOME", "")), re.I)
+    env["XDG_CONFIG_HOME"] = str(toolchains.path("ghidra").parent / f"ghidra-settings-{java[1] if java else 'path'}")
     return env
 
 
@@ -113,7 +117,13 @@ def _run_script(binary: Path, script: str, timeout: float, *, analyse: bool = Tr
                                 f"{default_cap() / (1 << 30):.0f} GB decompdecomp lets one tool use (half this computer's "
                                 "memory, at most 8 GB), so it was stopped before it could slow down or freeze your "
                                 "computer. A computer with more memory may import it.")
-            why = next((ln for ln in said if "ERROR" in ln), said[-1] if said else f"exit status {res.returncode}")
+            # the line that ended it, not the first complaint (a bad PNG in a game is one, and harmless); all of it kept
+            why = next((ln for ln in said if "Abort due to" in ln or "Exception in thread" in ln),
+                       next((ln for ln in reversed(said) if "ERROR" in ln or "Error:" in ln),
+                            said[-1] if said else "it said nothing"))
+            kept = Path(tempfile.gettempdir()) / "decompwtf-ghidra-failed.log"
+            kept.write_text(f"exit status {res.returncode}\n" + res.stdout + res.stderr, encoding="utf-8")
+            why = f"(exit status {res.returncode}; all it printed: {kept}) {why}"
             if "JDK" in why:
                 why += f" (Ghidra needs {toolchains.JDK_HINT})"
             raise ForkError(f"Ghidra didn't run: {why.strip()}")
@@ -157,7 +167,7 @@ def decompile_object(obj: Path, cache_dir: Path, timeout: float = 900) -> dict[s
 _NO_DECOMPILER = ("decompile does not exist", "decompile.exe does not exist", "Decompiler executable may not be compatible")
 
 
-def functions(program: Path, timeout: float = 3600) -> list[dict]:
+def functions(program: Path, timeout: float | None = None) -> list[dict]:
     """Every function Ghidra's analysis finds in a whole program (a Windows .exe: Ghidra reads its imports, exports and
     the C runtime's functions too): {"entry", "end", "name", "source", "purge", "convention", "params", "thunk"}.
 
@@ -169,6 +179,8 @@ def functions(program: Path, timeout: float = 3600) -> list[dict]:
         raise ForkError("Ghidra isn't installed, or not all of it (its decompiler is missing, or the JDK it needs): "
                         "import the game again, and decompdecomp installs it (on a Mac that builds its decompiler, "
                         "with Xcode Command Line Tools)")
+    if timeout is None:  # an hour, more for a big program: a 56 MB Unreal game's analysis took 23 minutes
+        timeout = max(3600.0, program.stat().st_size / 1e6 * 150)
     said: list[str] = []
     rows = _run_script(program, "DecompWtfFunctions.java", timeout, said=said)
     why = next((ln.strip() for ln in said if any(s in ln for s in _NO_DECOMPILER)), None)

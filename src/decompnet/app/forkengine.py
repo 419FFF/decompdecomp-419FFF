@@ -62,7 +62,7 @@ from ..network import (
 from ..rom import RomError
 from ..scoring import percent_text
 from ..textedit import replace_once
-from . import crossref, pending
+from . import crossref, pending, transfer
 
 _REPO = re.compile(r"^(https://(github\.com|gitlab\.com|codeberg\.org|git\.[\w.-]+)/[\w.-]+/[\w.-]+?)(\.git)?/?$")
 # A match has to come from C/C++: no inline assembly, asm functions, asm includes or embedded binaries.
@@ -2913,9 +2913,7 @@ class ForkEngine:
             pct = ("not in your build yet" if d.match_percent is None else
                    d.why_not() if d.literals else
                    f"{percent_text(d.match_percent)} match")
-            asm = d.target_asm().splitlines()
-            if len(asm) > 500:
-                asm = asm[:500] + [f"... ({len(asm) - 500} more instructions)"]
+            asm = d.target_asm().splitlines()  # (all of it: app/tools.py serves a long one in parts)
             lines += [f"current state: {pct}", "", "### Target assembly", "```asm", *asm, "```"]
             if cfg.get("origin") == "scratch":
                 lines += self._data_used(proj, d.refs)
@@ -3906,6 +3904,8 @@ class ForkEngine:
         one matched: Ghidra takes seconds a source file); else m2c's draft."""
         console = consoles.get(cfg.get("platform"))
         meta = self._meta(fn)
+        yield from transfer.drafts(self, proj, fn)  # the same game's matched C from another platform, first
+        yield from transfer.lookalikes(self, proj, fn)  # then a matched function of this one that looks like it
         if console.own_drafts:
             yield from console.exact_drafts(fp, meta.get("symbol") or fn["name"], self._known(fp, unit))
             if (made := self._compilable(proj, fp, cfg, fn, unit)) is not None:
@@ -3923,7 +3923,7 @@ class ForkEngine:
             current = ""
         yield "", "/* machine draft (m2c), tried by autopilot */\n" + drafts.self_contained(text, span, current)
 
-    def autopilot_one(self, agent: Agent, proj, fid: int) -> str:
+    def autopilot_one(self, agent: Agent, proj, fid: int, only=None) -> str:
         """match | near | far | fail | skip, for one function's drafts, each built and diffed like an agent's, until
         one matches. A draft autopilot already judged as it is now is skipped: autopilot tries a function again when
         its drafts changed (the background drafter asks it to after the headers changed, app/drafts.py)."""
@@ -3941,12 +3941,17 @@ class ForkEngine:
                 return "skip"
             names = self._names(self._meta(fn), fn)
             outcomes = []
-            for prelude, code in self._autopilot_drafts(proj, fp, cfg, fn, unit):
+            tries = only(self, proj, fn) if only else self._autopilot_drafts(proj, fp, cfg, fn, unit)
+            for prelude, code in tries:
                 _, span = self._find(code, names)
                 if span is None or self.net.store.one("SELECT 1 FROM attempts WHERE function_id=? AND agent_id=? AND "
                                                       "source=?", fid, agent.id, code[span[0]:span[1]]):
                     continue
-                res = self.attempt(agent, proj["slug"], fn["name"], code, keep=False, prelude=prelude)
+                try:
+                    res = self.attempt(agent, proj["slug"], fn["name"], code, keep=False, prelude=prelude)
+                except NetworkError:  # one draft that can't be placed doesn't end the others
+                    outcomes.append("fail")
+                    continue
                 if res["matched"]:
                     return "match"
                 if res["score"] is None:
