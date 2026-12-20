@@ -1268,11 +1268,12 @@ def _analyse_x64(pe: PE, found: list[dict]) -> list[Function]:
         _code_references_x64(md, pe, start, code_end, starts, data)
     data = {at: end for at, end in data.items() if at not in starts}  # (a call or jump says it's code)
     ordered = sorted(starts | set(data))  # (the next start after an address, by bisect: a game has tens of thousands)
+    begins = set(ordered) - set(data)  # (kept up by _sweep: a big game has hundreds of thousands, and as many gaps)
     for sec in (s for s in pe.sections if s.code):  # (up to what the loader maps: the file's alignment is no code)
         known = sorted((a, e) for a, (_, e, _) in extents.items() if sec.va <= a < sec.va + sec.loaded_size)
         bounds = [tables[sec.va], *(x for a, e in known for x in (a, e)), sec.va + sec.loaded_size]
         for lo, hi in zip(bounds[::2], bounds[1::2]):
-            _sweep(md, pe, lo, hi, ordered, extents, data)
+            _sweep(md, pe, lo, hi, ordered, begins, extents, data)
     names = {}
     for start in extents:
         r = rows.get(start, {})
@@ -1354,13 +1355,42 @@ def _table_end_x64(pe: PE, at: int, scale: int, starts: set[int]) -> int:
     return end
 
 
-def _sweep(md, pe: PE, lo: int, hi: int, ordered: list[int], extents: dict, data: dict[int, int]) -> None:
+class _Found:
+    """The starts already known plus those one function's code adds, without copying the known ones."""
+
+    def __init__(self, known: set[int]):
+        self.known, self.new = known, set()
+
+    def __contains__(self, at: int) -> bool:
+        return at in self.known or at in self.new
+
+    def add(self, at: int) -> None:
+        self.new.add(at)
+
+    def update(self, more) -> None:
+        self.new.update(more)
+
+
+_PADDING_RUN = re.compile(rb"[\xcc\x90\x00]*")
+
+
+def _past_padding(pe: PE, at: int, hi: int) -> int | None:
+    """The first address from `at` that isn't padding (`hi` if it's padding all the way), or None where the program has
+    no bytes. Matched in place: copying the rest of a gap for each function in it is quadratic."""
+    off = pe.offset(at)
+    if off is None or off >= min(len(pe.data), off + hi - at):
+        return None
+    return at + _PADDING_RUN.match(pe.data, off, off + hi - at).end() - off
+
+
+def _sweep(md, pe: PE, lo: int, hi: int, ordered: list[int], starts: set[int], extents: dict,
+           data: dict[int, int]) -> None:
     """The functions between `lo` and `hi` (between two of .pdata's), one after another, into `extents`: each from
     its start (past the padding before it) to its last instruction and its tables, or up to the next of `ordered`
     (the starts known and where the data the code reads starts, sorted). The data (`data`: start -> end) is no
     function's: the sweep goes on after it, or from the next start when its end isn't known. What each function it
-    finds calls and reads joins them (_code_references_x64), as the .pdata functions' did."""
-    starts = set(ordered) - set(data)
+    finds calls and reads joins them (_code_references_x64), as the .pdata functions' did. `starts`: `ordered` without
+    the data, shared by every gap."""
     at = lo
     while at < hi:
         if at in data:
@@ -1370,17 +1400,17 @@ def _sweep(md, pe: PE, lo: int, hi: int, ordered: list[int], extents: dict, data
                 k = bisect.bisect_right(ordered, at)
                 at = min(ordered[k], hi) if k < len(ordered) else hi
             continue
-        rest = pe.read(at, hi - at)
-        if not rest:
+        if (past := _past_padding(pe, at, hi)) is None:
             return
-        at += len(rest) - len(rest.lstrip(b"\xcc\x90\x00"))
+        at = past
         if at in data:
             continue
         # (a multi-byte nop aligning hand-written code, as the C runtime's assembly has: padding too)
         while at < hi and (ins := next(_disasm(md, pe.read(at, MAX_INSTRUCTION_BYTES), at), None)) is not None \
                 and ins.id == x86.X86_INS_NOP and at not in starts:
             at += ins.size
-            at += len(pe.read(at, hi - at)) - len(pe.read(at, hi - at).lstrip(b"\xcc\x90\x00"))
+            past = _past_padding(pe, at, hi)
+            at = at if past is None else past
         if at >= hi:
             return
         k = bisect.bisect_right(ordered, at)
@@ -1393,9 +1423,9 @@ def _sweep(md, pe: PE, lo: int, hi: int, ordered: list[int], extents: dict, data
             continue
         extents[at] = (code_end, end, entries)
         # what a function .pdata doesn't have reads and calls (a leaf's constant past its ret): as the others'
-        called, read = set(starts), {}
+        called, read = _Found(starts), {}
         _code_references_x64(md, pe, at, code_end, called, read)
-        for new in called - starts:
+        for new in called.new - starts:
             if new not in data:
                 starts.add(new)
                 bisect.insort(ordered, new)
@@ -2437,13 +2467,17 @@ def name_library_functions(root: Path, version: str, rows: list[dict]) -> tuple[
     and 64-bit), so its code is the library's, which the game's authors didn't write, and agents would spend compiles
     on code they can't match without the library's own build.
 
-    Each match gets a real name in functions.json's "names" where the function has none (debug information, exports
-    and the user's own names come first): one name, or several of one name ("same"). Several different names
-    (Ghidra's FID_conflict) give none: which one it is is a guess. Every match is set aside, in set_aside.json, its
-    reason naming the library function: every name Function ID gave in study 39 was library code, right or not, and
-    a project of the whole program keeps it open (forkengine.sync). A function no C of its own makes (`generated`:
-    an exception-handling stub, an import thunk) stays as it is. A reimport writes set_aside.json again from its rows,
-    keeping the entries the user wrote (FUNCTION_ID_WHY ends ours). Returns (functions named, functions set aside)."""
+    A single match gets a real name in functions.json's "names" where the function has none (debug information,
+    exports and the user's own names come first). Several matches give none: Ghidra's "same" is one method name of
+    any class (its base name leaves the class out), and its bookmark gives the first of them by decorated name, so
+    the class would be a guess; several different names (Ghidra's FID_conflict) are a guess too. Every match is set
+    aside, in set_aside.json, its reason naming the library function (a "same" match by its method's name): Function
+    ID's names on test games were library code, right or not, and a project of the whole program keeps it open
+    (forkengine.sync). Ghidra matches only a function with no imported or user-given name (a DLL's export is never
+    in `rows`). A function no C of its own makes (`generated`: an exception-handling stub, an import thunk) stays as
+    it is, and so does a function the user listed: a reimport writes set_aside.json again from its rows, keeping the
+    entries the user wrote (FUNCTION_ID_WHY ends ours), by their address however it's written (0x401000, 0x00401000).
+    Returns (functions named, functions set aside)."""
     path = root / "config" / version / "functions.json"
     info = json.loads(path.read_text(encoding="utf-8"))
     x64 = info.get("machine") == "x64"
@@ -2455,13 +2489,20 @@ def name_library_functions(root: Path, version: str, rows: list[dict]) -> tuple[
         fn = entries.get(r["entry"])
         if not r.get("library_match") or fn is None or fn.get("generated"):
             continue
+        single = r["library_match"] == "single"
         symbol = r.get("library") or ""  # ("" for several different names: DecompWtfFunctions.java)
         real = library_name(symbol, x64) if symbol else None
-        if real is not None and (key := f"func_{fn['addr']:08X}") not in names:
+        if single and real is not None and (key := f"func_{fn['addr']:08X}") not in names:
             names[key] = debuginfo._key(real, taken, fn["addr"])
             named += 1
-        what = real or symbol or "one of several library functions of the same code"
-        where = f" ({r['library_from']})" if r.get("library_from") else ""
+        if single:
+            what = real or symbol
+        elif symbol:  # (the method's name alone: which class's it is, is the guess)
+            what = f"one of several library functions named {(real or symbol).rsplit('::', 1)[-1]}"
+        else:
+            what = "one of several library functions of the same code"
+        # (Ghidra says "6 - too many to list" for six libraries or more: nothing to name)
+        where = f" ({r['library_from']})" if r.get("library_from") and "too many" not in r["library_from"] else ""
         aside[f"0x{fn['addr']:08X}"] = f"library code: {what}{where}, {FUNCTION_ID_WHY}"
     if named:
         path.write_text(json.dumps({**info, "names": dict(sorted(names.items()))}, indent=1), encoding="utf-8")
@@ -2471,12 +2512,39 @@ def name_library_functions(root: Path, version: str, rows: list[dict]) -> tuple[
     except (OSError, ValueError):
         was = {}
     theirs = {a: why for a, why in (was.get("functions") or {}).items() if not str(why).endswith(FUNCTION_ID_WHY)}
+    # (the user's entry for an address stays the only one, however they wrote it: 0x401000 is 0x00401000)
+    for a in theirs:
+        try:
+            aside.pop(f"0x{int(str(a), 0):08X}", None)
+        except ValueError:
+            continue
     now = {**was, "functions": dict(sorted({**aside, **theirs}.items()))}
     if not now["functions"]:
         del now["functions"]
     if now != was:
         listed.write_text(json.dumps(now, indent=1), encoding="utf-8")
     return named, len(aside)
+
+
+def unlist_generated(root: Path, version: str) -> int:
+    """Take Function ID's entries (name_library_functions) out of set_aside.json for functions marked `generated`
+    since, as the Xbox's XDK library code is after the import named it: a function no C of its own makes keeps its
+    own reason, as a reimport, which names the library code after, has it. Returns how many it took out."""
+    listed = root / "config" / version / SET_ASIDE_FILE
+    try:
+        was = json.loads(listed.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return 0
+    info = json.loads((root / "config" / version / "functions.json").read_text(encoding="utf-8"))
+    generated = {f"0x{fn['addr']:08X}" for fns in info["units"].values() for fn in fns if fn.get("generated")}
+    functions = was.get("functions") or {}
+    gone = [a for a, why in functions.items() if a in generated and str(why).endswith(FUNCTION_ID_WHY)]
+    if gone:
+        now = {**was, "functions": {a: why for a, why in functions.items() if a not in gone}}
+        if not now["functions"]:
+            del now["functions"]
+        listed.write_text(json.dumps(now, indent=1), encoding="utf-8")
+    return len(gone)
 
 
 def function_id_named(root: Path, version: str) -> bool:
@@ -2556,7 +2624,8 @@ def reanalyse_program(root: Path, version: str, found: dict[str, list[dict]], ke
     source file whose code held its address, so agents' C stays where it is; code no file held gets files of its own
     (in its program's folder). A program not in `found` keeps its functions. The real names and each file's compiler
     stay; the library functions Ghidra's Function ID knows get names where they have none, and are set aside again
-    (name_library_functions), on a project whose functions didn't change too. Returns what changed, as a sentence;
+    (name_library_functions), on a project whose functions didn't change too; a new source file gets /Oy- as its
+    functions keep a frame (set_frame_flags), as the import's files do. Returns what changed, as a sentence;
     None: nothing did."""
     path, info, pes, old = _project_functions(root, version)
     # matched functions, and those of a program not analysed again, stay as they are, in their files
@@ -2626,12 +2695,17 @@ def reanalyse_program(root: Path, version: str, found: dict[str, list[dict]], ke
     mark_exception_stubs(root, version)
     name_import_thunks(root, version, keep)
     library = name_library_functions(root, version, rows)
+    # (a file made here built as the project does, though its functions keep a frame: the import reads its files'
+    # frames (create), and the start's step that reads them again passes a project at the newest analysis level by)
+    framed = (set_frame_flags(root, version, only={_source(root, u) for u in added}) or 0) if added else 0
     before = {(f.addr, f.size): f.relocs for f in old}
     changed = sum((f.addr, f.size) not in before for f in new)
     relocated = sum(before.get((f.addr, f.size), f.relocs) != f.relocs for f in new)
     return (f"{len(new):,} functions (it had {len(old):,}), {changed:,} of them new or with another extent"
             + (f", {relocated:,} with other relocations" if relocated else "")
             + (f", {len(added)} new source files" if added else "")
+            + (f", {framed} of them built with {FRAME_FLAG} now, as their functions keep an ebp frame"
+               if framed else "")
             + f"; its {sum(f.name in keep for f in kept)} matched functions kept"
             + (f"; {library_said(*library)}" if library[1] else ""))
 
@@ -2702,8 +2776,8 @@ def split_flags(root: Path, info: dict, unit: str, moved: list[dict], flags: lis
     can't match them either. Where nothing says, the source's flags: a matched function among `moved` (`keep`: it
     matches with them), the program not in the project, functions that don't say (all small, or with handlers), a
     64-bit program (x64 has no /Oy)."""
-    # (files split off before split_flags got no flags at all, and keep none: ROADMAP.md, "Files split off before
-    # split_file kept their flags", until an analysis step repairs them)
+    # (files split off before split_flags got no flags at all: WindowsPC.on_start's step 9 gives them /Oy- when their
+    # functions or their source keep a frame)
     # shortcut: one file has one set of flags, so a tail holding a matched function keeps the source's though its
     # open functions keep no frame (another original file's, after the matched one); split_file again before them
     # gives them their own, and search_flags tries one without /Oy-. Choosing per function needs per-function flags
@@ -2859,37 +2933,126 @@ def keeps_frames(pe: PE, functions: list[Function]) -> bool | None:
 
 
 def frame_flags(pe: PE, groups: dict[str, list[Function]], skip: set[int] = frozenset(),
-                source=lambda unit: f"src/auto/{unit}.cpp") -> dict[str, list[str]]:
+                source=lambda unit: f"src/auto/{unit}.cpp",
+                evidence: dict[str, bool] | None = None) -> dict[str, list[str]]:
     """{source file: [/Oy-]} for the units whose functions keep an ebp frame (keeps_frames); a unit whose own
-    functions don't say follows the whole program's. `skip`: functions no C makes (exception-handling stubs). None
-    for a 64-bit program: x64's compiler has no /Oy (its functions keep no frame pointer unless they need one)."""
+    functions don't say follows `evidence` (the file it was split off: _source_evidence) when it's there, else the
+    whole program's.
+    `skip`: functions no C makes (exception-handling stubs). None for a 64-bit program: x64's compiler has no /Oy
+    (its functions keep no frame pointer unless they need one)."""
     if pe.x64:
         return {}
     every = keeps_frames(pe, [f for fns in groups.values() for f in fns if f.addr not in skip])
     out = {}
     for unit, fns in groups.items():
+        file = source(unit)
         own = keeps_frames(pe, [f for f in fns if f.addr not in skip])
+        if own is None and evidence and file in evidence:
+            own = evidence[file]
         if own or own is None and every:
-            out[source(unit)] = [FRAME_FLAG]
+            out[file] = [FRAME_FLAG]
     return out
 
 
-def set_frame_flags(root: Path, version: str, keep: set[str] = frozenset()) -> int | None:
-    """A project made before decompdecomp read frames gets /Oy- for the files that keep them (frame_flags), except
-    `keep`'s (files with matched code: their C matches with the flags they have). Returns how many files got it;
-    None without the user's copies of the programs. Each of the game's DLLs is read by itself: it was built apart."""
+def _subjects(root: Path) -> list[str]:
+    """The project's commit subjects, newest first ([] outside a git checkout)."""
+    ok, log = ForkProject(root).git("log", "--format=%s")
+    return log.splitlines() if ok else []
+
+
+def _split_parents(subjects: list[str], sources: set[str]) -> dict[str, str]:
+    """{source file: the file it was split off}, from the project's Split commits ("Split <file> at <function>:
+    <new file>"): a file split off before #346 got no flags, so the file it came from says whether it built with
+    /Oy-. Two current files of one name can't be told apart, so neither is paired."""
+    by_name: dict[str, str | None] = {}
+    for s in sorted(sources):
+        name = Path(s).name
+        by_name[name] = s if name not in by_name else None
+    out = {}
+    for line in subjects:
+        if not line.startswith("Split "):
+            continue
+        old, sep, rest = line[len("Split "):].partition(" at ")
+        where, sep2, new = rest.rpartition(": ")
+        if not (sep and sep2 and old and where and new):
+            continue
+        old_src, new_src = by_name.get(old), by_name.get(new)
+        if old_src and new_src and old_src != new_src:
+            out.setdefault(new_src, old_src)
+    return out
+
+
+def _flags_chosen(subjects: list[str], sources: set[str]) -> set[str]:
+    """The source files search_flags gave flags a match chose ("Build <file> with <flags>": /flags, or "(the
+    project's flags only)", which leaves no entry). They keep them though the match was lost since (a tools update
+    can take one back): a file without /Oy- that matched without it doesn't get it again. try_compiler's "Build
+    <file> with <compiler>" names no flags."""
+    out = set()
+    for line in subjects:
+        if not line.startswith("Build "):
+            continue
+        file, sep, flags = line[len("Build "):].partition(" with ")
+        if sep and file in sources and flags.startswith(("/", "(")):
+            out.add(file)
+    return out
+
+
+def _source_evidence(parents: dict[str, str], found: dict[str, list[str]], decided: set[str],
+                     own: dict[str, bool | None]) -> dict[str, bool]:
+    """{source file: whether the file it was split off was built with /Oy-}, for the files a Split commit says were
+    split off another. The nearest file up the chain of splits that says decides: its entry in file_flags.json, a
+    match that decided its flags (`decided`: matched code, or flags search_flags chose; with no entry, the project's
+    flags, so no /Oy-), or its own functions (`own`: keeps_frames, what this run gives it). A chain where none says
+    gives nothing: the file follows the whole program's answer."""
+    out = {}
+    for s in parents:
+        seen, at = {s}, parents[s]
+        while at is not None and at not in seen:
+            if at in found:
+                out[s] = FRAME_FLAG in found[at]
+                break
+            if at in decided:
+                out[s] = False
+                break
+            if own.get(at) is not None:
+                out[s] = own[at]
+                break
+            seen.add(at)
+            at = parents.get(at)
+    return out
+
+
+def set_frame_flags(root: Path, version: str, keep: set[str] = frozenset(),
+                    only: set[str] | None = None) -> int | None:
+    """A project made before decompdecomp read frames, or whose files were split off before split_flags gave flags
+    (WindowsPC.on_start's steps 6 and 9), gets /Oy- for the files that keep them (frame_flags), except `keep`'s
+    (files with matched code: their C matches with the flags they have), the files that have an entry already and
+    the files search_flags chose flags for (_flags_chosen). A file whose functions don't say follows the nearest file
+    up its chain of splits that does, when the project's Split commits name them (_source_evidence). `only`: the
+    files that may get flags (the source files a Reimport made: reanalyse_program); every other file stays as it is,
+    and is read to say for them as a source. Returns how many files got it; None without the user's copies of the
+    programs. Each of the game's DLLs is read by itself: it was built apart."""
     if missing(root, version):
         return None
     _, info, pes, functions = _project_functions(root, version)
     stubs = {fn["addr"] for fns in info["units"].values() for fn in fns if fn.get("generated")}
     found = file_flags(root, version)
+    sources = {_source(root, u) for u in info["units"]}
+    subjects = _subjects(root)
+    groups: dict[str, dict[str, list[Function]]] = {}  # {program: {unit: its functions}}
+    for f in functions:
+        groups.setdefault(unit_module(f.unit), {}).setdefault(f.unit, []).append(f)
+    own = {_source(root, unit): keeps_frames(pe, [f for f in fns if f.addr not in stubs])
+           for name, pe in pes.items() if not pe.x64 for unit, fns in groups.get(name, {}).items()}
+    decided = set(keep) | _flags_chosen(subjects, sources)  # (a match decided their flags)
+    evidence = _source_evidence(_split_parents(subjects, sources), found, decided, own)
+    left = decided | set(found)
     wanted = {}
     for name, pe in pes.items():
-        groups: dict[str, list[Function]] = {}
-        for f in (f for f in functions if unit_module(f.unit) == name):
-            groups.setdefault(f.unit, []).append(f)
-        wanted.update({s: v for s, v in frame_flags(pe, groups, stubs, lambda unit: _source(root, unit)).items()
-                       if s not in keep and s not in found})
+        wanted.update({s: v for s, v in frame_flags(pe, groups.get(name, {}), stubs, lambda unit: _source(root, unit),
+                                                    evidence).items() if s not in left})
+    if only is not None:
+        wanted = {s: v for s, v in wanted.items() if s in only}
     if wanted:  # (none: no file of it, which a step that changed nothing would leave behind)
         _write_compilers(flags_file(root, version), {**found, **wanted})
     return len(wanted)
@@ -2996,18 +3159,19 @@ def write_tools(root: Path, version: str) -> list[str]:
 def tool_args(kit_ids=()) -> list[str]:
     """configure.py arguments pointing at decompdecomp's pinned tools: every installed compiler pack, 6.0-7.1's
     last, as an older project's configure.py keeps only the last --msvc (its projects build with 6.0 to 7.1), and
-    the compilers in the user's copies of the kits `kit_ids` (the console's Console.kits: --own).
-    Nothing about wine: a 2017 file finds it when it builds (WindowsPC.build_env), so no configure.py, older or
-    new, is given an argument it doesn't know."""
+    the compilers in the user's copies of the kits `kit_ids` (the console's Console.kits: --own). A user with no pack
+    installed still builds with those copies alone. Nothing about wine: a 2017 file finds it when it builds
+    (WindowsPC.build_env), so no configure.py, older or new, is given an argument it doesn't know."""
+    own = kits.compilers(kit_ids)
     packs = [p for p in reversed(MSVC_PACKS) if toolchains.installed(p) is not None]
-    if not packs:
+    if not packs and not own:
         raise ForkError("PC games are built with Microsoft Visual C++, which is proprietary: install it in Setup "
                         "(Visual C++) if you accept that, then try again")
     args = [arg for p in packs for arg in ("--msvc", str(toolchains.path(p)))]
     if toolchains.get("wibo").supported and sys.platform != "win32":
         toolchains.ensure("wibo", log=lambda *_: None)
         args += ["--wibo", str(toolchains.binary("wibo"))]
-    return [*args, *own_compiler_args(kits.compilers(kit_ids))]
+    return [*args, *own_compiler_args(own)]
 
 
 def own_compiler_args(compilers) -> list[str]:
@@ -3598,7 +3762,8 @@ Started from scratch with [decompdecomp](https://github.com/n-delic/decompdecomp
 copy of its program and compared with what `src/` compiles to, function by function, with objdiff.
 
 1. {game_step or f"Put your own copy of the game's program here as `orig/{version}.exe`"} (never commit it).
-2. `python tools/configure.py {version} --msvc <Visual C++ folder> [--wibo <wibo>]`, then `ninja`. A file built with
+2. `python tools/configure.py {version} --msvc <Visual C++ folder> [--wibo <wibo>]` (or the arguments recorded in
+   `.decomp.wtf.json`'s `setup`, when the project builds with your own Visual C++), then `ninja`. A file built with
    Visual C++ 2017 on Linux or macOS runs it through wine: set `DECOMPNET_WINE` (or have wine on the PATH) and
    `DECOMPNET_WINE_PREFIX` (a wine prefix of its own) first.
 3. Decompiled code goes in `src/`; `objdiff.json` shows each function's progress in [objdiff](https://github.com/encounter/objdiff).
