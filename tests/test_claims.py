@@ -762,3 +762,37 @@ def test_a_starred_function_on_a_fork_is_handed_out_first(tmp_path):
     net.set_priority("game", "big", True)
     agent, _ = net.local_agent("a0")
     assert net.claim_row(agent, "game", None, "easiest")["name"] == "big"
+
+
+def test_starred_functions_can_be_kept_for_the_agents_chosen_to_take_them(tmp_path):
+    net = RomNetwork(tmp_path / "app.db", tmp_path)
+    with net.store.tx() as db:
+        pid = db.execute("INSERT INTO projects(slug,name,description,arch,big_endian,root,config) VALUES(?,?,?,?,?,?,?)",
+                         ("game", "Game", "", "x86", 0, str(tmp_path), json.dumps({"kind": "fork"}))).lastrowid
+        for name, n in [("tiny", 4), ("small", 8), ("big", 400)]:
+            db.execute("INSERT INTO functions(project_id,name,size,n_insns,status,unit,abandons) VALUES(?,?,?,?,?,?,?)",
+                       (pid, name, n * 4, n, "open", "a", 0))
+    net.set_priority("game", "big", True)
+    net.set_stars_chosen("game", True)
+    net.helper_takes_stars = lambda slug, name: name == "a1"
+    other, _ = net.local_agent("a0")
+    assert net.claim_row(other, "game", None, "easiest")["name"] == "tiny"  # its usual order
+    chosen, _ = net.local_agent("a1")
+    assert net.claim_row(chosen, "game", None, "easiest")["name"] == "big"
+
+
+def test_an_agent_that_takes_only_what_its_sent_takes_starred_ones_when_set_to(tmp_path):
+    net = RomNetwork(tmp_path / "app.db", tmp_path)
+    with net.store.tx() as db:
+        pid = db.execute("INSERT INTO projects(slug,name,description,arch,big_endian,root,config) VALUES(?,?,?,?,?,?,?)",
+                         ("game", "Game", "", "x86", 0, str(tmp_path), json.dumps({"kind": "fork"}))).lastrowid
+        for name, n in [("tiny", 4), ("big", 400)]:
+            db.execute("INSERT INTO functions(project_id,name,size,n_insns,status,unit,abandons) VALUES(?,?,?,?,?,?,?)",
+                       (pid, name, n * 4, n, "open", "a", 0))
+    net.set_priority("game", "big", True)
+    net.helper_only_sent = lambda slug, name: True
+    net.helper_takes_stars = lambda slug, name: name == "a1"
+    without, _ = net.local_agent("a0")
+    assert net.claim_row(without, "game") is None  # the star alone isn't a reason for it to take one
+    ticked, _ = net.local_agent("a1")
+    assert net.claim_row(ticked, "game")["name"] == "big"

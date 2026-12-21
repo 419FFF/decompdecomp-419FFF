@@ -53,7 +53,8 @@ def _config_key(proj, cfg: dict) -> str:
     rom = cfg.get("rom") or {}
     settings = [proj["name"], cfg.get("platform"), rom.get("sha1"), rom.get("file"), cfg.get("compiler"),
                 cfg.get("compiler_ranges") or [], cfg.get("instructions") or "", cfg.get("claim_order") or "",
-                cfg.get("priority") or [], cfg.get("auto_compiler"), bool(cfg.get("knowledge_auto"))]
+                cfg.get("priority") or [], cfg.get("auto_compiler"), bool(cfg.get("knowledge_auto")),
+                bool(cfg.get("stars_chosen"))]
     return hashlib.sha1(json.dumps(settings, sort_keys=True, default=str).encode("utf-8")).hexdigest()
 
 
@@ -308,7 +309,7 @@ def _initial_merge(manifest: dict, projected: dict[str, str], disk: dict[str, st
     """A first sync has no deletion history, so keep database work while adding saved contributions."""
     local = json.loads(projected[saves.MANIFEST])
     for key in ("title", "compiler", "compiler_ranges", "instructions", "claim_order", "priority", "auto_compiler",
-                "knowledge_auto"):
+                "knowledge_auto", "stars_chosen"):
         manifest[key] = local.get(key)
 
     identities = {"layout": lambda item: item.get("name"), "symbols": lambda item: item.get("name"),

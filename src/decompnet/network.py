@@ -805,6 +805,10 @@ class Network:
         """The order the owner set for one helper (the app's helpers set this); "": the project's."""
         return ""
 
+    def helper_takes_stars(self, slug: str, name: str) -> bool:
+        """Whether the owner set this helper to take starred functions first (the app's helpers set this)."""
+        return False
+
     def linked_projects(self) -> dict[str, int]:
         """slug -> the owner's group of linked projects (app/crossref.py); none: it tells by itself."""
         return {}
@@ -876,7 +880,8 @@ class Network:
             elif function:
                 fn = self._function(function, proj["slug"] if proj else None)
                 slug = db.execute("SELECT slug FROM projects WHERE id=?", (fn["project_id"],)).fetchone()["slug"]
-                if self.helper_only_sent(slug, agent.name) and fn["name"] not in self.helper_sent(slug, agent.name):
+                if (self.helper_only_sent(slug, agent.name) and fn["name"] not in self.helper_sent(slug, agent.name)
+                        and not self._starred_for(db, fn, slug, agent.name)):
                     raise NetworkError(f"the project's owner set you to take only the functions they send you, and "
                                        f"{fn['name']} isn't one. Call claim_function without a name; if it has "
                                        "nothing for you, end your session.")
@@ -950,6 +955,13 @@ class Network:
         row = self.store.one("SELECT slug FROM projects WHERE id=?", fn["project_id"])
         self.helper_took(row["slug"], agent.name, fn["name"])  # (outside the claim's transaction: it writes its own)
         return fn
+
+    def _starred_for(self, db, fn, slug: str, name: str) -> bool:
+        """Whether it's a starred function and this helper is set to take those."""
+        if not self.helper_takes_stars(slug, name):
+            return False
+        config = db.execute("SELECT config FROM projects WHERE id=?", (fn["project_id"],)).fetchone()["config"]
+        return fn["name"] in json.loads(config).get("priority", [])
 
     def _sent_row(self, db, proj, agent: Agent):
         """The first function sent to this helper that it can take now."""

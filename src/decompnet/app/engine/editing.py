@@ -353,6 +353,12 @@ class EditMixin:
         order = self.cfg(self._project(slug)).get("claim_order") or ""
         return order if order in CLAIM_ORDERS else ""
 
+    def set_stars_chosen(self, slug: str, on: bool) -> bool:
+        """Who takes starred functions first: every agent, or (on) only the helpers set to."""
+        self._update_cfg(slug, lambda cfg: cfg.__setitem__("stars_chosen", True) if on
+                         else cfg.pop("stars_chosen", None))
+        return bool(on)
+
     def set_title(self, slug: str, title: str) -> str:
         """The name the project shows by, which the user can change: a disc's title is often only its serial
         (GTA San Andreas imports as SLES-52541). The slug, folders and history keep the name they were made with."""

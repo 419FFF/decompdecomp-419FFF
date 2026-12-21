@@ -461,7 +461,12 @@ class JudgeMixin:
     def claim_row(self, agent: Agent, project: str | None = None, function: str | None = None, strategy: str = "easiest"):
         if function is None and project:  # a starred function goes first on ROM and fork projects alike
             proj = self._project(project)
-            for name in self.cfg(proj).get("priority", []):
+            cfg = self.cfg(proj)
+            # the owner can keep them for the helpers they chose; the rest then take them in their usual turn
+            # one that takes only what it's sent takes them only when set to
+            mine = self.helper_takes_stars(proj["slug"], agent.name) or not (
+                cfg.get("stars_chosen") or self.helper_only_sent(proj["slug"], agent.name))
+            for name in cfg.get("priority", []) if mine else []:
                 row = self.store.one("SELECT f.id, f.status FROM functions f WHERE f.project_id=? AND f.name=?", proj["id"], name)
                 held = self.store.one("SELECT 1 FROM claims c JOIN functions f ON f.id=c.function_id "
                                       "WHERE c.agent_id=? AND f.status='open'", agent.id)  # #283: dead claims don't count

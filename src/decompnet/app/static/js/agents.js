@@ -152,12 +152,21 @@ function renderSessions(sessions) {
         [["", `Project setting (${ORDER_NAMES[(S.ov && S.ov.claim_order) || ""]})`], ...Object.entries(ORDER_NAMES).filter(([k]) => k)]
           .concat([["sent", "Only what I send it"]])
           .map(([k, n]) => `<option value="${k}" ${(s.claim_order || "") === k ? "selected" : ""}>${n}</option>`).join("")}</select></label>`}
+      ${s.task === "readable" || !((S.ov && S.ov.stars_chosen) || s.claim_order === "sent") ? "" : `<label class="check small muted"><input type="checkbox" data-stars="${id}" ${s.takes_stars ? "checked" : ""}><span>Takes starred first</span></label>`}
       ${(s.sent || []).length ? `<span class="small muted">Sent to it next: ${s.sent.map((f) => esc(f)).join(", ")}</span>` : ""}
       <span class="row"><button class="link-btn" data-agent-prompts="${id}" type="button">Prompts</button>
       <button class="link-btn" data-agent-tools="${id}" type="button">Tools</button>
       <button class="link-btn" data-log="${id}" type="button" aria-pressed="${S.logFor === s.id}">${S.logFor === s.id ? "Back to everything" : "What it said and did"}</button></span></div>`;
   }).join("");
   if (!box.contains(document.activeElement) || !document.activeElement.matches("[data-order]")) setHtml(box, html);
+  box.querySelectorAll("[data-stars]").forEach((c) => {
+    c.onchange = async () => {
+      c.blur();
+      await api("/api/agents/stars", { method: "POST", body: { id: c.dataset.stars, on: c.checked } })
+        .catch((e) => toast(esc(e.message), "err"));
+      poll(false);
+    };
+  });
   box.querySelectorAll("[data-order]").forEach((sel) => {
     sel.onchange = async () => {
       sel.blur();

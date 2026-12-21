@@ -367,6 +367,13 @@
           <!-- What goes before or after the order whatever it is (claim_row and Network.claim_row's queue): the
                setting only said the order, and a helper handed a starred function or a twin looked like it ignored
                it (#286). Folded so the hint stays one line. -->
+          <label class="field"><span>Who takes starred (★) functions first</span>
+            <select id="starTakers">
+              <option value="">Every agent</option>
+              <option value="chosen">Only agents set to</option>
+            </select>
+          </label>
+          <p class="muted small" id="starTakersHint" hidden>Tick “Takes starred first” on the agents that should. The others reach a starred function in their usual order. An agent that takes only what you send it takes starred ones only with this ticked.</p>
           <p class="small" id="elsewhereCount" hidden></p>
           <div class="field" id="linkBox" hidden><span>Linked projects</span>
             <p class="muted small" id="linkState"></p>
@@ -375,7 +382,7 @@
           <details class="more" id="claimOrderExceptions">
             <summary>What comes before or after the order</summary>
             <div class="more-body muted small">
-              <p>Before it: a starred function (★); a function another one waits for, or one whose wait is over; and, in every order but largest and closest first, a function the game has more than once (up to 400 instructions). A function given up on often goes to the strongest model at work.</p>
+              <p>Before it: a starred function (★), for the agents that take those first; a function another one waits for, or one whose wait is over; and, in every order but largest and closest first, a function the game has more than once (up to 400 instructions). A function given up on often goes to the strongest model at work.</p>
               <p>After it: a function waiting for another to match, and one this helper, or a helper of the same model, gave back lately.</p>
             </div>
           </details>

@@ -282,7 +282,22 @@ async function renderElsewhere() {
   if (S.slug === slug) showElsewhere(ELSEWHERE[slug].data);
 }
 
+function renderStarTakers(ov) {
+  const chosen = !!(ov && ov.stars_chosen);
+  $("starTakers").value = chosen ? "chosen" : "";
+  $("starTakersHint").hidden = !chosen;
+}
+$("starTakers").onchange = async () => {
+  try {
+    S.ov = await api("/api/star-takers", { method: "POST", body: { slug: S.slug, chosen: $("starTakers").value === "chosen" } });
+    renderStarTakers(S.ov);
+  } catch (e) {
+    renderStarTakers(S.ov);
+    toast(esc(e.message), "err");
+  }
+};
 function renderClaimOrder(ov) {
+  renderStarTakers(ov);
   const value = (ov && ov.claim_order) || "";
   $("claimOrder").value = value;
   $("claimOrderHint").textContent = CLAIM_ORDER_TEXT[value] || CLAIM_ORDER_TEXT[""];

@@ -276,6 +276,10 @@ def register(app: App) -> None:
         net.set_claim_order(slug, str(data.get("order", "")))
         return net.overview(slug)
 
+    def p_stars(slug, request, data):
+        net.set_stars_chosen(slug, bool(data.get("chosen")))
+        return net.overview(slug)
+
     def p_title(slug, request, data):
         net.set_title(slug, str(data.get("title", "")))
         return net.overview(slug)
@@ -409,6 +413,7 @@ def register(app: App) -> None:
         "/api/deep-permuter": (p_deep_permuter, ["GET", "POST"]),
         "/api/deep-autopilot": (p_deep_autopilot, ["POST"]),
         "/api/claim-order": (p_claim_order, ["POST"]),
+        "/api/star-takers": (p_stars, ["POST"]),
         "/api/priority": (p_priority, ["POST"]), "/api/note": (p_note, ["POST"]), "/api/scope": (p_scope, ["POST"]),
         "/api/unanalysed": (p_unanalysed, ["POST"]),
         "/api/suggestion": (p_suggestion, ["POST"]), "/api/boundary": (p_boundary, ["POST"]),

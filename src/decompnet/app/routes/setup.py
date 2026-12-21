@@ -303,6 +303,18 @@ def register(app: App) -> None:
             return fail(e)
         return JSONResponse({"ok": True})
 
+    @mcp.custom_route("/api/agents/stars", methods=["POST"])
+    async def api_agents_stars(request: Request) -> Response:
+        """Whether one helper takes starred functions first."""
+        if (bad := guard(request, write=True)):
+            return bad
+        data = await body(request)
+        try:
+            await call(manager.set_takes_stars, str(data.get("id", "")), bool(data.get("on")))
+        except ValueError as e:
+            return fail(e)
+        return JSONResponse({"ok": True})
+
     @mcp.custom_route("/api/agents/send", methods=["POST"])
     async def api_agents_send(request: Request) -> Response:
         """Give one helper a function to take next, or take it back ({remove: true})."""

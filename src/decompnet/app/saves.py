@@ -359,6 +359,7 @@ def _manifest_from_rows(net, proj, cfg: dict, rows, folder: Path) -> tuple[dict,
         "instructions": cfg.get("instructions") or "", "knowledge": knowledge,
         "claim_order": cfg.get("claim_order") or "",
         "priority": cfg.get("priority") or [],
+        "stars_chosen": bool(cfg.get("stars_chosen")),
         "auto_compiler": cfg.get("auto_compiler"),
         "knowledge_auto": bool(cfg.get("knowledge_auto")), "headers": {u: _header_file(u) for u in sorted(units)},
         "functions": functions,
@@ -769,6 +770,7 @@ def _apply_context(net, slug: str, folder: Path, manifest: dict, log,
         order = manifest.get("claim_order") or ""
         cfg["claim_order"] = order if order in CLAIM_ORDERS else ""
         cfg["priority"] = manifest.get("priority") or []
+        cfg["stars_chosen"] = bool(manifest.get("stars_chosen"))
         cfg["auto_compiler"] = manifest.get("auto_compiler")
         cfg["knowledge_auto"] = bool(manifest.get("knowledge_auto"))
     net._update_cfg(slug, setup)

@@ -69,6 +69,7 @@ class GuiMixin:
                        "readable": self.readability.counts(proj)["readable"],
                        "spend": cfg.get("spend"), "instructions": cfg.get("instructions") or "",
                        "claim_order": cfg.get("claim_order") if cfg.get("claim_order") in CLAIM_ORDERS else "",
+                       "stars_chosen": bool(cfg.get("stars_chosen")),
                        "priority": cfg.get("priority", []), "save_folder": str(saves.save_folder(self, slug)),
                        "missing": missing,
                        # (a suggestion its own check disproved isn't one: older ones were filed)

@@ -387,6 +387,7 @@ class Session:
                 "account_id": self.options.get("account_id") or "", "account_name": self.options.get("account_name") or "",
                 "task": self.options.get("task") or "",  # "readable": it polishes matched code
                 "claim_order": self.options.get("claim_order") or "",
+                "takes_stars": bool(self.options.get("takes_stars")),
                 "sent": list(self.options.get("sent") or []),
                 "slug": self.slug, "agent": self.agent_name, "model": self.model, "state": self.state, "why": self.why,
                 "todo": self.todo, "until": self.until, "stopped_by": self.stopped_by,
@@ -506,6 +507,7 @@ class Manager:
         self.sessions: dict[str, Session] = {}
         net.helper_order = self.order_of
         net.helper_only_sent = self.only_sent
+        net.helper_takes_stars = self.takes_stars
         net.helper_sent, net.helper_reserved, net.helper_took = self.sent_to, self.reserved_from, self.took
         self.assignments: dict[int, str] = {}  # agent id -> project slug
         self._lock = threading.RLock()
@@ -628,6 +630,22 @@ class Manager:
         return any(s.options.get("claim_order") == ONLY_SENT for s in list(self.sessions.values())
                    if s.slug == slug and s.agent_name == name)
 
+    def takes_stars(self, slug: str, name: str) -> bool:
+        return any(s.options.get("takes_stars") for s in list(self.sessions.values())
+                   if s.slug == slug and s.agent_name == name)
+
+    def set_takes_stars(self, sid: str, on: bool) -> None:
+        """Whether this helper is one that takes starred functions first, where the project keeps them for some."""
+        with self._lock:
+            session = self.sessions.get(sid)
+            if session is None:
+                raise ValueError("This agent no longer exists. Refresh the agents list.")
+            if on:
+                session.options["takes_stars"] = True
+            else:
+                session.options.pop("takes_stars", None)
+            self._keep_options(session)
+
     def set_order(self, sid: str, order: str) -> None:
         """Which functions this one helper takes first; "": the project's setting, and whatever it changes to;
         ONLY_SENT: none but those sent to it."""
@@ -713,7 +731,7 @@ class Manager:
         kept = {k: v for k, v in options.items() if k != "api_key"}  # the key stays in the settings
         s = next((x for x in self.sessions.values() if x.slug == slug and x.agent_name == name), None)
         if s is not None:
-            options = {k: v for k, v in s.options.items() if k in ('prompts', 'disabled_tools', 'claim_order', 'sent')} | options
+            options = {k: v for k, v in s.options.items() if k in ('prompts', 'disabled_tools', 'claim_order', 'sent', 'takes_stars')} | options
             kept = {k: v for k, v in options.items() if k != 'api_key'}
             s.kind, s.label, s.options = kind, label, dict(options)
             with self.net.store.tx() as db:
@@ -1055,14 +1073,16 @@ class Manager:
         return row["n"]
 
     def _has_work(self, s: Session, agent_id: int) -> bool:
-        """A function sent to it that it can take, or one it holds already."""
+        """A function sent to it (or a starred one, if it takes those) that it can take, or one it holds already."""
         project = self.net.project_row(s.slug)["id"]
         if self.net.store.one("SELECT 1 FROM claims c JOIN functions f ON f.id=c.function_id WHERE c.agent_id=? AND "
                               "f.project_id=? AND c.expires_at>?", agent_id, project, time.time()):
             return True
         return any(self.net.store.one("SELECT 1 FROM functions WHERE project_id=? AND name=? AND status='open' AND id "
                                       "NOT IN (SELECT function_id FROM claims)", project, name)
-                   for name in s.options.get("sent") or [])
+                   for name in [*(s.options.get("sent") or []),
+                                *(self.net.cfg(self.net.project_row(s.slug)).get("priority", [])
+                                  if s.options.get("takes_stars") else [])])
 
     def _ruled_out(self, slug: str, agent_name: str) -> int:
         """How many functions are open when this helper said of every one that no C makes it (0 otherwise): the claim
