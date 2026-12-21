@@ -1559,3 +1559,11 @@ def test_an_api_helper_asks_its_model_for_the_effort_it_was_given(tmp_path, monk
         s.stop = Quick()
         m._run(s)
         assert sent[-1].get("reasoning_effort") == effort  # none at all without one: the model's default
+
+
+def test_claude_model_typed_with_a_dot_is_asked_for_by_its_real_name(tmp_path):
+    from decompnet.agents.claude import CLAUDE
+
+    cmd, _ = CLAUDE.session_command("claude", tmp_path, "http://127.0.0.1:1/mcp", "t", "claude-opus-5.6#low")
+    assert cmd[cmd.index("--model") + 1] == "claude-opus-5-6" and cmd[cmd.index("--effort") + 1] == "low"
+    assert {"claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-2"} <= {m["id"] for m in CLAUDE.models(None)}

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import sys
 from pathlib import Path
@@ -15,8 +16,8 @@ from . import SAID_CHARS, Agent, args_brief, number, read_json, tool_name, usage
 # version, newest first (`claude --model` takes either). A model missing here: "Another model…" takes any name.
 CLAUDE_MODELS = [("fable", "Fable", "Anthropic's most capable model"), ("opus", "Opus", "very capable"),
                  ("sonnet", "Sonnet", "fast and capable, cheaper"), ("haiku", "Haiku", "fastest, cheapest")]
-CLAUDE_VERSIONS = ["claude-fable-5-1", "claude-fable-5", "claude-opus-5-5", "claude-opus-5", "claude-opus-4-8",
-                   "claude-opus-4-7", "claude-opus-4-6", "claude-sonnet-5-5", "claude-sonnet-5", "claude-sonnet-4-6",
+CLAUDE_VERSIONS = ["claude-fable-5-2", "claude-fable-5-1", "claude-fable-5", "claude-opus-5-6", "claude-opus-5-5", "claude-opus-5", "claude-opus-4-8",
+                   "claude-opus-4-7", "claude-opus-4-6", "claude-sonnet-5-6", "claude-sonnet-5-5", "claude-sonnet-5", "claude-sonnet-4-6",
                    "claude-haiku-5-5", "claude-haiku-4-5"]
 PINNED_NOTE = "this version only"
 # what a session may not do: decompdecomp's tools are all it needs, and it works on the user's computer. Read, Grep
@@ -27,6 +28,8 @@ DISALLOWED = "Bash,Edit,Write,NotebookEdit,WebFetch,WebSearch,Read,Grep,Glob"
 # cache's 1.25. A session's turns come seconds apart (one night: none more than three minutes apart), so five minutes
 # is enough. The user's own setting of it wins.
 CACHE_TTL_ENV, CACHE_TTL = "CLAUDE_CODE_PROMPT_CACHE_TTL", "5m"
+# a full name typed with a dot (claude-opus-5.6), which Claude Code refuses as a model it does not have
+DOTTED = re.compile(r"^(claude-[a-z]+-\d+)\.(\d+)")
 LOADS_TOOLS = "ToolSearch"  # Claude Code loading tools it was told about: not worth a line in the feed
 
 
@@ -101,6 +104,7 @@ class ClaudeCode(Agent):
         cmd = [exe, "-p", "--output-format", "stream-json", "--verbose", "--mcp-config", str(cfg),
                "--strict-mcp-config", "--allowedTools", "mcp__decomp", "--disallowedTools", DISALLOWED]
         model, _, effort = (model or "").partition("#")
+        model = DOTTED.sub(r"\1-\2", model)
         env = {} if CACHE_TTL_ENV in os.environ else {CACHE_TTL_ENV: CACHE_TTL}
         return cmd + (["--model", model] if model else []) + (["--effort", effort] if effort else []), env
 
