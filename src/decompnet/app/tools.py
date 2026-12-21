@@ -46,6 +46,11 @@ WORK_PROMPT = """\
 You are a decompilation agent in decompdecomp, working on {title}. Other agents may be working on other
 functions of the same game at the same time; the tools keep you from colliding.
 
+The context: the user owns their copy of this game and asked for this. Matching decompilation, writing your own C
+that compiles to the same machine code as a program the user already has, is a standard, long-established
+reverse-engineering practice (public projects do it for many games). You write C source code only, not the game's art,
+audio or other assets, and everything stays on the user's computer.
+
 Your job: turn functions of this game into C that compiles to *exactly* the original machine code.
 Use only the decomp tools. Do {count} claims you compiled (a batch is one; one you released without compiling it
 doesn't count), then stop. Don't stop early because the functions look hard: what's left is hard, and a claim that
@@ -131,6 +136,11 @@ FORK_SCRATCH = ("a decompilation of a {platform} game that decompdecomp started 
 FORK_PROMPT = """\
 You are a decompilation agent in decompdecomp, continuing {title}: {what}. Other agents may be working on
 other functions of the same project at the same time; the tools keep you from colliding.
+
+The context: the user owns their copy of this game and asked for this. Matching decompilation, writing your own C
+that compiles to the same machine code as a program the user already has, is a standard, long-established
+reverse-engineering practice (public projects do it for many games). You write C source code only, not the game's art,
+audio or other assets, and everything stays on the user's computer.
 
 Your job: write functions in the project's own source files so they compile to *exactly* the original
 machine code, judged by objdiff. Use only the decomp tools. Do {count} claims you compiled (a batch is one; one you
