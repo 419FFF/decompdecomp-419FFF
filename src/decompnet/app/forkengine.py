@@ -62,7 +62,7 @@ from ..network import (
 from ..rom import RomError
 from ..scoring import percent_text
 from ..textedit import replace_once
-from . import crossref, pending, transfer
+from . import crossref, pending, prodg, transfer
 
 _REPO = re.compile(r"^(https://(github\.com|gitlab\.com|codeberg\.org|git\.[\w.-]+)/[\w.-]+/[\w.-]+?)(\.git)?/?$")
 # A match has to come from C/C++: no inline assembly, asm functions, asm includes or embedded binaries.
@@ -402,7 +402,7 @@ _INCLUDE_LINE = re.compile(r'^#\s*include\s*"[^"]+"\s*$')
 _ASM_KEYS = ("asm_twin", "asm_code")  # meta saying a function is hand-written assembly (kept by sync)
 # kept by sync too: the agents' verdicts that no C makes it (red in the map), and the user giving it back to them
 # (or the next check would set it aside again)
-_KEPT_KEYS = (*_ASM_KEYS, "not_c", "reopened", "given_back")
+_KEPT_KEYS = (*_ASM_KEYS, "not_c", "reopened", "given_back", "joins", "boundaries")  # (agents' votes too)
 _ASM_DEF = re.compile(r"\s*(?:(?:static|inline|extern)\s+)*asm\b")
 _MSVC_C = re.compile(r"[_@]([A-Za-z_]\w*?)(?:@\d+)?")  # how MSVC decorates a C function's name (PC, Xbox)
 _OLD_SYMBOL = re.compile(r"@?[A-Za-z_]\w*(?:@\d+)?")  # rename_symbol's old name (a PC report's @f@8 too)
@@ -1408,6 +1408,8 @@ class ForkEngine:
                 elif sym in aside:
                     meta["asm_code"] = aside[sym]
                     meta["set_aside"] = True  # and progress takes it off, as no C code is (network.SET_ASIDE)
+                if prodg.kept(fp.root, sym):  # its match is ProDG's, which the project's own build doesn't measure
+                    fuzzy = 100.0
                 status = "matched" if fuzzy is not None and fuzzy >= 100 else "open" if u and u.source else "nosource"
                 if status == "open" and any(meta.get(k) for k in _ASM_KEYS):
                     status = "asm"  # hand-written assembly (here or in its twin elsewhere): not for agents
@@ -2796,7 +2798,9 @@ class ForkEngine:
                 if pct is not None and pct >= 100 and sym not in held:
                     if r["status"] != "matched":
                         self._matched(db, proj, r, agent, text)
-                elif r["status"] == "matched":  # no longer matches: its best is what it scores now, not 0 (identical)
+                elif r["status"] == "matched" and not prodg.kept(proj["root"], sym):
+                    # no longer matches: its best is what it scores now, not 0 (identical). (A ProDG match is
+                    # compiled on its own, from src/prodg: the unit's build doesn't say anything about it)
                     db.execute("UPDATE functions SET status='open', best_score=? WHERE id=?",
                                (None if pct is None else scaled(pct, r["n_insns"]), r["id"]))
                     self._reopened(db, proj, r, via, pct, held=pct is not None and pct >= 100)
@@ -3452,6 +3456,8 @@ class ForkEngine:
         if not unit.source:
             raise NetworkError(f"unit {unit.name} has no source file, so there's nowhere to write it")
         symbol = meta.get("symbol") or fn["name"]
+        if prodg.settings(fp.root) is not None and prodg.needs(fp, unit, symbol):
+            return prodg.attempt(self, agent, proj, fp, fn, unit, symbol, source, quiet)
         linked = unit.complete and fp.linkable()  # the game is built from this file: changes must keep it identical
         with self._tree(proj).exclusive() if linked else self._tree(proj).shared(), self._unit_lock(proj, unit.name), \
                 pending.guard(fp.root) as draft:
