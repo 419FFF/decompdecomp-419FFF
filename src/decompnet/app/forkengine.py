@@ -174,21 +174,23 @@ def profile_trials_in(fp: ForkProject, console, source: str, profiles, step=lamb
 
     before = measure()
     out: dict = {}
+    note = pending.Trial(fp, console, fp.platform, source, own, own_flags)
     try:
         for n, (compiler, flags) in enumerate(profiles, 1):
             flags = tuple(flags)
             if compiler == own and (own_flags is None or flags == tuple(own_flags)):
                 out[(compiler, flags)] = before
             else:
-                console.set_file_compiler(fp, source, compiler)
+                note.change(console.set_file_compiler, fp, source, compiler)
                 if own_flags is not None:
-                    console.set_file_flags(fp, source, list(flags))
+                    note.change(console.set_file_flags, fp, source, list(flags))
                 out[(compiler, flags)] = measure()
             step(n)
     finally:
         console.set_file_compiler(fp, source, own)
         if own_flags is not None:
             console.set_file_flags(fp, source, list(own_flags))
+        note.close()
     return before, out
 
 
@@ -2082,6 +2084,141 @@ class ForkEngine:
                 "definitions moved with them), with the file's compiler (try_compiler switches the new file's); the "
                 "game still builds as it did and every match still matches." + differ)
 
+    @staticmethod
+    def _settle_data(texts: list[str]) -> list[str]:
+        """Files that declare one piece of data with different types can't be one file as they are. The first
+        declaration stands; a later file that disagrees reads it through a cast to its own type (the same address and
+        the same code), under a #define that ends with that file's part."""
+        decl = re.compile(r"(?m)^([ \t]*)extern[ \t]+(?!\"C)([A-Za-z_][\w \t]*?[\w\*])([ \t\*]+)"
+                          r"([A-Za-z_]\w*(?:[ \t]*\[[^\]\n]*\])?(?:[ \t]*,[ \t]*\*?[ \t]*[A-Za-z_]\w*(?:\[[^\]\n]*\])?)*)"
+                          r"[ \t]*;")
+
+        def declared(m):  # (name, element type, is it an array) for each declarator
+            stars = m.group(3).count("*")
+            for i, part in enumerate(m.group(4).split(",")):
+                extra = stars if i == 0 else part.count("*")
+                name = re.search(r"[A-Za-z_]\w*", part).group(0)
+                yield name, " ".join(m.group(2).split()) + " " + "*" * extra, "[" in part
+
+        first: dict[str, tuple[str, bool]] = {}
+        out, settled = [], {}
+        for text in texts:
+            mine = {}
+            for m in decl.finditer(text):
+                for name, type_, array in declared(m):
+                    mine.setdefault(name, (type_.strip(), array))
+            clash = {n: t for n, t in mine.items() if n in first and first[n] != t}
+            for n, t in mine.items():
+                first.setdefault(n, t)
+            if clash:
+                new = {n: first[n] for n in clash if n not in settled}
+                settled.update(new)
+
+                def keep(m, clash=clash):
+                    rest = [f"{m.group(1)}extern {type_.strip()} {name}{'[]' if array else ''};"
+                            for name, type_, array in declared(m) if name not in clash]
+                    return "\n".join(rest)
+
+                text = decl.sub(keep, text)
+                defines = [f"#define {n} (({t} *)&{n})" if array else f"#define {n} (*({t} *)&{n})"
+                           for n, (t, array) in clash.items()]
+                # the standing declaration may be inside a function: state it at file scope, but only from here on
+                # (before the earlier files' own block declarations it would clash with them)
+                top = [f"extern {t} {n}{'[]' if array else ''};" for n, (t, array) in new.items()]
+                text = "\n".join(top + defines) + "\n" + text.rstrip() + "\n" + "\n".join(f"#undef {n}" for n in clash) + "\n"
+            out.append(text)
+        return out
+
+    @staticmethod
+    def _joined_text(texts: list[str]) -> str:
+        """Source files' C as one file: each #include once at the top, and a type defined the same way twice once.
+        Repeated declarations are legal C++; ones that disagree are left for the compiler to name."""
+        includes, parts, seen = [], [], set()
+        for text in texts:
+            for line in re.findall(r"(?m)^[ \t]*#[ \t]*include[^\n]*$", text):
+                if line.strip() not in includes:
+                    includes.append(line.strip())
+            text = re.sub(r"(?m)^[ \t]*#[ \t]*include[^\n]*\n?", "", text)
+
+            def once(m):
+                key = " ".join(m.group(0).split())
+                if key in seen:
+                    return ""
+                seen.add(key)
+                return m.group(0)
+
+            text = re.sub(r"(?ms)^(?:typedef[ \t]+)?(?:struct|union|enum|class)\b[^;{(]*\{.*?^\}[^;\n]*;\n?", once, text)
+            parts.append(text.strip())
+        return "\n".join(includes) + "\n\n" + "\n\n".join(p for p in parts if p) + "\n"
+
+    def merge_files(self, agent: Agent | None, slug: str, sources: list[str], compiler: str = "",
+                    flags: list[str] | None = None) -> str:
+        """Join neighbouring source files into the first (Visual C++ programs): a function that takes its arguments in
+        registers was `static` in a file with its callers, and can only match there. One file has one compiler and one
+        set of flags: `compiler` and `flags`, else the first file's. Kept only if the game still rebuilds byte for byte
+        and every function that matched still matches."""
+        proj, fp, cfg = self.get(slug)
+        console = consoles.get(cfg.get("platform"))
+        if not hasattr(console, "set_file_flags") or not console.splits_sources:
+            raise NetworkError("this project's files can't be merged")
+        version = (fp.manifest or {}).get("version") or cfg.get("version")
+        units = [(fp.units_for(s) or [None])[0] for s in sources]
+        if None in units:
+            raise NetworkError("one of those isn't a source file of this project")
+        first = sources[0]
+        compiler = compiler or console.file_compiler(fp, first) or ""
+        flags = list(console.file_flags(fp, first) or []) if flags is None else flags
+        texts = [(fp.root / s).read_text(errors="replace", encoding="utf-8") for s in sources]
+        protected = set()
+        for unit, text in zip(units, texts):
+            scores = self._baseline(proj, fp, unit, text)[0] or {}
+            protected |= {n for n, pct in scores.items() if pct is not None and pct >= 100}
+        checks = consoles.REBUILD_CHECK in console.features
+        with self._tree(proj).exclusive(), self._build_locks[proj["id"]]:
+            before = (fp.manifest or {}).get("rebuild") or {}
+            saved = {fp.root / s: t for s, t in zip(sources, texts)}
+            try:
+                from ..consoles.pc import scratch
+
+                own = compiler.removeprefix("MSVC/")
+                own = "" if own == str(scratch.MSVC_DEFAULT) else own
+                saved.update(scratch.merge_units(fp.root, version, sources, own, flags))
+                (fp.root / first).write_text(self._joined_text(self._settle_data(texts)), encoding="utf-8")
+                for s in sources[1:]:
+                    (fp.root / s).unlink()
+                for cmd in fp.setup_commands(version):
+                    ok, out = fp.run(cmd, log=lambda *_: None)
+                    if not ok:
+                        errors = sorted({ln.split("error ", 1)[1] for ln in out.splitlines() if "error C" in ln})
+                        said = "\n".join(errors[:12]) or _tail(out)
+                        raise ForkError(f"the project didn't set up with the files merged ({len(errors)} different "
+                                        f"compile errors):\n{said}")
+                now: dict[str, float | None] = {}
+                for u in fp.units_for(first):
+                    built, log_ = fp.build_unit(u)
+                    if not built:
+                        errors = sorted({ln.split("error ", 1)[1] for ln in log_.splitlines() if "error C" in ln})
+                        raise ForkError(f"the merged file doesn't compile ({len(errors)} different errors; settle these "
+                                        "declarations with edit_file first):\n" + "\n".join(errors[:12]))
+                    now.update(fp.diff(u, None).unit_scores)
+                if lost := sorted(n for n in protected if (now.get(n) or 0) < 100):
+                    raise ForkError(f"{len(lost)} of {len(protected)} matched functions would stop matching: "
+                                    f"{', '.join(lost[:8])}")
+                if checks and before.get("identical") and not console.check_rebuild(fp, version).get("identical"):
+                    raise ForkError("the game no longer rebuilt byte for byte with the files merged")
+            except (ForkError, RomError, ObjdiffError, OSError, ValueError) as e:
+                for p_, old in saved.items():
+                    p_.write_text(old, encoding="utf-8")
+                for cmd in fp.setup_commands(version):
+                    fp.run(cmd, log=lambda *_: None)
+                raise NetworkError(f"not merged, nothing changed: {e}") from None
+            self._commit_paths(proj, fp, [str(p_.relative_to(fp.root)) for p_ in saved],
+                               f"Merge {len(sources)} files into {Path(first).name}\n\nThe game still builds as it did "
+                               "and every match still matches.")
+        self._scores = {k: v for k, v in self._scores.items() if k[0] != proj["id"]}
+        self.sync(slug, log=lambda *_: None)
+        return f"✅ {', '.join(sources[1:])} merged into {first}; every match still holds."
+
     SOURCE_SUFFIXES = (".c", ".h", ".cpp", ".hpp", ".cp", ".cc", ".inc")
 
     def rename_symbol(self, agent: Agent | None, slug: str, old: str, new: str, message: str = "") -> str:
@@ -3685,8 +3822,15 @@ class ForkEngine:
             raise NetworkError("a fork builds with its project's own compilers")
         if self.net.links.get(slug) is not None:  # a guest's tree follows the host's: its build is the host's to change
             raise NetworkError("in a room, the host's project decides each file's compiler: try_compiler works there")
-        if flags.strip():
-            raise NetworkError("this project's flags are its build's own: try_compiler changes only the file's compiler")
+        # One flag change can be tried: a Visual C++ file built without /arch:SSE (x87 floating point, as parts of
+        # some games were), kept in the project's per-file flags when it matches.
+        own_flags = console.file_flags(fp, unit.source) if hasattr(console, "set_file_flags") else None
+        nosse = flags.strip() == "-/arch:SSE" and own_flags is not None
+        if nosse and "-/arch:SSE" in own_flags:
+            raise NetworkError(f"{unit.source} is built without /arch:SSE already")
+        if flags.strip() and not nosse:
+            raise NetworkError("this project's flags are its build's own: try_compiler changes only the file's compiler"
+                               + (', or takes /arch:SSE out (flags="-/arch:SSE")' if own_flags is not None else ""))
         if fn["status"] == "matched":
             raise NetworkError(f"{fn['name']} already matches with {own}")
         known = [c.id for c in console.project_compilers(fp)]  # (a 32-bit game's 32-bit ones, a 64-bit game's 64-bit)
@@ -3696,7 +3840,7 @@ class ForkEngine:
             wanted = [compiler.strip()]
         if wanted[0] not in known:
             raise NetworkError(f"{wanted[0]!r} isn't one of this project's compilers: {', '.join(known)}")
-        if wanted == [own]:
+        if wanted == [own] and not nosse:
             raise NetworkError(f"{unit.source} is built with {own} already")
         source = source.strip() or self.net._source_of(fn) or ""
         if not source:
@@ -3705,26 +3849,40 @@ class ForkEngine:
         tried, kept, changed = [], None, False
         until = time.monotonic() + TRY_ALL_SECONDS
         held = self._hold_for_try(slug, function, agent)  # a function nobody holds is held only while it's tried
+        note = pending.Trial(fp, console, cfg.get("platform"), unit.source, own, own_flags)
         try:
             with self._tree(proj).exclusive() if linked else self._tree(proj).shared(), self._unit_lock(proj, unit.name):
                 try:
                     # what matches with the file's own compiler, measured before it changes: what every try must keep
                     self._baseline(proj, fp, unit, (fp.root / unit.source).read_text(errors="replace", encoding="utf-8"))
+                    if nosse:
+                        with self._build_locks[proj["id"]]:
+                            flags_rel = note.change(
+                                console.set_file_flags, fp, unit.source, [*own_flags, "-/arch:SSE"])
+                        changed = True
+                        self.net.bump_generation(proj["id"])  # (the same C compiles differently now)
                     for c in wanted:
                         if tried and time.monotonic() > until:
                             break
                         if c != own:
                             with self._build_locks[proj["id"]]:  # (a build reads the map)
-                                rel = console.set_file_compiler(fp, unit.source, c)
+                                rel = note.change(console.set_file_compiler, fp, unit.source, c)
                             changed = True
                         res = self._attempt(agent, slug, function, source, keep=False, quiet=0)
-                        if res["matched"] and c == own:
+                        if res["matched"] and c == own and not nosse:
                             return f"{c}: {res['text']}\nThat's {unit.source}'s own compiler: nothing to switch."
                         if res["matched"]:
+                            note.keep()
                             kept = c
                             self.net.bump_generation(proj["id"])  # (earlier compiles of the file aren't repeats)
-                            self._commit(proj, fp, rel, f"Build {unit.source} with {c}\n\n{fn['name']} matches with "
-                                                        f"it (found by {agent.name} with decompdecomp).")
+                            if c != own:
+                                self._commit(proj, fp, rel, f"Build {unit.source} with {c}\n\n{fn['name']} matches "
+                                                            f"with it (found by {agent.name} with decompdecomp).")
+                            if nosse:
+                                self._commit(proj, fp, flags_rel, f"Build {unit.source} without /arch:SSE\n\n"
+                                                                  f"{fn['name']} matches without it.")
+                                return (f"{c} without /arch:SSE: {res['text']}\n{unit.source} is built that way "
+                                        "from now on.")
                             self.net.filecompilers.tried(slug, unit.source, c)  # (the range checks around it)
                             return f"{c}: {res['text']}\n{unit.source} is built with {c} from now on."
                         if res.get("broken"):  # the file's other functions need its own compiler
@@ -3735,8 +3893,11 @@ class ForkEngine:
                     if changed and kept is None:
                         with self._build_locks[proj["id"]]:
                             console.set_file_compiler(fp, unit.source, own)
+                            if nosse:
+                                console.set_file_flags(fp, unit.source, own_flags)
                         self._build_unit(proj, fp, unit)  # the file's object is its own compiler's again
         finally:
+            note.close()
             if held is not None:
                 with self.net.store.tx() as db:
                     db.execute("DELETE FROM claims WHERE function_id=? AND agent_id=?", (held, agent.id))
@@ -3778,6 +3939,7 @@ class ForkEngine:
         results, kept, changed, done = [], None, False, 0
         until = time.monotonic() + TRY_ALL_SECONDS
         held = self._hold_for_try(slug, function, agent)
+        note = pending.Trial(fp, console, cfg.get("platform"), unit.source, console.file_compiler(fp, unit.source), own)
         try:
             with self._tree(proj).exclusive() if linked else self._tree(proj).shared(), self._unit_lock(proj, unit.name):
                 try:
@@ -3788,12 +3950,13 @@ class ForkEngine:
                         done += 1
                         if variant != own:
                             with self._build_locks[proj["id"]]:  # (a build reads the flags)
-                                rel = console.set_file_flags(fp, unit.source, variant)
+                                rel = note.change(console.set_file_flags, fp, unit.source, variant)
                             changed = True
                         res = self._attempt(agent, slug, function, source, keep=False, quiet=0)
                         if res["matched"] and variant == own:
                             return f"{res['text']}\nThat's with {unit.source}'s own flags: nothing to change."
                         if res["matched"]:
+                            note.keep()
                             kept = variant
                             self.net.bump_generation(proj["id"])  # (earlier compiles of the file aren't repeats)
                             self._commit(proj, fp, rel, f"Build {unit.source} with {shown(variant)}\n\n{fn['name']} "
@@ -3809,6 +3972,7 @@ class ForkEngine:
                             console.set_file_flags(fp, unit.source, own)
                         self._build_unit(proj, fp, unit)  # the file's object is its own flags' again
         finally:
+            note.close()
             if held is not None:
                 with self.net.store.tx() as db:
                     db.execute("DELETE FROM claims WHERE function_id=? AND agent_id=?", (held, agent.id))
@@ -4744,12 +4908,13 @@ class ForkEngine:
             if compiler == own and new_flags is None:
                 return before, before
             after: dict[str, float] = {}
+            note = pending.Trial(fp, console, cfg.get("platform"), source, own, own_flags)
             try:
                 with self._build_locks[proj["id"]]:  # (a build reads the map)
                     if compiler != own:
-                        console.set_file_compiler(fp, source, compiler)
+                        note.change(console.set_file_compiler, fp, source, compiler)
                     if new_flags is not None:
-                        console.set_file_flags(fp, source, new_flags)
+                        note.change(console.set_file_flags, fp, source, new_flags)
                 for u in units:
                     if self._build_unit(proj, fp, u)[0]:
                         try:
@@ -4762,6 +4927,7 @@ class ForkEngine:
                         console.set_file_compiler(fp, source, own)
                     if new_flags is not None:
                         console.set_file_flags(fp, source, list(own_flags))
+                note.close()
                 for u in units:
                     self._build_unit(proj, fp, u)  # the file's objects are its own compiler's again
         return before, after
@@ -4786,6 +4952,7 @@ class ForkEngine:
             for u in units:
                 before.update(self._baseline(proj, fp, u, text)[0] or {})
             touched = False
+            note = pending.Trial(fp, console, cfg.get("platform"), source, own, own_flags)
             try:
                 for n, (compiler, flags) in enumerate(profiles, 1):
                     flags = tuple(flags)
@@ -4795,9 +4962,9 @@ class ForkEngine:
                         continue
                     touched = True
                     with self._build_locks[proj["id"]]:  # (a build reads the map)
-                        console.set_file_compiler(fp, source, compiler)
+                        note.change(console.set_file_compiler, fp, source, compiler)
                         if own_flags is not None:
-                            console.set_file_flags(fp, source, list(flags))
+                            note.change(console.set_file_flags, fp, source, list(flags))
                     got: dict[str, float] = {}
                     for u in units:
                         if self._build_unit(proj, fp, u)[0]:
@@ -4813,6 +4980,7 @@ class ForkEngine:
                         console.set_file_compiler(fp, source, own)
                         if own_flags is not None:
                             console.set_file_flags(fp, source, list(own_flags))
+                    note.close()
                     for u in units:
                         self._build_unit(proj, fp, u)  # the file's objects are its own settings' again
         return before, out
@@ -4838,32 +5006,37 @@ class ForkEngine:
         text = (fp.root / source).read_text(errors="replace", encoding="utf-8")
         with self._tree(proj).exclusive(), self._units_locked(proj, [u.name for u in units]):
             before = {u.name: self._baseline(proj, fp, u, text)[0] or {} for u in units}
-            changed: list[str] = []
-            with self._build_locks[proj["id"]]:
-                if compiler != own:
-                    changed.append(console.set_file_compiler(fp, source, compiler))
-                if new_flags is not None:
-                    changed.append(console.set_file_flags(fp, source, new_flags))
-            after, broken = {}, []
-            for u in units:
-                ok, log = self._build_unit(proj, fp, u)
-                try:
-                    after[u.name] = fp.diff(u, None).unit_scores if ok else {}
-                except (ObjdiffError, ForkError):
-                    after[u.name] = {}
-                broken += [n for n, pct in before[u.name].items()
-                           if (pct or 0) >= 100 and (after[u.name].get(n) or 0) < 100]
-            if broken or not all(after.values()):
+            note = pending.Trial(fp, console, cfg.get("platform"), source, own, own_flags)
+            try:
+                changed: list[str] = []
                 with self._build_locks[proj["id"]]:
                     if compiler != own:
-                        console.set_file_compiler(fp, source, own)
+                        changed.append(console.set_file_compiler(fp, source, compiler))
                     if new_flags is not None:
-                        console.set_file_flags(fp, source, list(own_flags))
+                        changed.append(console.set_file_flags(fp, source, new_flags))
+                after, broken = {}, []
                 for u in units:
-                    self._build_unit(proj, fp, u)
-                why = (f"{', '.join(sorted(broken)[:8])} no longer match with it" if broken
-                       else f"the file doesn't build with it:\n{_tail(log)}")
-                raise NetworkError(f"{source} stays with {own}: {why}")
+                    ok, log = self._build_unit(proj, fp, u)
+                    try:
+                        after[u.name] = fp.diff(u, None).unit_scores if ok else {}
+                    except (ObjdiffError, ForkError):
+                        after[u.name] = {}
+                    broken += [n for n, pct in before[u.name].items()
+                               if (pct or 0) >= 100 and (after[u.name].get(n) or 0) < 100]
+                if broken or not all(after.values()):
+                    with self._build_locks[proj["id"]]:
+                        if compiler != own:
+                            console.set_file_compiler(fp, source, own)
+                        if new_flags is not None:
+                            console.set_file_flags(fp, source, list(own_flags))
+                    for u in units:
+                        self._build_unit(proj, fp, u)
+                    why = (f"{', '.join(sorted(broken)[:8])} no longer match with it" if broken
+                           else f"the file doesn't build with it:\n{_tail(log)}")
+                    raise NetworkError(f"{source} stays with {own}: {why}")
+                note.keep()
+            finally:
+                note.close()
             for rel in dict.fromkeys(changed):
                 label = compiler if new_flags is None else f"{compiler} {' '.join(new_flags)}".strip()
                 self._commit(proj, fp, rel, f"Build {source} with {label}\n\nChosen in decompdecomp's project settings.")

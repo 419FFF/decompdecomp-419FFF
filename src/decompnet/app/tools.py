@@ -827,7 +827,11 @@ def build_mcp(net: RomNetwork, agent_of: Callable[[Context], tuple[Agent, str]])
             function: the function to judge it against
             compiler: a toolchain id (project_info lists this project's); where each source file has its own
                 compiler (DS), "all" tries every one, and the one that matches becomes the file's
-            flags: its flags (default: that compiler's defaults for this game)
+            flags: its flags (default: that compiler's defaults for this game). Where each file has its own compiler
+                (original Xbox and PC Visual C++), only "-/arch:SSE": builds the file without SSE (x87 floating point),
+                with the compiler given (its own is fine), and keeps it if the function matches and the file's other
+                matches hold. Worth trying when the target uses fld/fstp where yours uses movss, or calls then
+                returns where yours tail-jumps.
             source: the C (default: the function's best attempt)
         """
         return await run(ctx, "try_compiler", function=function, compiler=compiler, flags=flags, source=source)

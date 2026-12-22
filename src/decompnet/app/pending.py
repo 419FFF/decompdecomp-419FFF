@@ -3,6 +3,9 @@ Anything that ends the app or the compile in between (quitting, a crash, an erro
 file's build, and with it every matched function in it. So the file as it was is noted on disk first, and put back
 when the compile ends with an error or the app quits (restore_all), or, after a crash or a forced close, when the app
 next starts.
+
+A file's compiler or flags are changed the same way, for as long as a try of them lasts (Trial): quitting in between
+left the file built the way being tried, and its matched functions no longer matching.
 """
 
 from __future__ import annotations
@@ -23,6 +26,7 @@ _recovered: set[str] = set()
 _lock = threading.Lock()
 _drafts = threading.RLock()  # guards _open and _closing, and is held while a draft is written into its file
 _open: set = set()
+_trials: set = set()
 _closing = False
 
 
@@ -90,6 +94,55 @@ class Draft:
             log.warning("could not remove %s", self.note)
 
 
+def _settings_back(fp, console, source: str, compiler: str, flags: list[str] | None) -> None:
+    """Give `source` this compiler and these flags again, writing only what differs."""
+    if console.file_compiler(fp, source) != compiler:
+        console.set_file_compiler(fp, source, compiler)
+    if flags is not None and list(console.file_flags(fp, source) or []) != list(flags):
+        console.set_file_flags(fp, source, list(flags))
+
+
+class Trial:
+    """One source file's own compiler and flags, noted before others are tried on it. Every change goes through
+    `change`; `keep` when what is tried stays; `close` in the caller's `finally`."""
+
+    def __init__(self, fp, console, platform: str, source: str, compiler: str, flags: list[str] | None):
+        self.args = (fp, console, source, compiler, None if flags is None else list(flags))
+        self.note = fp.root / STATE / "pending-settings" / f"{uuid.uuid4().hex}.json"
+        self.saved = {"platform": platform, "source": source, "compiler": compiler, "flags": self.args[4]}
+        self.kept = self.lost = False
+
+    def change(self, write, *args):
+        """Note the file's own settings, then `write(*args)` the ones to try, with no quit in between."""
+        with _drafts:
+            if _closing:
+                raise Closing("decompdecomp is closing: nothing more is compiled")
+            if self not in _trials:
+                self.note.parent.mkdir(parents=True, exist_ok=True)
+                tmp = self.note.with_suffix(".tmp")
+                tmp.write_text(json.dumps(self.saved), encoding="utf-8")
+                os.replace(tmp, self.note)
+                _trials.add(self)
+            return write(*args)
+
+    def keep(self) -> None:
+        """What was tried stays the file's (call before committing it)."""
+        with _drafts:
+            if self.lost:
+                raise Closing("decompdecomp is closing: this file's own settings were put back")
+            self.kept = True
+            _trials.discard(self)
+        self.note.unlink(missing_ok=True)
+
+    def close(self) -> None:
+        with _drafts:
+            if self not in _trials:
+                return
+            _settings_back(*self.args)  # (raises: the note stays, for the next start)
+            _trials.discard(self)
+        self.note.unlink(missing_ok=True)
+
+
 @contextmanager
 def guard(root: Path):
     """Inside the file's lock: `hold` before writing a draft, `keep` when it stays. An error puts the file back."""
@@ -127,6 +180,16 @@ def restore_all() -> int:
             draft.held, draft.lost = None, True
             _open.discard(draft)
             restored += 1
+        for trial in list(_trials):
+            try:
+                _settings_back(*trial.args)
+                trial.note.unlink(missing_ok=True)
+            except Exception:
+                log.exception("could not put %s's settings back; it is tried again at the next start", trial.args[2])
+                continue
+            trial.lost = True
+            _trials.discard(trial)
+            restored += 1
     return restored
 
 
@@ -147,4 +210,20 @@ def recover(root: Path) -> None:
                 note.unlink()
             except (OSError, KeyError, ValueError):
                 log.exception("could not recover from %s", note)
+        for note in sorted((root / STATE / "pending-settings").glob("*.json"), key=lambda p: p.stat().st_mtime,
+                           reverse=True):
+            try:
+                _recover_settings(root, json.loads(note.read_text(encoding="utf-8")))
+                note.unlink()
+            except Exception:  # (a console's own error too: the note stays for the next start)
+                log.exception("could not recover from %s", note)
         _recovered.add(str(root))
+
+
+def _recover_settings(root: Path, saved: dict) -> None:
+    from .. import consoles
+    from ..forks.project import ForkProject
+
+    fp = ForkProject(root, saved["platform"])
+    _settings_back(fp, consoles.get(saved["platform"]), saved["source"], saved["compiler"], saved["flags"])
+    log.info("%s: put its compiler and flags back after a try that was cut off", saved["source"])

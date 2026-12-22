@@ -82,7 +82,7 @@ def build(net: RomNetwork, home: Path, port: int, secret: str, pair: sessions.Se
         flush_progress()
         # last, when the helpers are gone: a compile still running has its draft in a source file
         if left := pending.restore_all():
-            jobs.logger.info("took %d unfinished draft(s) out of the source files", left)
+            jobs.logger.info("undid %d unfinished draft(s) or compiler trial(s)", left)
         wine.stop()  # (its wine server would otherwise stay up to 10 minutes after the last compile)
         os._exit(0)
 

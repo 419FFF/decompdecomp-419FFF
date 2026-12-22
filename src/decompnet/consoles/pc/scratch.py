@@ -2768,6 +2768,36 @@ def split_unit(root: Path, version: str, source: str, at: str, new: str, keep: s
     return saved
 
 
+def merge_units(root: Path, version: str, sources: list[str], compiler: str, flags: list[str]) -> dict:
+    """The reverse of split_unit: the functions of `sources`' units (neighbours in functions.json, in its order) become
+    the first one's, which builds with `compiler` and `flags` ("" and []: the project's own). Returns each config file
+    changed, with what it held before."""
+    path = root / "config" / version / "functions.json"
+    text = path.read_text(encoding="utf-8")
+    info = json.loads(text)
+    names = list(info["units"])
+    units = [next((u for u in names if _source(root, u) == s), None) for s in sources]
+    if len(units) < 2 or None in units:
+        raise ForkError("give two or more of the project's source files")
+    at = names.index(units[0])
+    if names[at:at + len(units)] != units:
+        raise ForkError("the files must follow one another in the program, in address order")
+    if len({unit_module(u) for u in units}) != 1:
+        raise ForkError("the files are in different modules")
+    merged = {u: fns for u, fns in info["units"].items() if u not in units[1:]}
+    merged[units[0]] = [fn for u in units for fn in info["units"][u]]
+    path.write_text(json.dumps({**info, "units": merged}, indent=1), encoding="utf-8")
+    saved = {path: text}
+    for where, found, value in ((compilers_file(root, version), file_compilers(root, version), compiler),
+                                (flags_file(root, version), file_flags(root, version), flags)):
+        if not where.exists():
+            continue
+        saved[where] = where.read_text(encoding="utf-8")
+        kept = {s: v for s, v in found.items() if s not in sources}
+        _write_compilers(where, {**kept, sources[0]: value} if value else kept)
+    return saved
+
+
 def split_flags(root: Path, info: dict, unit: str, moved: list[dict], flags: list[str],
                 keep: set[str] = frozenset()) -> list[str]:
     """The flags a file split off `unit` builds with: `flags` (its source's), with /Oy- as the functions `moved` say
