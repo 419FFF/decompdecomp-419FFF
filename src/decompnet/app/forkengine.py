@@ -4597,11 +4597,14 @@ class ForkEngine:
             return None
         ranges = console.file_ranges(fp)
         parts = []
+        names: dict[str, str] = {}  # each name looks through every kit folder on disk: once a compiler
         for source in sorted({u.source for u in fp.units() if u.source}):
             if (c := console.file_compiler(fp, source)) != own:
+                if c not in names:
+                    names[c] = consoles.compiler_name(c)
                 for start, end in ranges.get(source) or [(0, 0)]:
                     parts.append({"file": source, "start": start, "end": end, "toolchain": c,
-                                  "name": consoles.compiler_name(c), "flags": []})
+                                  "name": names[c], "flags": []})
         self._parts[fp.root] = (stamp, (own, parts))
         return own, parts
 
