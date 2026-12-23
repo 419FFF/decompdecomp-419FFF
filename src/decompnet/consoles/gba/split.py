@@ -18,6 +18,7 @@ from pathlib import Path
 
 from ... import toolchains
 from ...arch.arm import arm_b_dest, thumb_bl_dest
+from ...hostenv import NO_WINDOW
 from ...limits import capped, killed_for_memory
 from ...rom import RomError
 from ...rom.split import Segment, SplitResult
@@ -69,7 +70,7 @@ def _luvdis(rom: Path, workdir: Path, cfg_in: Path | None, *, timeout: float = L
     if cfg_in is not None:
         args[5:5] = ["-c", str(cfg_in)]
     try:
-        res = subprocess.run(capped(args, memory=memory), capture_output=True, text=True, timeout=timeout,
+        res = subprocess.run(capped(args, memory=memory), capture_output=True, text=True, timeout=timeout, creationflags=NO_WINDOW,
                              encoding="utf-8", errors="replace")
     except subprocess.TimeoutExpired:
         raise RomError(f"luvdis (the GBA disassembler) didn't finish within {_duration(timeout)} on this ROM and was "

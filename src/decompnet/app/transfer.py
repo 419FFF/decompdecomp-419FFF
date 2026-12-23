@@ -238,7 +238,7 @@ def _references(net, proj) -> dict:
         found = {}
         if crossref._platform(proj) in crossref._EXTRACT:
             try:
-                found = {n: (v[2], v[3]) for n, v in crossref._functions(net, proj).items()}
+                found = crossref.apart(net, "_calls_and_globals", proj)
             except Exception:  # without them only the function's own name is swapped
                 log.exception("look-alikes: %s's code can't be read", proj["slug"])
         _refs[key] = (time.time(), found)

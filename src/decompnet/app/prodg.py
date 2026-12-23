@@ -15,6 +15,7 @@ from pathlib import Path
 
 from ..forks import objdiff
 from ..forks.project import ForkError
+from ..hostenv import NO_WINDOW
 
 FLAGS = ["-O2", "-mcpu=750", "-meabi", "-mhard-float", "-msdata=eabi", "-G8"]
 _FRAME = re.compile(r"^stwu r1, -0x[0-9a-f]+\(r1\)")
@@ -66,7 +67,7 @@ def build(root: Path, cfg: dict, name: str, source: str) -> tuple[Path | None, s
                     [cfg["as"], "-mgekko", "-mregnames", s, "-o", o]):
         try:
             done = subprocess.run([str(a) for a in command], cwd=root, capture_output=True, text=True,
-                                  errors="replace", timeout=60)
+                                  errors="replace", timeout=60, creationflags=NO_WINDOW)
         except (OSError, subprocess.TimeoutExpired) as e:
             return None, f"ProDG didn't run: {e}"
         if done.returncode:

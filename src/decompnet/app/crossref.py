@@ -14,9 +14,12 @@ import collections
 import json
 import logging
 import math
+import pickle
 import re
 import sqlite3
 import struct
+import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -26,6 +29,9 @@ from ..network import NetworkError
 log = logging.getLogger("decompdecomp")
 
 TTL = 30 * 60          # pairs are worked out again after this long (splits, renames)
+APART_FROM = 3000      # functions in the database, from which the work runs in a helper process
+APART_SECONDS = 900
+_one_helper = threading.Lock()
 FIRST_WAIT = 60        # longest a brief waits for the first pairing of a project
 SAME_GAME_STRINGS = 300   # distinct strings two projects share, and this part of the smaller one's: the same game
 SAME_GAME_SHARE = 0.25
@@ -582,40 +588,69 @@ def _same_shapes(one: dict, two: dict, pairs: dict) -> bool:
     return len(pairs) >= SAME_SHAPE_PAIRS and total > 0 and good >= SAME_SHAPE_CALLS * total
 
 
+def _calls_and_globals(net, proj) -> dict[str, tuple]:
+    return {n: (v[2], v[3]) for n, v in _functions(net, proj).items()}
+
+
+def _search(net, proj) -> tuple[dict, dict, dict]:
+    """(refs, names, the other projects' functions) for one project: everything _build keeps."""
+    mine = _functions(net, proj)
+    refs: dict[str, list] = collections.defaultdict(list)
+    known: dict[int, dict] = {}
+    searched: dict[int, dict] = {}
+    groups = net.linked_projects()
+    linked = groups.get(proj["slug"])
+    for other in net.store.all("SELECT * FROM projects WHERE id != ?", proj["id"]):
+        if _platform(other) not in _EXTRACT or \
+                (_platform(other) in _HANDHELDS) != (_platform(proj) in _HANDHELDS):
+            continue
+        if groups.get(other["slug"]) != linked:  # in another group, or one is in a group and the other isn't
+            continue
+        if not linked and _platform(other) == _platform(proj):
+            continue
+        try:
+            theirs = _functions(net, other)
+            handheld = _platform(proj) in _HANDHELDS
+            if not linked and not handheld and not _same_game(mine, theirs):
+                continue
+            pairs, strong = pair(mine, theirs)
+            if not linked and handheld and not _same_shapes(mine, theirs, pairs):
+                continue
+        except Exception:  # a project that can't be read now (moved, half set up) is never in the way
+            log.exception("cross-platform pairs: %s can't be read", other["slug"])
+            continue
+        for a, b in pairs.items():
+            refs[a].append((other["id"], b, a in strong))
+        known[other["id"]] = _names(mine, theirs, pairs)
+        searched[other["id"]] = theirs
+        log.info("cross-platform pairs: %s with %s: %d (%d by strings and constants)",
+                 proj["slug"], other["slug"], len(pairs), len(strong))
+    return dict(refs), known, searched
+
+
+def apart(net, job: str, proj):
+    """`job(net, proj)`, in a process of its own when the database is large enough for its memory to matter."""
+    here = globals()[job]
+    if net.store.one("SELECT COUNT(*) AS n FROM functions")["n"] < APART_FROM:
+        return here(net, proj)
+    command = [sys.executable, "-I", str(Path(__file__).with_name("pairworker.py"))]
+    asked = pickle.dumps((net.store.path, net.linked_projects(), job, dict(proj)))
+    try:
+        with _one_helper:  # two at once would want twice the memory
+            done = subprocess.run(command, input=asked, capture_output=True, timeout=APART_SECONDS,
+                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        for line in done.stderr.decode("utf-8", "replace").splitlines():
+            log.info("%s", line)
+        done.check_returncode()
+        return pickle.loads(done.stdout)
+    except (OSError, subprocess.SubprocessError, pickle.UnpicklingError, EOFError):
+        log.exception("cross-platform pairs: the helper process failed, so doing it here")
+        return here(net, proj)
+
+
 def _build(net, proj, state: dict) -> None:
     try:
-        mine = _functions(net, proj)
-        refs: dict[str, list] = collections.defaultdict(list)
-        known: dict[int, dict] = {}
-        searched: dict[int, dict] = {}
-        groups = net.linked_projects()
-        linked = groups.get(proj["slug"])
-        for other in net.store.all("SELECT * FROM projects WHERE id != ?", proj["id"]):
-            if _platform(other) not in _EXTRACT or \
-                    (_platform(other) in _HANDHELDS) != (_platform(proj) in _HANDHELDS):
-                continue
-            if groups.get(other["slug"]) != linked:  # in another group, or one is in a group and the other isn't
-                continue
-            if not linked and _platform(other) == _platform(proj):
-                continue
-            try:
-                theirs = _functions(net, other)
-                handheld = _platform(proj) in _HANDHELDS
-                if not linked and not handheld and not _same_game(mine, theirs):
-                    continue
-                pairs, strong = pair(mine, theirs)
-                if not linked and handheld and not _same_shapes(mine, theirs, pairs):
-                    continue
-            except Exception:  # a project that can't be read now (moved, half set up) is never in the way
-                log.exception("cross-platform pairs: %s can't be read", other["slug"])
-                continue
-            for a, b in pairs.items():
-                refs[a].append((other["id"], b, a in strong))
-            known[other["id"]] = _names(mine, theirs, pairs)
-            searched[other["id"]] = theirs
-            log.info("cross-platform pairs: %s with %s: %d (%d by strings and constants)",
-                     proj["slug"], other["slug"], len(pairs), len(strong))
-        state["refs"], state["names"], state["functions"] = dict(refs), known, searched
+        state["refs"], state["names"], state["functions"] = apart(net, "_search", proj)
     except Exception:
         log.exception("cross-platform pairs for %s failed", proj["slug"])
     finally:
