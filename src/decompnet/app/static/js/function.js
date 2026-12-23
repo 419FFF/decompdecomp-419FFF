@@ -18,10 +18,21 @@ function highlightC(text) {
   }).join("\n");
 }
 
+/* Another function's page, emptied while it loads: what was open before (perhaps of another game) mustn't pass for
+   the one just clicked. */
+function clearFn(name) {
+  S.fnDetail = null;
+  $("fnName").textContent = name; $("fnAddr").textContent = "Loading\u2026";
+  $("fnStatus").textContent = ""; $("fnStatus").className = "badge";
+  $("fnAsm").innerHTML = ""; $("fnSrcKind").textContent = ""; $("fnXref").innerHTML = ""; $("fnNotes").innerHTML = "";
+  for (const id of ["fnPin", "fnSetAside", "fnActionsMenu", "fnAside", "diffWhich", "fnChartWrap"]) $(id).hidden = true;
+  setEditor("", null);
+}
+
 async function openFn(name) {
-  const again = S.fn === name && !$("drawer").hidden;
-  if (!again) { giveBack(name); S.editDirty = false; $("tryMsg").hidden = true; }
-  S.fn = name;
+  const again = S.fn === name && S.fnSlug === S.slug && !$("drawer").hidden;
+  if (!again) { giveBack(name); S.editDirty = false; $("tryMsg").hidden = true; clearFn(name); }
+  S.fn = name; S.fnSlug = S.slug;
   showDrawer("drawer");
   if (!again) { S.ftab = null; S.which = null; S.diffKey = null; $("diff").innerHTML = ""; $("diffSum").textContent = ""; }
   drawMap();
@@ -62,13 +73,17 @@ document.querySelectorAll("#diffWhich [data-which]").forEach((b) => {
   b.onclick = () => { setWhich(b.dataset.which); loadDiff(); };
 });
 
-let fnBusy = false;
+// the function being loaded, and which load is the newest: a click must never wait for, or lose to, an earlier one
+let fnLoading = null, fnLoad = 0;
 async function refreshFn(first) {
-  if (fnBusy || !S.fn) return;
-  fnBusy = true;
+  if (!S.fn) return;
+  const slug = S.slug, name = S.fn, key = `${slug}/${name}`;
+  if (fnLoading === key) return;
+  fnLoading = key;
+  const load = ++fnLoad;
   try {
-    const d = await api(`/api/function?slug=${S.slug}&name=${encodeURIComponent(S.fn)}`);
-    if (d.name !== S.fn) return;
+    const d = await api(`/api/function?slug=${slug}&name=${encodeURIComponent(name)}`);
+    if (load !== fnLoad || slug !== S.slug || name !== S.fn || d.name !== name) return;
     S.fnDetail = d;
     $("fnAddr").textContent = S.ov.kind === "fork"
       ? `${d.unit} · ${d.insns} instructions${d.match_percent != null ? ` · ${d.match_percent >= 100 ? "100" : (Math.floor(d.match_percent * 10) / 10).toFixed(1)}% now` : ""}`
@@ -144,8 +159,8 @@ async function refreshFn(first) {
     const tab = S.ftab || (d.status === "matched" || !d.scores.length ? "code" : "diff");
     showFnTab(tab);
   } catch (e) {
-    if (first) toast(esc(e.message), "err");
-  } finally { fnBusy = false; }
+    if (first && load === fnLoad) toast(esc(e.message), "err");
+  } finally { if (load === fnLoad) fnLoading = null; }
 }
 
 /* "Send to": the project's decompiling agents; the one picked takes this function next. */

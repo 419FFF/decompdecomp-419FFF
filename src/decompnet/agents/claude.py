@@ -24,6 +24,12 @@ PINNED_NOTE = "this version only"
 # and Glob too: a session starts in its own folder, not the project's, so they found nothing there (read_file and
 # search_code read the project); on one night 340 such calls failed.
 DISALLOWED = "Bash,Edit,Write,NotebookEdit,WebFetch,WebSearch,Read,Grep,Glob"
+# A trimmed start, for an agent whose folder holds a file named TRIM_MARK: of Claude Code's own tools only the one that
+# loads decompdecomp's as they're needed (without it they'd all be sent up front), no skills, no user settings and a
+# short system prompt in place of Claude Code's. Measured: 17,230 tokens before any work, 2,483 trimmed.
+TRIM_MARK = "trim-context"
+TRIM_PROMPT = "You are a decompilation agent working for decompdecomp. Use only the tools you are given."
+TRIM = ["--tools", "ToolSearch", "--disable-slash-commands", "--setting-sources", "", "--system-prompt", TRIM_PROMPT]
 # Its prompt cache: headless Claude Code writes it for an hour, at twice the input price against the five-minute
 # cache's 1.25. A session's turns come seconds apart (one night: none more than three minutes apart), so five minutes
 # is enough. The user's own setting of it wins.
@@ -103,6 +109,8 @@ class ClaudeCode(Agent):
                        encoding="utf-8")
         cmd = [exe, "-p", "--output-format", "stream-json", "--verbose", "--mcp-config", str(cfg),
                "--strict-mcp-config", "--allowedTools", "mcp__decomp", "--disallowedTools", DISALLOWED]
+        if (workdir / TRIM_MARK).is_file():
+            cmd += TRIM
         model, _, effort = (model or "").partition("#")
         model = DOTTED.sub(r"\1-\2", model)
         env = {} if CACHE_TTL_ENV in os.environ else {CACHE_TTL_ENV: CACHE_TTL}

@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 import json
+import logging
+import pickle
 import re
 import subprocess
+import sys
 import tempfile
-from dataclasses import dataclass, field
+import threading
+from collections import OrderedDict
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from decompnet.hostenv import NO_WINDOW
@@ -333,8 +338,67 @@ def _renamed(left: dict | None, right: dict | None, lrows: list[dict], rrows: li
     return out
 
 
+# Reading what objdiff says about a big object takes Python seconds, and nothing else in the app moves meanwhile (a
+# GameCube game not split up yet: one 3.8 MB object, 5 s, with every screen and agent waiting). So a big one is read
+# in a process of its own, a couple at a time; and every answer is kept until a file it came from changes.
+BIG_OBJECT_BYTES = 500_000
+CACHE_KEPT = 128
+_cache: OrderedDict[tuple, FunctionDiff] = OrderedDict()
+_cache_lock = threading.Lock()
+_helpers = threading.BoundedSemaphore(2)
+_WORKER = Path(__file__).with_name("diffworker.py")
+
+
+def _stamp(path: Path | None) -> tuple | None:
+    try:
+        st = path.stat() if path is not None else None
+    except OSError:
+        return None
+    return (str(path), st.st_mtime_ns, st.st_size) if st is not None else None
+
+
+def _in_helper(args: tuple) -> FunctionDiff | None:
+    """_diff in a short-lived process; None when the helper itself failed, for the caller to do the work here."""
+    with _helpers:
+        try:
+            done = subprocess.run([sys.executable, "-I", str(_WORKER)], input=pickle.dumps(args), capture_output=True,
+                                  timeout=300, creationflags=NO_WINDOW)
+            ok, answer = pickle.loads(done.stdout)
+        except Exception as e:  # no helper is never a reason to have no diff
+            logging.getLogger("decompdecomp").warning("diff helper failed: %s", e)
+            return None
+    if not ok:
+        raise ObjdiffError(answer)
+    return answer
+
+
 def diff(target: Path | None, base: Path | None, symbol: str | None, cwd: Path, options: dict | None = None,
          project: Path | None = None, unit: str | None = None) -> FunctionDiff:
+    """_diff, remembered while the objects (and what else it reads) stay as they are. The caller gets its own copy of
+    the top level: some put other rows in it."""
+    args = (target, base, symbol, cwd, options, project, unit)
+    stamps = (_stamp(target), _stamp(base), _stamp(base.with_suffix(".ltcg.json") if base is not None else None),
+              _stamp(project / "objdiff.json" if project is not None else None))
+    key = (symbol, str(cwd), repr(sorted((options or {}).items())), unit, stamps) if stamps[0] else None
+    with _cache_lock:
+        kept = _cache.get(key) if key else None
+        if kept is not None:
+            _cache.move_to_end(key)
+    if kept is None:
+        big = max((st[2] for st in stamps[:2] if st), default=0) >= BIG_OBJECT_BYTES
+        kept = _in_helper(args) if big else None
+        if kept is None:
+            kept = _diff(*args)
+        if key:
+            with _cache_lock:
+                _cache[key] = kept
+                while len(_cache) > CACHE_KEPT:
+                    _cache.popitem(last=False)
+    return replace(kept)
+
+
+def _diff(target: Path | None, base: Path | None, symbol: str | None, cwd: Path, options: dict | None,
+          project: Path | None, unit: str | None) -> FunctionDiff:
     """Diff one function between the target (expected) and base (yours) objects; symbol None measures the whole
     unit (unit_scores) without one function's rows.
 
