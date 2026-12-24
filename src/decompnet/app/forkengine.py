@@ -2151,20 +2151,47 @@ class ForkEngine:
             parts.append(text.strip())
         return "\n".join(includes) + "\n\n" + "\n\n".join(p for p in parts if p) + "\n"
 
+    @staticmethod
+    def _merge_preview(fp, text: str) -> None:
+        """A refused merge's joined file, where read_file can show it, and git doesn't list it."""
+        (fp.root / "merge_preview.txt").write_text(text, encoding="utf-8")
+        exclude = fp.root / ".git" / "info" / "exclude"
+        if exclude.parent.is_dir():
+            listed = exclude.read_text(encoding="utf-8", errors="replace") if exclude.is_file() else ""
+            if "merge_preview.txt" not in listed.splitlines():
+                exclude.write_text(listed.rstrip("\n") + "\nmerge_preview.txt\n", encoding="utf-8")
+
     def merge_files(self, agent: Agent | None, slug: str, sources: list[str], compiler: str = "",
-                    flags: list[str] | None = None) -> str:
+                    flags: list[str] | None = None, edits: list[dict] | None = None) -> str:
         """Join neighbouring source files into the first (Visual C++ programs): a function that takes its arguments in
         registers was `static` in a file with its callers, and can only match there. One file has one compiler and one
         set of flags: `compiler` and `flags`, else the first file's. Kept only if the game still rebuilds byte for byte
-        and every function that matched still matches."""
+        and every function that matched still matches.
+
+        `edits` settle what clashes between the files: each {"old", "new"} replaces text that appears exactly once in
+        the joined file. A refused merge leaves that joined file in merge_preview.txt to read and edit against."""
+        if agent is not None and self.net.links.get(slug) is not None:
+            raise NetworkError("merging files isn't available in a shared project")
         proj, fp, cfg = self.get(slug)
         console = consoles.get(cfg.get("platform"))
+        if len(sources) < 2 or len(set(sources)) != len(sources) or len(sources) > 12:
+            raise NetworkError("give 2 to 12 different source files, in the order of their code")
         if not hasattr(console, "set_file_flags") or not console.splits_sources:
             raise NetworkError("this project's files can't be merged")
         version = (fp.manifest or {}).get("version") or cfg.get("version")
         units = [(fp.units_for(s) or [None])[0] for s in sources]
         if None in units:
             raise NetworkError("one of those isn't a source file of this project")
+        others = {r["unit"] for r in self.net.store.all(
+            "SELECT f.unit FROM claims c JOIN functions f ON f.id=c.function_id WHERE f.project_id=? AND c.expires_at>? "
+            "AND c.agent_id!=?", proj["id"], time.time(), agent.id if agent else -1)}
+        if busy := sorted(others & {u.name for u in units}):
+            raise NetworkError(f"another agent is working in {', '.join(busy[:4])}: merge when it has released")
+        others = {r["unit"] for r in self.net.store.all(
+            "SELECT f.unit FROM claims c JOIN functions f ON f.id=c.function_id WHERE f.project_id=? AND c.expires_at>? "
+            "AND c.agent_id!=?", proj["id"], time.time(), agent.id if agent else -1)}
+        if busy := sorted(others & {u.name for u in units}):
+            raise NetworkError(f"another agent is working in {', '.join(busy[:4])}: merge when it has released")
         first = sources[0]
         compiler = compiler or console.file_compiler(fp, first) or ""
         flags = list(console.file_flags(fp, first) or []) if flags is None else flags
@@ -2174,6 +2201,16 @@ class ForkEngine:
             scores = self._baseline(proj, fp, unit, text)[0] or {}
             protected |= {n for n, pct in scores.items() if pct is not None and pct >= 100}
         checks = consoles.REBUILD_CHECK in console.features
+        # what one file switched on (#pragma optimize) mustn't carry into the files after it
+        parts = [t.rstrip() + '\n#pragma optimize("", on)\n' if "#pragma optimize" in t else t for t in texts]
+        joined = self._joined_text(self._settle_data(parts))
+        for n, change in enumerate(edits or [], 1):
+            old, new = str(change.get("old", "")), str(change.get("new", ""))
+            if not old or joined.count(old) != 1:
+                self._merge_preview(fp, joined)
+                raise NetworkError(f"not merged, nothing changed: edit {n}'s `old` is in the joined file "
+                                   f"{joined.count(old) if old else 0} times, not once. Read merge_preview.txt")
+            joined = joined.replace(old, new, 1)
         with self._tree(proj).exclusive(), self._build_locks[proj["id"]]:
             before = (fp.manifest or {}).get("rebuild") or {}
             saved = {fp.root / s: t for s, t in zip(sources, texts)}
@@ -2183,16 +2220,18 @@ class ForkEngine:
                 own = compiler.removeprefix("MSVC/")
                 own = "" if own == str(scratch.MSVC_DEFAULT) else own
                 saved.update(scratch.merge_units(fp.root, version, sources, own, flags))
-                (fp.root / first).write_text(self._joined_text(self._settle_data(texts)), encoding="utf-8")
+                (fp.root / first).write_text(joined, encoding="utf-8")
                 for s in sources[1:]:
                     (fp.root / s).unlink()
                 for cmd in fp.setup_commands(version):
-                    ok, out = fp.run(cmd, log=lambda *_: None)
-                    if not ok:
-                        errors = sorted({ln.split("error ", 1)[1] for ln in out.splitlines() if "error C" in ln})
-                        said = "\n".join(errors[:12]) or _tail(out)
+                    # (every line: run() gives the output's end, and a compiler's errors are often far above it)
+                    code, lines, hints = fp._execute(cmd, lambda *_: None, 3600, None)
+                    if code != 0:
+                        errors = list(dict.fromkeys(ln.strip() for ln in lines
+                                                    if " error " in ln or "fatal error" in ln))
+                        said = "\n".join(errors[:15]) or _tail("\n".join(lines) + "\n" + hints)
                         raise ForkError(f"the project didn't set up with the files merged ({len(errors)} different "
-                                        f"compile errors):\n{said}")
+                                        f"errors):\n{said}")
                 now: dict[str, float | None] = {}
                 for u in fp.units_for(first):
                     built, log_ = fp.build_unit(u)
@@ -2211,7 +2250,9 @@ class ForkEngine:
                     p_.write_text(old, encoding="utf-8")
                 for cmd in fp.setup_commands(version):
                     fp.run(cmd, log=lambda *_: None)
-                raise NetworkError(f"not merged, nothing changed: {e}") from None
+                self._merge_preview(fp, joined)
+                raise NetworkError(f"not merged, nothing changed: {e}\nThe joined file is merge_preview.txt: read "
+                                   "it and call merge_files again with edits that settle this.") from None
             self._commit_paths(proj, fp, [str(p_.relative_to(fp.root)) for p_ in saved],
                                f"Merge {len(sources)} files into {Path(first).name}\n\nThe game still builds as it did "
                                "and every match still matches.")

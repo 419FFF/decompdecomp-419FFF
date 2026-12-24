@@ -599,6 +599,16 @@ def api_tool_schemas(fork: bool = False, names: list[str] | None = None) -> list
                            "agents of two models agree and the game still builds byte for byte.",
                            s(function=st("function", True), with_function=st("the other part", True),
                              reason=st("what in the code shows it", True))),
+        "merge_files": ("Forks (Visual C++): join neighbouring source files into the first, where they were one original "
+                        "file, so a function can be static with its callers. A refused merge changes nothing and leaves "
+                        "the joined text in merge_preview.txt: read it and pass edits.",
+                        s(sources={"type": "array", "items": {"type": "string"}, "description": "2 to 12 files, in the "
+                                   "order of their code", "req": True},
+                          edits={"type": "array", "items": {"type": "object", "properties": {
+                              "old": {"type": "string"}, "new": {"type": "string"}}},
+                                 "description": "replacements on the joined text, each `old` there exactly once"},
+                          compiler=st("default: the first file's"),
+                          flags={"type": "array", "items": {"type": "string"}, "description": "default: the first file's"})),
         "split_file": ("Divide a source file at a function: it and the rest of the file's code (and data from the given "
                        "offsets) go to a new file, with the file's compiler (DS: then try_compiler can give the new "
                        "file its own). Kept only if the game still builds identically.",

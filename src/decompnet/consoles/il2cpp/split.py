@@ -15,7 +15,8 @@ from pathlib import Path
 import capstone
 from capstone import x86_const
 
-SET_ASIDE = ("BehaviorDesigner", "Sirenix", "FMOD", "FMODUnity", "Cinemachine", "DG.", "TMPro", "Spine")
+SET_ASIDE = ("BehaviorDesigner", "Sirenix", "FMOD", "FMODUnity", "Cinemachine", "DG.", "TMPro", "Spine", "PixelCrushers",
+             "Language.Lua")  # (Language.Lua: the Lua engine Pixel Crushers' Dialogue System brings)
 PER_UNIT = 40  # functions
 
 

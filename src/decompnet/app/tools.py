@@ -427,6 +427,8 @@ HANDLERS: dict[str, Callable[..., str]] = {
     "standins_for": lambda net, agent, slug, what: net.forks.standins_for(agent, _fork(net, slug, "standins_for"), what),
     "split_file": lambda net, agent, slug, path, at, new_name="", data="":
         net.forks.split_file(agent, _fork(net, slug, "split_file"), path, at, new_name, data),
+    "merge_files": lambda net, agent, slug, sources, edits=None, compiler="", flags=None:
+        net.forks.merge_files(agent, _fork(net, slug, "merge_files"), sources, compiler, flags, edits),
     "join_functions": lambda net, agent, slug, function, with_function, reason:
         net.forks.propose_join(agent, _fork(net, slug, "join_functions"), function, with_function, reason),
 }
@@ -436,7 +438,7 @@ READ_ONLY = frozenset({"search_linked", "counterpart", "project_info", "get_func
                        "find_similar", "guide", "read_file", "search_code", "file_status", "standins_for", "function_brief"})
 
 ROM_ONLY = {"get_context", "edit_context", "split_function", "redraft", "search_flags"}
-FORK_ONLY = {"read_file", "search_code", "edit_file", "file_status", "split_file", "join_functions", "tidy_done",
+FORK_ONLY = {"read_file", "search_code", "edit_file", "file_status", "split_file", "join_functions", "tidy_done", "merge_files",
              "standins_for", "function_brief", "compile_patch", "try_recipes"}
 LTCG_ONLY = {"standins_for"}  # only projects of games built with link-time code generation have harness/ files
 
@@ -452,6 +454,8 @@ def _supports(console, name: str, fork: bool) -> bool:
     if name == "join_functions":
         # Project mode's joins are the console's (Console.join_functions); a ROM's are the engine's (#192).
         return console.joins_functions if fork else _rom_joins()
+    if name == "merge_files":  # Visual C++ programs, whose files each have a compiler and flags
+        return fork and console.splits_sources and hasattr(console, "set_file_flags")
     if name == "report_boundary":
         return console.reports_boundaries if fork else arch.BOUNDARIES in console.features
     if name == "get_class":
@@ -549,7 +553,7 @@ ALWAYS_LOAD = agents.TOOL_META
 
 
 HEAVY_TOOLS = frozenset({"compile_and_diff", "search_code", "search_flags", "try_compiler",
-                         "edit_file", "split_file", "join_functions"})
+                         "edit_file", "split_file", "join_functions", "merge_files"})
 
 
 def build_mcp(net: RomNetwork, agent_of: Callable[[Context], tuple[Agent, str]]) -> MCPServer:
@@ -906,6 +910,17 @@ def build_mcp(net: RomNetwork, agent_of: Callable[[Context], tuple[Agent, str]])
         the game still builds byte for byte and every match still matches. A file links only when its code and
         data are exactly one original file's."""
         return await run(ctx, "split_file", path=path, at=at, new_name=new_name, data=data)
+
+    @mcp.tool(meta=ALWAYS_LOAD)
+    async def merge_files(ctx: Context, sources: list[str], edits: list[dict] | None = None, compiler: str = "",
+                          flags: list[str] | None = None) -> str:
+        """Forks (Visual C++): join neighbouring source files into the first, where they were one original file: a
+        function that takes an argument in an unusual register was `static` in a file with its callers and can only
+        match there. `sources`: the files in the order of their code, 2 to 12. `edits`: [{"old", "new"}] replacements
+        on the joined text, to settle clashing declarations or make a function static; a refused merge leaves that
+        text in merge_preview.txt (read_file) and says what failed. `compiler` and `flags` default to the first
+        file's. Kept only if the game still rebuilds byte for byte and every match still matches."""
+        return await run(ctx, "merge_files", sources=sources, edits=edits, compiler=compiler, flags=flags)
 
     @mcp.tool(meta=ALWAYS_LOAD)
     async def join_functions(ctx: Context, function: str, with_function: str, reason: str) -> str:

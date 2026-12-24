@@ -134,7 +134,10 @@ def compile_file(compiler: str, includes: list[str], output: str, source: str, f
     if extra:
         env = _with_dll_dirs(env if env is not None else dict(os.environ), extra)
     if not wine:
-        return subprocess.run(command, env=env, timeout=COMPILE_SECONDS, creationflags=NO_WINDOW).returncode
+        # our own output named: a compiler started with a hidden window otherwise says its errors there, unseen
+        sys.stdout.flush()
+        return subprocess.run(command, env=env, timeout=COMPILE_SECONDS, creationflags=NO_WINDOW,
+                              stdout=sys.__stdout__, stderr=sys.__stdout__).returncode
     # wine's output to a file, then ours: the services the first wine program after a new server starts
     # (services.exe, winedevice.exe, rpcss.exe...) keep what it was given for as long as the server runs, and
     # given the build's pipe, they kept the build waiting for its end
