@@ -3790,7 +3790,7 @@ class ForkEngine:
                 if quiet is None or score < quiet:
                     self.net._record(fn, agent, score, code, 0, compiled=True)
                 return {"text": f"{percent_text(pct)} match (score {score}); not kept in {unit.source}", "score": score,
-                        "matched": False, "percent": pct}
+                        "matched": False, "percent": pct, "unit_scores": d.unit_scores}
             best = fn["best_score"]
             if (not matched and not was_matched and d.match_percent is not None and best is not None
                     and fn["best_source"] and score > best):
@@ -3888,6 +3888,9 @@ class ForkEngine:
             raise NetworkError(f"{fn['name']} has no attempt yet: pass the C as source")
         linked = unit.complete and fp.linkable()
         tried, kept, changed = [], None, False
+        better: tuple[str, int] | None = None  # (compiler, score): the best try that beats the best so far
+        symbol = self._meta(fn).get("symbol") or fn["name"]
+        improved = ""
         until = time.monotonic() + TRY_ALL_SECONDS
         held = self._hold_for_try(slug, function, agent)  # a function nobody holds is held only while it's tried
         note = pending.Trial(fp, console, cfg.get("platform"), unit.source, own, own_flags)
@@ -3895,7 +3898,8 @@ class ForkEngine:
             with self._tree(proj).exclusive() if linked else self._tree(proj).shared(), self._unit_lock(proj, unit.name):
                 try:
                     # what matches with the file's own compiler, measured before it changes: what every try must keep
-                    self._baseline(proj, fp, unit, (fp.root / unit.source).read_text(errors="replace", encoding="utf-8"))
+                    before, _ = self._baseline(
+                        proj, fp, unit, (fp.root / unit.source).read_text(errors="replace", encoding="utf-8"))
                     if nosse:
                         with self._build_locks[proj["id"]]:
                             flags_rel = note.change(
@@ -3930,6 +3934,35 @@ class ForkEngine:
                             res["text"] = (f"the file's matched {', '.join(res['broken'][:8])} no longer match with it. "
                                            f"If {fn['name']} needs it, give it a file of its own first (split_file)")
                         tried.append(f"{c}: {res['text']}" if len(wanted) == 1 else f"{c}: {res['text'].split(chr(10))[0]}")
+                        score = res.get("score")
+                        if (score is not None and not res.get("broken") and before is not None
+                                and fn["best_score"] is not None and score < (better[1] if better else fn["best_score"])):
+                            others = res.get("unit_scores") or {}
+                            if all(n == symbol or pct is None or (others.get(n) or 0) >= pct - 0.01
+                                   for n, pct in before.items()):  # nothing else in the file got worse
+                                better = (c, score)
+                    if kept is None and better is not None:
+                        # short of a match, but nearer than anything before: the file keeps the setting, so agents
+                        # see the line by line diff and work on from it (one sat at score 712 through 29 give-ups)
+                        c = better[0]
+                        with self._build_locks[proj["id"]]:
+                            rel = note.change(console.set_file_compiler, fp, unit.source, c)
+                        changed = True
+                        res = self._attempt(agent, slug, function, source, keep=True, quiet=None)
+                        if res.get("score") == better[1] and not res.get("broken"):
+                            note.keep()
+                            kept = c
+                            how = c + (" without /arch:SSE" if nosse else "")
+                            if c != own:
+                                self._commit(proj, fp, rel, f"Build {unit.source} with {c}\n\n{fn['name']} comes "
+                                                            f"nearer with it (found by {agent.name}).")
+                            if nosse:
+                                self._commit(proj, fp, flags_rel, f"Build {unit.source} without /arch:SSE\n\n"
+                                                                  f"{fn['name']} comes nearer without it.")
+                            self.net.bump_generation(proj["id"])
+                            improved = (f"Not a match yet, but nearer than the best so far ({fn['best_score']} -> "
+                                        f"{better[1]}) with nothing else in the file worse: {unit.source} is built "
+                                        f"with {how} from now on. Carry on with compile_and_diff.\n{res['text']}")
                 finally:
                     if changed and kept is None:
                         with self._build_locks[proj["id"]]:
@@ -3942,6 +3975,8 @@ class ForkEngine:
             if held is not None:
                 with self.net.store.tx() as db:
                     db.execute("DELETE FROM claims WHERE function_id=? AND agent_id=?", (held, agent.id))
+        if improved:
+            return improved
         if len(wanted) == 1:
             return f"{tried[0]}\n{unit.source} stays with {own}."
         left = wanted[len(tried):]

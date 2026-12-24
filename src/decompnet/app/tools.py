@@ -836,6 +836,8 @@ def build_mcp(net: RomNetwork, agent_of: Callable[[Context], tuple[Agent, str]])
                 with the compiler given (its own is fine), and keeps it if the function matches and the file's other
                 matches hold. Worth trying when the target uses fld/fstp where yours uses movss, or calls then
                 returns where yours tail-jumps.
+                A setting that doesn't match but beats the best score, with nothing else in the file worse, is kept
+                too: you then get the line by line diff and carry on with it.
             source: the C (default: the function's best attempt)
         """
         return await run(ctx, "try_compiler", function=function, compiler=compiler, flags=flags, source=source)

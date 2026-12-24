@@ -218,7 +218,7 @@ _PREFIXES = {"lock", "rep", "repe", "repz", "repne", "repnz", "xacquire", "xrele
 RESIDUE_SHOWN = 5
 
 
-def shape(text: str) -> str:
+def shape(text: str, slots: bool = True) -> str:
     """An instruction as the residue compares it: register names set aside (R), symbol names too (S: a reference
     to the same thing under another name is the judge's to check, by address), and a branch's target (J), which moves
     with the length of the code before it."""
@@ -241,7 +241,7 @@ def shape(text: str) -> str:
     def slot(m: re.Match) -> str:
         return _SLOT_NUMBER.sub(lambda n: n.group(0) if n.group(1) else "N", m.group(0))
     # a stack slot's offset follows the frame's layout (the frame's size, `sub esp, 0x10`, stays as it is)
-    ops = _STACK_SLOT.sub(slot, ops.strip())
+    ops = _STACK_SLOT.sub(slot, ops.strip()) if slots else ops.strip()
     ops = _NAME.sub(name, ops)
     ops = re.sub(r"\bS\s*[-+]\s*(?:0x[0-9a-fA-F]+|\d+)", "S", ops)  # a symbol and an offset: a place, like a symbol
     if _BRANCH.match(opcode) and not _NOT_BRANCH.match(opcode):  # (ARM's targets are `#0x...` too: `b #0x108`)
@@ -265,6 +265,21 @@ def residue(rows: list[tuple[str, str, str]]) -> tuple[list[str], list[str]]:
     return ([ttext[s] for s in (target - yours).elements()], [ytext[s] for s in (yours - target).elements()])
 
 
+def _kind(rows: list[tuple[str, str, str]]) -> str:
+    """What differs when registers, stack slots and order explain it all, and what tends to move it."""
+    def bag(k: int, shaped) -> Counter:
+        found = Counter(shaped(_NOTE.sub("", row[k + 1]).strip()) for row in rows if row[0] != " ")
+        return Counter({s: n for s, n in found.items() if s and shape(s) not in _PADDING})
+    if bag(0, str) == bag(1, str):
+        return ("Only the order differs: the same instructions, placed differently. Try moving statements and "
+                "declarations, or splitting and joining expressions.")
+    if bag(0, lambda t: shape(t, slots=False)) == bag(1, lambda t: shape(t, slots=False)):
+        return ("Stack slots are where they should be: only registers and order differ. Try the order of "
+                "declarations, a temporary more or less, or a variable's type.")
+    return ("Stack slots differ: the frame is laid out another way. Try the locals' declaration order, their sizes "
+            "and types, and whether a value is kept in a local at all.")
+
+
 def residue_line(rows: list[tuple[str, str, str]]) -> str:
     """The residue in a line for an agent: on near misses of an Xbox racing game, more than half had real differences
     past the 60 rows a diff shows, among rows that only differ by register; and a near miss whose rows are all
@@ -273,9 +288,8 @@ def residue_line(rows: list[tuple[str, str, str]]) -> str:
         return ""
     target, yours = residue(rows)
     if not target and not yours:
-        return ("Registers, stack slots and order aside, your instructions are the target's: what differs is which "
-                "registers hold what and in which order values are computed (try the order of statements and "
-                "declarations, temporaries, a variable's type), not what the code does.")
+        return ("Registers, stack slots and order aside, your instructions are the target's: the code does the same "
+                "thing. " + _kind(rows))
 
     def listed(items: list[str]) -> str:
         found = Counter(items)
