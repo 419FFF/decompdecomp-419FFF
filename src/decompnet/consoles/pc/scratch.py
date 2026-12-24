@@ -2582,7 +2582,7 @@ def _reads_as_code(md, code: bytes) -> bool:
 def cut_function(root: Path, version: str, name: str, at: int, keep: set[str] = frozenset(), why: str = "") -> str:
     """End `name` at `at`, what agents agreed (report_boundary): the rest becomes a function of its own, at `at`
     (`_func_<address>`), open to agents when it reads as code (the analysis merged two functions), else set aside
-    with `why` (data, leftovers). Not a matched function (`keep`), nor one a matched function refers to inside it, nor
+    with `why` (data, leftovers). Not a matched function (`keep`), nor one a matched function refers to past the cut, nor
     only padding cut off (Visual C++ puts it in the function's own section: its C makes it). Returns what changed,
     as a sentence."""
     path, info, pes, functions = _project_functions(root, version)
@@ -2595,8 +2595,10 @@ def cut_function(root: Path, version: str, name: str, at: int, keep: set[str] = 
         raise ForkError(f"0x{at:08X} isn't inside {name} (0x{f.addr:08X}, {f.size} bytes)")
     if name in keep:
         raise ForkError(f"{name} is matched: its end is proven")
-    if any(r[2] in (name, data_symbol(pe, at)) for g in functions if g.name in keep for r in g.relocs):
-        raise ForkError(f"a matched function refers to {name} as it is, so it can't be cut")
+    # (a matched function may refer to it: to its start, which stays, or to where the cut is, which is renamed to the
+    # new function's name. The caller measures every match again, and takes the cut back if one is lost.)
+    if any(r[2] == name and r[3] >= at - f.addr for g in functions if g.name in keep for r in g.relocs):
+        raise ForkError(f"a matched function refers into the part of {name} that would be cut off")
     rest = pe.read(at, f.addr + f.size - at)
     if not rest.strip(PADDING):
         raise ForkError(f"what follows 0x{at:08X} is padding Visual C++ puts in the function's own section: it's "

@@ -429,8 +429,8 @@ HANDLERS: dict[str, Callable[..., str]] = {
         net.forks.split_file(agent, _fork(net, slug, "split_file"), path, at, new_name, data),
     "merge_files": lambda net, agent, slug, sources, edits=None, compiler="", flags=None:
         net.forks.merge_files(agent, _fork(net, slug, "merge_files"), sources, compiler, flags, edits),
-    "join_functions": lambda net, agent, slug, function, with_function, reason:
-        net.forks.propose_join(agent, _fork(net, slug, "join_functions"), function, with_function, reason),
+    "join_functions": lambda net, agent, slug, function, with_function, reason, source="":
+        net.forks.propose_join(agent, _fork(net, slug, "join_functions"), function, with_function, reason, source),
 }
 
 READ_ONLY = frozenset({"search_linked", "counterpart", "project_info", "get_function", "last_diff", "get_context", "read_data", "get_class",
@@ -925,12 +925,18 @@ def build_mcp(net: RomNetwork, agent_of: Callable[[Context], tuple[Agent, str]])
         return await run(ctx, "merge_files", sources=sources, edits=edits, compiler=compiler, flags=flags)
 
     @mcp.tool(meta=ALWAYS_LOAD)
-    async def join_functions(ctx: Context, function: str, with_function: str, reason: str) -> str:
+    async def join_functions(ctx: Context, function: str, with_function: str, reason: str, source: str = "") -> str:
         """Forks: `function` and `with_function` are one function the game's analysis cut in two (or more: the
         symbols between them too). A piece with no prologue that uses registers the code before it set, an epilogue
         alone, a switch whose cases are in the next symbol. Say what in the code shows it. Once agents of two models
-        say so of the same two, they're joined, if the game still builds byte for byte; never a matched function."""
-        return await run(ctx, "join_functions", function=function, with_function=with_function, reason=reason)
+        say so of the same two, they're joined, if the game still builds byte for byte.
+
+        With `source` (the C of the whole function) there's no vote: it's joined at once if that matches exactly and
+        every other match holds, and undone if not. This is how to take in cleanup code Visual C++ put after a
+        function (its __finally block or destructors), even when that was matched as a function of its own: write it
+        inside your C, where it belongs."""
+        return await run(ctx, "join_functions", function=function, with_function=with_function, reason=reason,
+                         source=source)
 
     @mcp.prompt(title="Decompile", description="Work loop: claim functions and match them byte for byte.")
     def work(count: str = "5") -> str:

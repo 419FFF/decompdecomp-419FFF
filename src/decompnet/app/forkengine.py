@@ -414,6 +414,7 @@ _THUNK_NAME = re.compile(r"@\d+@[A-Za-z_]\w*")  # a CodeWarrior this-adjust thun
 _SOURCE_INCLUDE = re.compile(r'^\s*#\s*include\s*"([^"]+\.(?:c|cc|cp|cpp))"', re.M)
 _PRAGMA = re.compile(r"^#\s*pragma\b")
 TRY_ALL_SECONDS = 120  # try_compiler "all" stops trying more versions after this (Codex gives a tool call 180)
+ABSORB_BYTES = 64  # the most of a matched piece join_and_match may take into another function
 
 
 def _around(source: str, span: tuple[int, int], file_text: str, rel: str) -> tuple[list[str], list[str], list[str]]:
@@ -1047,7 +1048,8 @@ class ForkEngine:
         return lost, rep, broken
 
     def reanalyse(self, slug: str, step, paths=("config",), fix=False, log=print, matches=False,
-                  again: list[str] | None = None, why: list[str] | None = None) -> str | None:
+                  again: list[str] | None = None, why: list[str] | None = None, gone: set[str] = frozenset(),
+                  must: str = "") -> str | None:
         """A console's improved analysis of its games, applied to a project made before it (Console.on_start): `step`
         changes the project's `paths` (its config, its build tools; its source files keep their ranges, so the work in
         them stays) and may add files (source files for code it found), and says what it found, as a sentence, or None
@@ -1094,6 +1096,7 @@ class ForkEngine:
         with self._tree(proj).exclusive(), self._build_locks[proj["id"]]:
             before = (fp.manifest or {}).get("rebuild") or {}
             matched = self._matched_now(proj) if matches else {}
+            matched = {k: n for k, n in matched.items() if n not in gone}  # (joined into `must`, which proves them)
 
             def shown(names: list[str]) -> str:
                 more = f" and {len(names) - LOST_SHOWN} more" if len(names) > LOST_SHOWN else ""
@@ -1204,6 +1207,11 @@ class ForkEngine:
                     except (ObjdiffError, ForkError) as e:
                         unmeasured = str(e)
                     kept = not lost and unmeasured is None
+                unproved = None
+                if kept and must:
+                    unproved = next((float(f.get("fuzzy_match_percent") or 0) for u in (measured or {}).get("units", [])
+                                     for f in u.get("functions", []) if f["name"] == must), 0.0)
+                    kept = unproved >= 100
                 if not kept:
                     if held is None:  # (else the project is as it was already, and built so)
                         undo()
@@ -1216,7 +1224,9 @@ class ForkEngine:
                         fp.build_all(log=log)
                     either = known is not None and (known.crashed or known.nothing)  # (without it: a crash, no unit)
                     retry = False
-                    if unmeasured is not None:
+                    if unproved is not None and unproved < 100:
+                        reason = f"{must} came out at {percent_text(unproved)} with your C, not an exact match"
+                    elif unmeasured is not None:
                         reason = (f"objdiff couldn't measure the project with it, so its matches couldn't be checked "
                                   f"({unmeasured})")
                         retry = True
@@ -4243,7 +4253,72 @@ class ForkEngine:
                         return text[:span[0]] + code + "\n" + text[span[0]:]
         return text.rstrip("\n") + "\n\n" + code
 
-    def propose_join(self, agent: Agent, slug: str, function: str, with_function: str, reason: str) -> str:
+    def join_and_match(self, agent: Agent, slug: str, first, last, source: str) -> str:
+        """A join that proves itself: `source` is the C of the whole function, and it's kept only when that matches
+        byte for byte and every other match holds. So it needs no vote, and may take in a small matched piece: the
+        cleanup code Visual C++ puts after a function with __finally or destructors, which was matched on its own."""
+        proj, fp, cfg = self.get(slug)
+        console = consoles.get(cfg.get("platform"))
+        if first["status"] == "matched":
+            raise NetworkError(f"{first['name']} is matched already")
+        if last["status"] == "matched" and last["size"] > ABSORB_BYTES:
+            raise NetworkError(f"{last['name']} is matched and too big to be a piece of {first['name']}")
+        if _CHEAT.search(_strip_comments(source)):
+            raise NetworkError("inline assembly, asm functions and asm includes aren't allowed: a match has to come from C/C++")
+        unit = fp.unit(first["unit"])
+        if not unit.source or first["unit"] != last["unit"]:
+            raise NetworkError("joining with C works for two functions of one source file: merge_files first")
+        for f in (first, last):
+            holder = self.net.store.one("SELECT agent_id FROM claims WHERE function_id=? AND expires_at>?",
+                                        f["id"], time.time())
+            if holder is not None and holder["agent_id"] != agent.id:
+                raise NetworkError(f"{f['name']} is claimed by {self.net._agent_name(holder['agent_id'])}")
+        names, gone = self._names(self._meta(first), first), self._names(self._meta(last), last)
+        if self._find(source, names)[1] is None:
+            raise NetworkError(f"send the complete definition of {names[0]} (with its body)")
+        symbol = self._meta(first).get("symbol") or first["name"]
+        path = fp.root / unit.source
+        matched = {r["name"] for r in self.net.store.all("SELECT name FROM functions WHERE project_id=? AND "
+                                                         "status='matched'", proj["id"])}
+        written: dict = {}
+        why: list[str] = []
+        said: list[str] = []
+
+        def step(fp):
+            try:
+                done = console.join_functions(fp, symbol, self._meta(last).get("symbol") or last["name"],
+                                              matched - {last["name"]})
+                _, after, at, before = self._place(proj, fp, unit, first, source, names, False, "")
+                if (span := self._find(after, gone)[1]) is not None:  # (the piece's own C goes: it's in the whole now)
+                    after = after[:span[0]] + after[span[1]:]
+                written.update(path=at, before=before, after=after)
+                _rewrite(at, after)
+                return done
+            except (RomError, ForkError) as e:
+                why.append(str(e))
+                raise ForkError(str(e)) from None
+
+        def log(line, *_):
+            if " error " in str(line) and len(said) < 12:
+                said.append(str(line).strip())
+
+        done = None
+        try:
+            done = self.reanalyse(slug, step, log=log, why=why, matches=True, gone={last["name"]}, must=symbol)
+        finally:
+            if written and (not done or " was taken back" in done):
+                _rewrite(written["path"], written["before"])
+                self._build_unit(proj, fp, unit)
+        if not done or " was taken back" in done:
+            reason = why[0] if why else "the game no longer rebuilt byte for byte with it"
+            return (f"Not joined, nothing changed: {reason}." + ("\n" + "\n".join(said) if said else ""))
+        self._commit(proj, fp, path.relative_to(fp.root).as_posix(),
+                     f"Match {symbol} with its cleanup code\n\nJoined and decompiled by {agent.name} with decompdecomp.")
+        self.net.joined(first["name"], slug)
+        return f"✅ {done}. {first['name']} matches, every other match holds and the game rebuilds byte for byte."
+
+    def propose_join(self, agent: Agent, slug: str, function: str, with_function: str, reason: str,
+                     source: str = "") -> str:
         """An agent says two functions are one the analysis cut (a piece, a switch's cases in the next symbol): what
         the rules (arch/, a console's own) missed. Once NOT_C_AGENTS agents of NOT_C_MODELS models say so of the same
         two, the console joins them (Console.join_functions), checked as an analysis is (reanalyse: the game rebuilt
@@ -4257,9 +4332,14 @@ class ForkEngine:
         a, b = self._fn(slug, function), self._fn(slug, with_function)
         if a["id"] == b["id"]:
             raise NetworkError("name two different functions")
+        if source.strip():
+            if not consoles.get(cfg.get("platform")).joins_functions:
+                raise NetworkError("this console's projects can't join functions yet")
+            return self.join_and_match(agent, slug, *sorted((a, b), key=lambda f: (f["vram"] or 0, f["id"])), source)
         if any(f["status"] == "matched" for f in (a, b)):
             raise NetworkError(f"{next(f['name'] for f in (a, b) if f['status'] == 'matched')} is matched: a join "
-                               "would change it, so it can't be one")
+                               "would change it. If it is cleanup code of the other (__finally, a destructor), send `source`, the "
+                               "C of the whole function: they are joined at once when it matches exactly")
         console = consoles.get(cfg.get("platform"))
         if not console.joins_functions:
             raise NetworkError(f"{console.name or 'This console'} projects can't join functions yet: work on them as "
@@ -4367,7 +4447,7 @@ class ForkEngine:
             except (RomError, ForkError) as e:
                 why = str(e)
                 raise ForkError(why) from None
-        done = self.reanalyse(slug, step, log=lambda *_: None, why=why_list)
+        done = self.reanalyse(slug, step, log=lambda *_: None, why=why_list, matches=True)
         if not done:
             why = why or (why_list[0] if why_list else None) or "the game no longer rebuilt byte for byte with it"
             self.net._update_cfg(slug, lambda c: c.setdefault("boundaries_refused", {}).update({f"{symbol}@{key}": why}))

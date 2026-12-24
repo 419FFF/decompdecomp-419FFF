@@ -596,9 +596,10 @@ def api_tool_schemas(fork: bool = False, names: list[str] | None = None) -> list
                          s(what=st("unit, source file or function", True))),
         "join_functions": ("Forks: two functions are one the game's analysis cut (a piece with no prologue using registers "
                            "the code before set, an epilogue alone, a switch's cases in the next symbol); joined once "
-                           "agents of two models agree and the game still builds byte for byte.",
+                           "agents of two models agree and the game still builds byte for byte. With `source` it's "
+                           "joined at once when that C matches exactly (cleanup code of a __finally included).",
                            s(function=st("function", True), with_function=st("the other part", True),
-                             reason=st("what in the code shows it", True))),
+                             reason=st("what in the code shows it", True), source=st("C of the whole function"))),
         "merge_files": ("Forks (Visual C++): join neighbouring source files into the first, where they were one original "
                         "file, so a function can be static with its callers. A refused merge changes nothing and leaves "
                         "the joined text in merge_preview.txt: read it and pass edits.",
