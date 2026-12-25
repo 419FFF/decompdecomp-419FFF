@@ -325,6 +325,18 @@ async function togglePrio(name, on) {
   } catch (e) { toast(esc(e.message), "err"); }
 }
 
+async function clearMatchedStars() {
+  const button = $("fnClearStars");
+  const names = S.map.filter((f) => starred(f) && fnState(f) === "matched").map((f) => f.name);
+  button.disabled = true;
+  try {
+    for (const name of names) S.ov.priority = (await api("/api/priority", { method: "POST", body: { slug: S.slug, name, on: false } })).priority;
+    toast(`Unstarred ${plural(names.length, "matched function")}.`);
+  } catch (e) { toast(esc(e.message), "err"); }
+  button.disabled = false;
+  renderList();
+}
+
 /* Autopilot: free matches before any agent spends a token: identical code (twins) of what's matched, then every
    function's machine draft through the judge; the permuter works on near misses meanwhile. */
 function renderAutopilot(ov) {

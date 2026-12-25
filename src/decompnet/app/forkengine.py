@@ -1049,7 +1049,7 @@ class ForkEngine:
 
     def reanalyse(self, slug: str, step, paths=("config",), fix=False, log=print, matches=False,
                   again: list[str] | None = None, why: list[str] | None = None, gone: set[str] = frozenset(),
-                  must: str = "") -> str | None:
+                  must: str = "", short: list[str] | None = None) -> str | None:
         """A console's improved analysis of its games, applied to a project made before it (Console.on_start): `step`
         changes the project's `paths` (its config, its build tools; its source files keep their ranges, so the work in
         them stays) and may add files (source files for code it found), and says what it found, as a sentence, or None
@@ -1212,6 +1212,14 @@ class ForkEngine:
                     unproved = next((float(f.get("fuzzy_match_percent") or 0) for u in (measured or {}).get("units", [])
                                      for f in u.get("functions", []) if f["name"] == must), 0.0)
                     kept = unproved >= 100
+                    if not kept and short is not None:  # (what's still different, while it's built with the change)
+                        try:
+                            unit = next(u for u in fp.units() for f in (measured or {}).get("units", [])
+                                        if f.get("name") == u.name
+                                        and any(g["name"] == must for g in f.get("functions", [])))
+                            short.append(fp.diff(unit, must).render())
+                        except (StopIteration, ObjdiffError, ForkError, OSError):
+                            pass  # (the percentage is said all the same)
                 if not kept:
                     if held is None:  # (else the project is as it was already, and built so)
                         undo()
@@ -4307,6 +4315,7 @@ class ForkEngine:
         written: dict = {}
         why: list[str] = []
         said: list[str] = []
+        short: list[str] = []
 
         def step(fp):
             try:
@@ -4330,14 +4339,15 @@ class ForkEngine:
         done = None
         try:
             done = self.reanalyse(slug, step, log=log, why=why, matches=True,
-                                  gone={f["name"] for f in pieces}, must=symbol)
+                                  gone={f["name"] for f in pieces}, must=symbol, short=short)
         finally:
             if written and (not done or " was taken back" in done):
                 _rewrite(written["path"], written["before"])
                 self._build_unit(proj, fp, unit)
         if not done or " was taken back" in done:
             reason = why[0] if why else "the game no longer rebuilt byte for byte with it"
-            return (f"Not joined, nothing changed: {reason}." + ("\n" + "\n".join(said) if said else ""))
+            return (f"Not joined, nothing changed: {reason}." + ("\n" + "\n".join(said) if said else "")
+                    + ("\nWhat still differs:\n" + short[0] if short else ""))
         self._commit(proj, fp, path.relative_to(fp.root).as_posix(),
                      f"Match {symbol} with its cleanup code\n\nJoined and decompiled by {agent.name} with decompdecomp.")
         self.net.joined(first["name"], slug)
