@@ -396,7 +396,7 @@ function renderList() {
   if (!star && L.filter === "first") L.filter = "all";
   $("fnFilter").innerHTML = FILTERS.filter(([k]) => star || k !== "first").map(([k, label]) => `<button type="button" role="radio" aria-checked="${L.filter === k}" class="${L.filter === k ? "on" : ""}" data-filter="${k}"${k === "first" ? ` title="Agents take starred functions before the others"` : ""}>${label}<span>${counts[k].toLocaleString()}</span></button>`).join("");
   $("starHint").hidden = $("thStar").hidden = !star;
-  $("fnClearStars").hidden = L.filter !== "first" || !S.map.some((f) => starred(f) && fnState(f) === "matched");
+  $("fnClearStars").hidden = !star || !S.map.some((f) => starred(f) && fnState(f) === "matched");
   const q = L.q.trim().toLowerCase();
   let rows = searchFunctions(S.map.filter((f) => L.filter === "all" || (L.filter === "first" ? starred(f) : L.filter === "polished" ? polished(f) : fnState(f) === L.filter)),
     q, S.ov && S.ov.kind === "fork");
@@ -426,7 +426,7 @@ function renderList() {
     th.classList.toggle("desc", (th.dataset.sort === L.sort || (th.dataset.sort === "vram" && L.sort === "i")) && L.dir < 0);
   });
 }
-$("fnClearStars").addEventListener("click", clearMatchedStars);
+$("fnClearStars").addEventListener("click", () => clearMatchedStars());  // (steering.js loads after this file)
 $("fnFilter").addEventListener("click", (e) => { const b = e.target.closest("[data-filter]"); if (b) { L.filter = b.dataset.filter; L.limit = FUNCTION_ROWS; renderList(); } });
 $("fnSearch").addEventListener("input", () => { L.q = $("fnSearch").value; L.limit = FUNCTION_ROWS; renderList(); });
 $("fnMore").onclick = () => { L.limit += MORE_ROWS; renderList(); };
