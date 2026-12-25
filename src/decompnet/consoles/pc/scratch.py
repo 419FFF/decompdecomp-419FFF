@@ -1723,8 +1723,9 @@ def _address(pe: PE, table: frozenset[int] | None, field: int, value: int) -> bo
     """Whether the 4 bytes of a program's code at `field` hold `value` as an address: its base relocation table says
     so (PE.base_relocations: exactly the fields it lists, so a constant that happens to fall in the image isn't one
     and an address a mask or another function's code holds is); a program built without relocations has none (None),
-    and there a value inside the image is taken for one."""
-    return field in table if table is not None else pe.contains(value)
+    and there a value inside the image is taken for one, from 0x10000 up (nothing is loaded below it: an Xbox
+    program's converted headers are, and `mov [esp], 0xffff` is a number)."""
+    return field in table if table is not None else value >= 0x10000 and pe.contains(value)
 
 
 def _relocations(md, pe: PE, start: int, code_end: int, end: int, entries: list[int],
