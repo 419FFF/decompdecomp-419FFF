@@ -183,8 +183,9 @@ STRATEGIES = {
     # near-misses, the ones given up on least first (else every agent resumes the same stuck one)
     "closest": "f.best_score IS NULL, f.abandons ASC, CAST(f.best_score AS REAL) / (f.n_insns * 100) ASC",
     "hardest": "f.n_insns DESC",
-    # a first pass over everything before polishing near misses: what nobody compiled yet, then easiest's order
-    "untried": f"f.attempts > 0, {_EASIEST}",
+    # a first pass over everything before polishing near misses: what nobody compiled yet, then the fewest compiles
+    # so far (once everything has been tried it was just easiest, the same few functions over and over)
+    "untried": f"{_FAILING}, f.attempts ASC, {_EASIEST}",
     "random": "RANDOM()",
     # most code for the compiles spent: on the same past claims its top fifth matched nearly what largest first did
     # with a third of the compiles (over 400 instructions, under 1% of claims match)
@@ -199,7 +200,7 @@ CLAIM_ORDERS = {
     "easiest": "smallest functions first",
     "hardest": "largest functions first",
     "closest": "functions closest to matching first",
-    "untried": "functions nobody has tried yet first, then the smallest",
+    "untried": "functions nobody has tried yet first, then those tried the least",
     "paired": "functions already matched on another platform first, then the smallest",
     "odds": "the best odds of matching first (small, and rarely given up on)",
     "tough": "the hardest functions first (large, and often given up on)",

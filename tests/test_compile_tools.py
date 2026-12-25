@@ -673,3 +673,32 @@ def test_preview_locks_every_unit_sharing_source(rig, monkeypatch):
     monkeypatch.setattr(rig.engine, '_unit_lock', record)
     with compile_tools._locked(rig.engine, 'test', 'work'):
         assert acquired == ['second', 'unit']
+
+
+def test_another_files_own_header_does_not_invalidate_the_brief(rig):
+    (rig.root / 'src').mkdir(exist_ok=True)
+    before = revision(rig)
+    (rig.root / 'src' / 'other_body.h').write_text('int other;')
+    assert revision(rig) == before
+    (rig.root / 'unit.c').write_text('#include "other_body.h"\n' + (rig.root / 'unit.c').read_text())
+    included = revision(rig)
+    (rig.root / 'src' / 'other_body.h').write_text('long other;')
+    assert revision(rig) != included
+
+
+def test_another_files_compiler_switch_does_not_invalidate_the_brief(rig, monkeypatch):
+    flags = ['/a']
+    console = compile_tools.consoles.get('pc')
+    monkeypatch.setattr(compile_tools.consoles, 'get', lambda *_: console)
+    monkeypatch.setattr(console, 'file_compiler', lambda fp, source: 'one')
+    monkeypatch.setattr(console, 'file_flags', lambda fp, source: flags, raising=False)
+    (rig.root / '.decomp.wtf.json').write_text('{"version": "v"}')
+    config = rig.root / 'config' / 'v'
+    config.mkdir(parents=True)
+    (config / 'functions.json').write_text('{}')
+    before = revision(rig)
+    for path in (config / 'file_compilers.json', config / 'file_flags.json', rig.root / 'build.ninja'):
+        path.write_text('another file changed')
+        assert revision(rig) == before
+    flags.append('/b')
+    assert revision(rig) != before

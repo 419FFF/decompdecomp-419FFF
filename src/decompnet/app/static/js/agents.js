@@ -116,7 +116,7 @@ function sessionOrder(a, b) {
 }
 
 const ORDER_NAMES = { "": "each agent's own choice", easiest: "Smallest first", hardest: "Largest first",
-  closest: "Closest to matching first", untried: "Not yet tried first", paired: "Matched elsewhere first",
+  closest: "Closest to matching first", untried: "Fewest tries first", paired: "Matched elsewhere first",
   odds: "Best odds first", tough: "Hardest first", beneficial: "Most beneficial" };
 function renderSessions(sessions) {
   renderCosts();

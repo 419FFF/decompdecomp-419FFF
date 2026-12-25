@@ -90,14 +90,14 @@ def test_the_projects_claim_order_overrides_the_agents_strategy_but_not_a_named_
 
 
 @pytest.mark.parametrize("kind", ["rom", "fork"])
-def test_untried_takes_every_function_nobody_compiled_before_the_smallest_tried(tmp_path, kind):
-    """A first pass over everything before polishing near misses, then easiest's order."""
+def test_untried_takes_every_function_nobody_compiled_then_the_least_tried(tmp_path, kind):
+    """A first pass over everything before polishing near misses, then the fewest compiles so far."""
     net = _ordered_game(tmp_path, kind, "untried")
     order = []
     for k in range(3):
         agent, _ = net.local_agent(f"a{k}")
         order.append(net.claim_row(agent, "game", None, "hardest")["name"])
-    assert order == ["fresh", "fresh_big", "tiny"]
+    assert order == ["fresh", "fresh_big", "medium"]  # medium: compiled once, the rest twice or more
 
 
 def test_fresh_small_functions_first_and_files_close_to_done_among_equals(tmp_path):

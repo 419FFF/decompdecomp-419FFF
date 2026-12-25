@@ -45,6 +45,9 @@ def version_name(model_id: str) -> str:
     return f"{family.capitalize()} {'.'.join(version)}"
 
 
+# a tool call that rebuilds a whole project waits its turn and takes minutes: Claude Code gives up after 5 without this
+TOOL_TIMEOUT_MS = 900_000
+
 class ClaudeCode(Agent):
     id = "claude"
     name = "Claude Code"
@@ -105,7 +108,8 @@ class ClaudeCode(Agent):
     def session_command(self, exe: str, workdir: Path, mcp_url: str, token: str, model: str) -> tuple[list[str], dict]:
         cfg = workdir / "mcp.json"
         cfg.write_text(json.dumps({"mcpServers": {"decomp": {"type": "http", "url": mcp_url,
-                                                              "headers": {"Authorization": f"Bearer {token}"}}}}),
+                                                              "headers": {"Authorization": f"Bearer {token}"},
+                                                              "timeout": TOOL_TIMEOUT_MS}}}),
                        encoding="utf-8")
         cmd = [exe, "-p", "--output-format", "stream-json", "--verbose", "--mcp-config", str(cfg),
                "--strict-mcp-config", "--allowedTools", "mcp__decomp", "--disallowedTools", DISALLOWED]

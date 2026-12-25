@@ -133,6 +133,13 @@ def file_flags() -> dict[str, list[str]]:
     return json.loads(FILE_FLAGS.read_text(encoding="utf-8")) if FILE_FLAGS.exists() else {}
 
 
+def split_flags_of(more: list[str]) -> tuple[list[str], list[str]]:
+    """A file's flags as (the project's it keeps, its own): in file_flags.json "-/arch:SSE" takes /arch:SSE out of
+    CL_FLAGS for that file; every other entry is added after them."""
+    dropped = {flag[1:] for flag in more if flag.startswith("-/")}
+    return [f for f in CL_FLAGS if f not in dropped], [f for f in more if not f.startswith("-/")]
+
+
 def files(top: str, suffixes: tuple[str, ...]) -> list[Path]:
     return sorted(p for p in Path(top).rglob("*") if p.suffix.lower() in suffixes)
 
@@ -175,8 +182,9 @@ def main() -> None:
         compiler = [PYTHON, "tools/compile.py", "--config", CONFIG.as_posix()]
         # The runner invokes the compiler and names.py separately: cmd /c misparsed quoted compiler paths.
         # $runner: what runs the file's compiler (wibo, wine or nothing: runner())
+        n.variable("clflags", q(CL_FLAGS).replace("$", "$$"))
         n.rule("cl", q(compiler).replace("$", "$$") + " $runner --compiler $cl $includes --output $out "
-               "--source $in -- " + q(CL_FLAGS).replace("$", "$$") + " $cflags")
+               "--source $in -- $clflags $cflags")
         n.rule("configure", f"{PY} tools/configure.py " + q(sys.argv[1:]).replace("$", "$$"), generator=True)
         n.rule("facts", f"{PY} tools/configure.py " + q([*sys.argv[1:], "--facts"]).replace("$", "$$"), restat=True,
                description="configure: which files there are")
@@ -193,7 +201,8 @@ def main() -> None:
                 version = versions.get(source, MSVC_VERSION)
                 cl, includes = msvc(version)
                 # (the runner too: a harness object compiles through what runs its compiler, as its plain object would)
-                return cl, includes, [*CL_FLAGS, *more.get(source, [])], runner(version)
+                kept, own = split_flags_of(more.get(source, []))
+                return cl, includes, [*kept, *own], runner(version)
 
             harness, harness_files = ltcg.write_rules(
                 n, units=list(units), source_of=source_of, build=BUILD, config=CONFIG, compiler_of=compiler_of, py=PY,
@@ -207,11 +216,13 @@ def main() -> None:
             src_posix = src.as_posix()
             version = versions.get(src_posix, MSVC_VERSION)
             cl, includes = msvc(version)
+            kept, own = split_flags_of(more.get(src_posix, []))
             n.build(obj, "cl", src_posix, implicit=[*headers, CONFIG.as_posix(), "tools/compile.py", "tools/names.py"],
                     variables={"cl": q([cl]).replace("$", "$$"),
                                "includes": q([a for d in includes for a in ("--include", d)]).replace("$", "$$"),
                                "runner": q(runner(version)).replace("$", "$$"),
-                               "cflags": q(more.get(src_posix, [])).replace("$", "$$")})
+                               "cflags": q(own).replace("$", "$$"),
+                               **({"clflags": q(kept).replace("$", "$$")} if kept != CL_FLAGS else {})})
             objs.append(obj)
         n.build("all_source", "phony", objs)
         n.build("prepare", "phony", [*targets, *objs])

@@ -223,6 +223,8 @@ def parse(text: str, compiler: str, target: str) -> list[str]:
         if entry is None or not entry.takes(key, target):
             why = "isn't a flag search_flags may try" if entry is None else \
                 f"isn't taken by Visual C++ {compiler.removeprefix('MSVC/')} ({target})"
+            if flag == "-/arch:SSE":  # (taken out of the project's flags, not added: the sweep doesn't do that)
+                why += ': try_compiler takes /arch:SSE out, with flags="-/arch:SSE"'
             raise NetworkError(f"{token!r} {why}. Allowed, by group: {allowed_text(compiler, target)}")
         if entry.group in groups and groups[entry.group] != flag:
             raise NetworkError(f"{groups[entry.group]} and {flag} are one choice ({entry.group}): name one of them")

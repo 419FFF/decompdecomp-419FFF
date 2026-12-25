@@ -48,7 +48,7 @@ import subprocess
 import sys
 import time
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import capstone
@@ -2336,7 +2336,18 @@ def join_functions(root: Path, version: str, first: str, last: str, keep: set[st
         if _c_of(root, info, f):
             raise ForkError(f"{f.unit} has C for {f.name}: move it to {parts[0].unit} first")
     whole = join(pes[unit_module(parts[0].unit)], parts, {f.addr: f.name for f in functions}, project_thunks(info))
-    _save_functions(path, info, pes, [*functions[:lo], whole, *functions[hi + 1:]])
+    rest = [*functions[:lo], *functions[hi + 1:]]
+    # What elsewhere names a piece that's going: without a relocation table a plain number that happens to be its
+    # address was read as a pointer to it (0x40000 as _func_00040000), and the number is what it stays. A call or
+    # jump to it is another thing: something runs it by itself. With a table it's a real pointer, and so is that.
+    gone = {f.name for f in parts[1:]}
+    guessed = pes[unit_module(parts[0].unit)].base_relocations is None
+    if called := next(((g.name, r[2]) for g in rest for r in g.relocs
+                       if r[2] in gone and (r[1] != DIR32 or not guessed)), None):
+        raise ForkError(f"{called[0]} calls or points to {called[1]}, so that runs by itself: not joined")
+    rest = [replace(g, relocs=[r for r in g.relocs if r[2] not in gone]) if any(r[2] in gone for r in g.relocs) else g
+            for g in rest]
+    _save_functions(path, info, pes, sorted([*rest, whole], key=lambda f: f.addr))
     files = sorted({f.unit for f in moved})
     return (f"{', '.join(f.name for f in parts[1:])} joined to {parts[0].name}"
             + (f" (moved from {', '.join(files)})" if files else ""))

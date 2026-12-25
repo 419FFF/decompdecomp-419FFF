@@ -4,7 +4,9 @@ With --no-rename a file is only compiled: a harness build's (tools/ltcg.py), who
 unit's functions as the sources do, and which tools/dll2coff.py finds by those names in the link's map."""
 
 import argparse
+import hashlib
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -155,6 +157,24 @@ def compile_file(compiler: str, includes: list[str], output: str, source: str, f
     return result.returncode
 
 
+def cache_key(compiler: str, includes: list[str], source: str, flags: list[str]) -> str:
+    """What the compiler's output depends on: its command, the source, and every project file it includes (the
+    compiler's own headers don't change)."""
+    digest = hashlib.sha256(repr((compiler, includes, source, flags)).encode())
+    seen, queue = set(), [Path(source)]
+    while queue:
+        path = queue.pop()
+        if path in seen:
+            continue
+        seen.add(path)
+        data = path.read_bytes()
+        digest.update(path.as_posix().encode() + b"\0" + data + b"\0")
+        for name in re.findall(rb'^[ \t]*#[ \t]*include[ \t]*["<]([^">\r\n]+)[">]', data, re.M):
+            name = name.decode("utf-8", "replace")
+            queue += [p for p in (path.parent / name, Path("include") / name) if p.is_file()]
+    return digest.hexdigest()
+
+
 def main() -> int:
     """Keep the compiler's arguments intact, and never rename symbols after a failed compile."""
     parser = argparse.ArgumentParser()
@@ -170,10 +190,20 @@ def main() -> int:
     parser.add_argument("flags", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     flags = args.flags[1:] if args.flags[:1] == ["--"] else args.flags
-    if code := compile_file(args.compiler, args.include, args.output, args.source, flags, args.wrapper, args.wine):
-        return code
     if args.no_rename:
-        return 0
+        return compile_file(args.compiler, args.include, args.output, args.source, flags, args.wrapper, args.wine)
+    raw, stamp = Path(args.output + ".raw"), Path(args.output + ".key")
+    key = cache_key(args.compiler, args.include, args.source, flags)
+    if raw.is_file() and stamp.is_file() and stamp.read_text() == key:
+        Path(args.output).write_bytes(raw.read_bytes())
+    else:
+        stamp.unlink(missing_ok=True)
+        if code := compile_file(args.compiler, args.include, args.output, args.source, flags, args.wrapper,
+                                args.wine):
+            return code
+        if Path(args.output).is_file():
+            raw.write_bytes(Path(args.output).read_bytes())
+            stamp.write_text(key)
     return subprocess.run([sys.executable, str(Path(__file__).with_name("names.py")), args.config, args.output],
                           timeout=COMPILE_SECONDS, creationflags=NO_WINDOW).returncode
 

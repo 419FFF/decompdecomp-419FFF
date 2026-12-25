@@ -62,6 +62,31 @@ def _read(path, limit=MAX_INPUTS):
         raise NetworkError('Cannot read project inputs; fix their paths and permissions before using patches.') from exc
 
 
+_INCLUDE = re.compile(r'^[ \t]*#[ \t]*include[ \t]*([<"]?)([^>"\r\n]*)', re.M)
+
+
+def _included(root: Path, source: str, headers: set[str]) -> set[str]:
+    """Those of the project's `headers` that `source` includes, directly or through another: matched by the end of
+    their path, as any include directory could resolve the name. All of them where an include is a macro, which only
+    the compiler can follow. So an agent's own header for one file doesn't make every other file's brief stale."""
+    found: set[str] = set()
+    todo = [source]
+    while todo:
+        try:
+            text = _read(root / todo.pop()).decode('utf-8', 'replace')
+        except (OSError, NetworkError):
+            continue
+        for mark, name in _INCLUDE.findall(text):
+            if not mark:
+                return headers
+            want = '/' + name.strip().replace('\\', '/').lower().lstrip('./')
+            for rel in headers - found:
+                if ('/' + rel.lower()).endswith(want):
+                    found.add(rel)
+                    todo.append(rel)
+    return found
+
+
 def snapshot(engine, slug, function):
     """The current definition and a content revision of its unit, headers and local build inputs."""
     proj, fp, cfg = engine.get(slug)
@@ -85,6 +110,7 @@ def snapshot(engine, slug, function):
     if (fp.root / 'configure.py').is_file() and any(fp.root.glob('config/*/config.yml')):
         inputs.difference_update({'objdiff.json', 'build.ninja'})
     visited = 0
+    headers: set[str] = set()
     for directory, dirs, files in os.walk(fp.root):
         dirs[:] = sorted(d for d in dirs if d not in EXCLUDED)
         visited += len(dirs) + len(files)
@@ -92,9 +118,13 @@ def snapshot(engine, slug, function):
             raise NetworkError('Project input scan is too large; use compile_and_diff for this project.')
         for name in files:
             rel = (Path(directory) / name).relative_to(fp.root)
-            if (rel.suffix.lower() in {'.h', '.hpp', '.hh', '.hxx', '.inc'}
-                    or rel.parts[0] in {'tools', 'config', 'harness'}):
+            if rel.parts[0] in {'tools', 'config', 'harness'}:
                 inputs.add(rel.as_posix())
+            elif rel.suffix.lower() in {'.h', '.hpp', '.hh', '.hxx', '.inc'}:
+                headers.add(rel.as_posix())
+    # a header under src/ is one file's own (agents write them for a single function): it counts only where included
+    own = {rel for rel in headers if rel.startswith('src/')}
+    inputs.update((headers - own) | _included(fp.root, unit.source, headers) & own)
     # Only compiler selectors belong here: surveys, range-check evidence and UI bookkeeping change on their own.
     settings = {k: cfg[k] for k in ('platform', 'version', 'compiler', 'compiler_ranges') if k in cfg}
     # This file's own compiler where each file has one (GC/Wii: its Object(...) in configure.py; PC, DS: their
@@ -105,6 +135,21 @@ def snapshot(engine, slug, function):
         settings['file_compiler'] = console.file_compiler(fp, unit.source)
     except Exception:  # noqa: BLE001  an unreadable build config: the fresh builds and the judge still see it
         settings['file_compiler'] = None
+    # A PC or Xbox project keeps every file's compiler and flags in shared lists, and builds its ninja and objdiff
+    # files from them: an agent switching one file must not make every other file's brief stale. This file's own
+    # settings are hashed instead of those lists (its target object covers the function list).
+    try:
+        version = (fp.manifest or {}).get('version')
+    except (ValueError, OSError):  # a manifest that doesn't parse: everything stays part of the revision
+        version = None
+    if settings['file_compiler'] is not None and version and (fp.root / 'config' / str(version) / 'functions.json').is_file():
+        try:
+            settings['file_flags'] = console.file_flags(fp, unit.source)
+        except Exception:  # noqa: BLE001  no per-file flags here: the whole files stay part of the revision
+            pass
+        else:
+            inputs.difference_update({'build.ninja', 'objdiff.json'} | {
+                f'config/{version}/{name}' for name in ('functions.json', 'file_compilers.json', 'file_flags.json')})
     digest = hashlib.sha256(json.dumps([fn['id'], fn['unit'], settings], sort_keys=True).encode())
     total = 0
     for name, path in [(name, fp.root / name) for name in sorted(inputs)] + [('target', unit.target)]:

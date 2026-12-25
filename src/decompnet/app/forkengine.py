@@ -4268,12 +4268,36 @@ class ForkEngine:
         unit = fp.unit(first["unit"])
         if not unit.source or first["unit"] != last["unit"]:
             raise NetworkError("joining with C works for two functions of one source file: merge_files first")
-        for f in (first, last):
+        # pieces between the two go into the whole with them: a matched one only when it's small, as the last may be.
+        # (their addresses are the function list's: a PC project's rows have none)
+        symbol_of = lambda r: self._meta(r).get("symbol") or r["name"]  # noqa: E731
+        try:
+            listed = json.loads((fp.root / "config" / ((fp.manifest or {}).get("version") or cfg.get("version"))
+                                 / "functions.json").read_text(encoding="utf-8"))
+            at_ = {f["name"]: f["addr"] for fns in listed["units"].values() for f in fns}
+        except (OSError, ValueError, KeyError, TypeError):
+            at_ = {}
+        inside: set[str] = set()
+        if symbol_of(first) in at_ and symbol_of(last) in at_:
+            if at_[symbol_of(first)] > at_[symbol_of(last)]:
+                first, last = last, first
+            inside = {n for n, v in at_.items() if at_[symbol_of(first)] < v < at_[symbol_of(last)]}
+        between = [r for r in self.net.store.all("SELECT * FROM functions WHERE project_id=?", proj["id"])
+                   if symbol_of(r) in inside]
+        if first["status"] == "matched":
+            raise NetworkError(f"{first['name']} is matched already")
+        if big := [r["name"] for r in between if r["status"] == "matched" and r["size"] > ABSORB_BYTES]:
+            raise NetworkError(f"{big[0]} lies between them, matched and too big to be a piece of {first['name']}")
+        if any(r["unit"] != first["unit"] for r in between):
+            raise NetworkError("what lies between them is in another source file: merge_files first")
+        pieces = [*between, last]
+        for f in (first, *pieces):
             holder = self.net.store.one("SELECT agent_id FROM claims WHERE function_id=? AND expires_at>?",
                                         f["id"], time.time())
             if holder is not None and holder["agent_id"] != agent.id:
                 raise NetworkError(f"{f['name']} is claimed by {self.net._agent_name(holder['agent_id'])}")
-        names, gone = self._names(self._meta(first), first), self._names(self._meta(last), last)
+        names = self._names(self._meta(first), first)
+        gone = [self._names(self._meta(f), f) for f in pieces]
         if self._find(source, names)[1] is None:
             raise NetworkError(f"send the complete definition of {names[0]} (with its body)")
         symbol = self._meta(first).get("symbol") or first["name"]
@@ -4287,10 +4311,11 @@ class ForkEngine:
         def step(fp):
             try:
                 done = console.join_functions(fp, symbol, self._meta(last).get("symbol") or last["name"],
-                                              matched - {last["name"]})
+                                              matched - {f["name"] for f in pieces})
                 _, after, at, before = self._place(proj, fp, unit, first, source, names, False, "")
-                if (span := self._find(after, gone)[1]) is not None:  # (the piece's own C goes: it's in the whole now)
-                    after = after[:span[0]] + after[span[1]:]
+                for piece in gone:  # (a piece's own C goes: it's in the whole now)
+                    if (span := self._find(after, piece)[1]) is not None:
+                        after = after[:span[0]] + after[span[1]:]
                 written.update(path=at, before=before, after=after)
                 _rewrite(at, after)
                 return done
@@ -4304,7 +4329,8 @@ class ForkEngine:
 
         done = None
         try:
-            done = self.reanalyse(slug, step, log=log, why=why, matches=True, gone={last["name"]}, must=symbol)
+            done = self.reanalyse(slug, step, log=log, why=why, matches=True,
+                                  gone={f["name"] for f in pieces}, must=symbol)
         finally:
             if written and (not done or " was taken back" in done):
                 _rewrite(written["path"], written["before"])

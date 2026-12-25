@@ -220,7 +220,7 @@ const CLAIM_ORDER_TEXT = {
   easiest: "Helpers take the smallest functions first.",
   hardest: "Helpers take the largest functions first.",
   closest: "Helpers take the functions closest to matching first (near misses).",
-  untried: "Helpers take functions nobody has tried yet first, then the smallest.",
+  untried: "Helpers take functions nobody has tried yet first, then those tried the least.",
   paired: "Helpers take functions already matched on another platform first (linked projects), then the smallest.",
   odds: "Helpers take the functions likeliest to match first: small ones agents have rarely given up on.",
   beneficial: "Helpers take what adds the most code for the effort: the largest up to 400 instructions that few have given up on.",
