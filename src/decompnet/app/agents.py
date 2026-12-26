@@ -334,6 +334,7 @@ def _fresh_usage() -> dict:
 
 ONLY_SENT = "sent"  # a helper's claim_order: none but the functions its owner sends it
 AWAITING = "waiting for you to send it a function (a function's ⋯ menu)"
+ALL_HELD = "every open function is being worked on by someone else: waiting for one to come free"
 SENT_CHECK = 3.0  # seconds between looks for one
 
 
@@ -1087,6 +1088,18 @@ class Manager:
                                    if n not in self.net.released_lately(agent_id, project)]
                                   if s.options.get("takes_stars") else [])])
 
+    def _all_held(self, s: Session, agent_id: int) -> bool:
+        """Every open function is someone else's right now (the deep permuter, or other helpers, near the end of a
+        game). A session then could only find nothing to claim, and a few of those in a row paused the helper."""
+        project = self.net.project_row(s.slug)["id"]
+        now = time.time()
+        if self.net.store.one("SELECT 1 FROM claims c JOIN functions f ON f.id=c.function_id WHERE c.agent_id=? AND "
+                              "f.project_id=? AND c.expires_at>?", agent_id, project, now):
+            return False
+        return self.net.store.one("SELECT 1 FROM functions WHERE project_id=? AND status='open' AND (size IS NULL OR "
+                                  "size > 0) AND id NOT IN (SELECT function_id FROM claims WHERE expires_at>?)",
+                                  project, now) is None
+
     def _ruled_out(self, slug: str, agent_name: str) -> int:
         """How many functions are open when this helper said of every one that no C makes it (0 otherwise): the claim
         order never hands them back to it (Network.claim_row), so a session could only find nothing to do. Its
@@ -1209,6 +1222,12 @@ class Manager:
                 if s.why != AWAITING:
                     s.push("info", AWAITING)
                     self._set(s, "waiting", AWAITING)
+                s.stop.wait(SENT_CHECK)
+                continue
+            if task != "readable" and self._all_held(s, agent.id):
+                if s.why != ALL_HELD:
+                    s.push("info", ALL_HELD)
+                    self._set(s, "waiting", ALL_HELD)
                 s.stop.wait(SENT_CHECK)
                 continue
             if (cap := self.over_budget(s.slug)) is not None:

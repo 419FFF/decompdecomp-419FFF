@@ -157,10 +157,52 @@ def trim_filler(data: bytes, info: dict) -> bytes:
     return bytes(out)
 
 
+def resolve_tls(data: bytes, info: dict) -> bytes:
+    """A 32-bit object with its thread-local references filled in as the linker would, for a `__declspec(thread)`
+    variable named by its offset in the thread's block (`D_00000008`). objdiff can't read a section-relative
+    relocation (type 11) at all. `__tls_array` is 4 on the Xbox (fs:[4]). The game's own code holds both as plain
+    numbers, so the relocations go and the numbers stay."""
+    if x64(info) or struct.unpack_from("<H", data, 0)[0] != 0x14C:
+        return data
+    _, sections, _, sym_at, count, optional = struct.unpack_from("<HHIIIH", data, 0)
+    strings_at = sym_at + 18 * count
+    out, values, i = bytearray(data), {}, 0
+    while i < count:
+        at = sym_at + 18 * i
+        raw = data[at:at + 8]
+        if raw[:4] == b"\0\0\0\0":
+            start = strings_at + struct.unpack_from("<I", raw, 4)[0]
+            name = data[start:data.index(b"\0", start)]
+        else:
+            name = raw.rstrip(b"\0")
+        if name == b"__tls_array":
+            values[i] = (6, 4)
+        elif (key := address_of(name, {})) and key.startswith(b"D_") and int(key[2:], 16) < 0x10000:
+            values[i] = (11, int(key[2:], 16))
+        i += 1 + data[at + 17]
+    for section in range(sections):
+        head = 20 + optional + 40 * section
+        _, body, relocs, _, many = struct.unpack_from("<IIIIH", data, head + 16)
+        kept = []
+        for n in range(many):
+            record = data[relocs + 10 * n:relocs + 10 * n + 10]
+            where, symbol, kind = struct.unpack("<IIH", record)
+            if symbol in values and values[symbol][0] == kind:
+                addend = struct.unpack_from("<I", data, body + where)[0]
+                struct.pack_into("<I", out, body + where, (addend + values[symbol][1]) & 0xFFFFFFFF)
+            else:
+                kept.append(record)
+        if len(kept) != many:
+            out[relocs:relocs + 10 * len(kept)] = b"".join(kept)
+            struct.pack_into("<H", out, head + 32, len(kept))
+    return bytes(out)
+
+
 def main() -> None:
     config, obj = Path(sys.argv[1]), Path(sys.argv[2])
     info = json.loads(config.read_text(encoding="utf-8"))
     data = obj.read_bytes()
+    data = resolve_tls(data, info)
     obj.write_bytes(trim_filler(rename(data, wanted(info), real_names(info), x64(info)), info))
 
 

@@ -1574,3 +1574,21 @@ def test_a_handful_of_matches_isnt_a_model_to_compare_against():
             {"kind": "claude", "model": "opus#low", "usd": 81.0, "compiles": 924, "matches": 85},
             {"kind": "claude", "model": "opus", "usd": 0, "compiles": 31, "matches": 9}]
     assert agents.spin_advice(rows) == {}
+
+
+def test_a_helper_waits_without_a_session_while_others_hold_every_open_function(tmp_path, quiet):
+    """The deep permuter held a game's last open function: each session found nothing to claim, compiled nothing, and
+    five in a row paused every helper."""
+    net = _game(tmp_path)
+    m = agents.Manager(net, tmp_path, URL)
+    (sid,) = m.start("claude", "game", 1, {"model": "opus"})
+    s = m.sessions[sid]
+    helper, _ = net.local_agent(s.agent_name)
+    holder, _ = net.local_agent("deep-permuter")
+    assert not m._all_held(s, helper.id)
+    with net.store.tx() as db:
+        db.execute("INSERT INTO claims VALUES((SELECT id FROM functions WHERE name='f0'),?,?,?)", (holder.id, 0, 1e12))
+    assert m._all_held(s, helper.id) and not m._all_held(s, holder.id)
+    with net.store.tx() as db:
+        db.execute("UPDATE claims SET expires_at=0")
+    assert not m._all_held(s, helper.id)  # a claim that ran out holds nothing
