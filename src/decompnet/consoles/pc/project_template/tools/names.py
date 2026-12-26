@@ -116,11 +116,52 @@ def rename(data: bytes, names: dict[bytes, bytes], real: dict[bytes, bytes] | No
     return data[:sym_at] + bytes(table) + bytes(strings)
 
 
+def trim_filler(data: bytes, info: dict) -> bytes:
+    """The COFF object with the filler cut off a function's section. Visual C++ 7.0 pads a jump table's byte table to
+    16 bytes with nops inside the function's own section, past where the game's function ends, and objdiff counts
+    them as instructions only yours has. Only nops past the original's size that no relocation points into are cut."""
+    sizes = {fn["name"].encode(): fn["size"] for fns in info["units"].values() for fn in fns if fn.get("size")}
+    _, sections, _, sym_at, count, optional = struct.unpack_from("<HHIIIH", data, 0)
+    strings_at = sym_at + 18 * count
+    out, cut, i = bytearray(data), {}, 0
+    while i < count:
+        at = sym_at + 18 * i
+        raw, value, section, kind = struct.unpack_from("<8sIhH", data, at)
+        aux = data[at + 17]
+        i += 1 + aux
+        if kind != 0x20 or value or section <= 0 or section > sections:
+            continue
+        if raw[:4] == b"\0\0\0\0":
+            start = strings_at + struct.unpack_from("<I", raw, 4)[0]
+            name = data[start:data.index(b"\0", start)]
+        else:
+            name = raw.rstrip(b"\0")
+        head = 20 + optional + 40 * (section - 1)
+        length, body, relocs, _, many, _, flags = struct.unpack_from("<IIIIHHI", data, head + 16)
+        size = sizes.get(name)
+        if size is None or not flags & 0x20 or not flags & 0x1000 or length <= size:  # code, in a section of its own
+            continue
+        if data[body + size:body + length].strip(b"\x90"):
+            continue
+        if any(struct.unpack_from("<I", data, relocs + 10 * n)[0] >= size for n in range(many)):
+            continue
+        struct.pack_into("<I", out, head + 16, size)
+        cut[section] = size
+    i = 0
+    while cut and i < count:  # the section's own symbol says how long it is too
+        at = sym_at + 18 * i
+        value, section, kind, storage, aux = struct.unpack_from("<IhHBB", data, at + 8)
+        if storage == 3 and not value and not kind and aux and section in cut:
+            struct.pack_into("<I", out, at + 18, cut[section])
+        i += 1 + aux
+    return bytes(out)
+
+
 def main() -> None:
     config, obj = Path(sys.argv[1]), Path(sys.argv[2])
     info = json.loads(config.read_text(encoding="utf-8"))
     data = obj.read_bytes()
-    obj.write_bytes(rename(data, wanted(info), real_names(info), x64(info)))
+    obj.write_bytes(trim_filler(rename(data, wanted(info), real_names(info), x64(info)), info))
 
 
 if __name__ == "__main__":
