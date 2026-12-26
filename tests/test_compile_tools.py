@@ -702,3 +702,22 @@ def test_another_files_compiler_switch_does_not_invalidate_the_brief(rig, monkey
         assert revision(rig) == before
     flags.append('/b')
     assert revision(rig) != before
+
+
+def test_a_shared_header_this_file_doesnt_include_leaves_the_brief_fresh(rig, monkeypatch):
+    """A PC or Xbox project's agents put a few files' types in include/; editing one staled every other brief."""
+    console = SimpleNamespace(file_compiler=lambda fp, source: 'MSVC/7.1', file_flags=lambda fp, source: [])
+    monkeypatch.setattr(compile_tools.consoles, 'get', lambda platform: console)
+    (rig.root / '.decomp.wtf.json').write_text(json.dumps({'platform': 'pc', 'version': 'game'}))
+    (rig.root / 'config' / 'game').mkdir(parents=True, exist_ok=True)
+    (rig.root / 'config' / 'game' / 'functions.json').write_text('{}')
+    include = rig.root / 'include'
+    include.mkdir(exist_ok=True)
+    (include / 'used.h').write_text('int a;\n')
+    (include / 'other.h').write_text('int b;\n')
+    rig.path.write_text('#include "used.h"\n' + rig.path.read_text())
+    before = revision(rig)
+    (include / 'other.h').write_text('int b2;\n')
+    assert revision(rig) == before
+    (include / 'used.h').write_text('int a2;\n')
+    assert revision(rig) != before

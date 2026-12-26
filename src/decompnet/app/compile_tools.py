@@ -150,6 +150,9 @@ def snapshot(engine, slug, function):
         else:
             inputs.difference_update({'build.ninja', 'objdiff.json'} | {
                 f'config/{version}/{name}' for name in ('functions.json', 'file_compilers.json', 'file_flags.json')})
+            # and a header this file doesn't include: agents keep a few files' shared types in include/, and each
+            # edit of one refused every other agent's recipes as stale
+            inputs.difference_update(headers - _included(fp.root, unit.source, headers))
     digest = hashlib.sha256(json.dumps([fn['id'], fn['unit'], settings], sort_keys=True).encode())
     total = 0
     for name, path in [(name, fp.root / name) for name in sorted(inputs)] + [('target', unit.target)]:
