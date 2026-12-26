@@ -413,6 +413,15 @@ def register(app: App) -> None:
             if type(n) is not int or n < 1:
                 return fail(NetworkError("Choose 1 or more functions at once."))
             settings.data["autopilot_parallel"] = n
+        if "compile_limit" in data:
+            n = data["compile_limit"]
+            if type(n) is not int or n < 0:
+                return fail(NetworkError("Choose 0 (no limit) or more compiles at once."))
+            settings.data["compile_limit"] = n
+        if "low_priority_compiles" in data:
+            settings.data["low_priority_compiles"] = bool(data["low_priority_compiles"])
+        if "compile_limit" in data or "low_priority_compiles" in data:
+            settings.apply_build_queue()
         if "compiler_test_workers" in data:
             n = data["compiler_test_workers"]
             if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= MAX_COMPARE_WORKERS:

@@ -15,6 +15,7 @@ that's how its progress is reported.
 from __future__ import annotations
 
 import collections
+import contextlib
 import functools
 import hashlib
 import json
@@ -31,6 +32,7 @@ from pathlib import Path
 
 from decompnet.hostenv import NO_WINDOW, console_python, stop_process_tree
 
+from .. import buildqueue
 from ..limits import CompilerMemoryWatchdog, attach_job, capped, default_cap, killed_for_memory, release_job, stop_group
 from ..network import NetworkError
 from . import objdiff
@@ -658,7 +660,12 @@ class ForkProject:
         code, out, hints = self._execute(cmd, log, timeout, failed, platform, stopped)
         return code == 0, _said(out) + ("\n\n" + hints if hints else "")
 
-    def _execute(self, cmd: list[str], log, timeout: float, failed: list[str] | None,
+    def _execute(self, cmd: list[str], *args, **kwargs) -> tuple[int | None, list[str], str]:
+        """_step, in its turn (buildqueue). A dry run compiles nothing and doesn't wait."""
+        with contextlib.nullcontext() if "-n" in cmd else buildqueue.slot():
+            return self._step(cmd, *args, **kwargs)
+
+    def _step(self, cmd: list[str], log, timeout: float, failed: list[str] | None,
                  platform: str | None = None, stopped: list[bool] | None = None) -> tuple[int | None, list[str], str]:
         """Run a build step: (its exit code, None when it couldn't start or ran out of time; every line it printed,
         or why it didn't run; what buildhelp.explain makes of a failure, or ""). `platform`: as in run. The time
@@ -683,7 +690,7 @@ class ForkProject:
             # (in a process group of its own off Windows, so a step stopped at its limit takes its compilers with it)
             proc = subprocess.Popen(capped(cmd), cwd=self.root, env=env, stdout=subprocess.PIPE,
                                     stderr=subprocess.STDOUT, text=True, errors="replace", encoding="utf-8",
-                                    creationflags=NO_WINDOW, start_new_session=os.name != "nt")
+                                    creationflags=buildqueue.creation_flags(), start_new_session=os.name != "nt")
         except FileNotFoundError:
             return None, [f"{cmd[0]} isn't installed"], ""
         attach_job(proc)  # (Windows: its commands are stopped with it, even once it's gone; elsewhere its session)

@@ -15,7 +15,7 @@ import uuid
 from importlib import resources
 from pathlib import Path
 
-from .. import hostenv, toolchains
+from .. import buildqueue, hostenv, toolchains
 from ..agents import get as agent_kind
 from ..agents import kind_id
 from ..agents.api import API_PRESETS, endpoint_entry
@@ -185,6 +185,10 @@ class Settings:
 
     _lock = threading.Lock()
 
+    def apply_build_queue(self) -> None:
+        buildqueue.configure(self.data.get("compile_limit", buildqueue.suggested_limit()),
+                             self.data.get("low_priority_compiles", True) is not False)
+
     def save(self) -> None:
         """Whole or not at all: helpers' threads and the page save at once, and a file two writes had garbled was read
         back as empty settings (endpoints, budget, the helpers to resume)."""
@@ -325,6 +329,9 @@ class Settings:
                 "deep_autopilot_parallel_suggested": suggested_parallel(),
                 "compiler_test_workers": self.data.get("compiler_test_workers", DEFAULT_COMPARE_WORKERS),
                 "compiler_test_folder": str(self.data.get("compiler_test_folder") or ""),
+                "compile_limit": self.data.get("compile_limit", buildqueue.suggested_limit()),
+                "compile_limit_suggested": buildqueue.suggested_limit(),
+                "low_priority_compiles": self.data.get("low_priority_compiles", True) is not False,
                 "auto_update": bool(self.data.get("auto_update")), "check_updates": self.data.get("check_updates", True) is not False,
                 "auto_compiler": bool(self.data.get("auto_compiler")),
                 "rom_library": str(self.data.get("rom_library") or ""),

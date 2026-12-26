@@ -13,9 +13,9 @@ import re
 import subprocess
 from pathlib import Path
 
+from .. import buildqueue
 from ..forks import objdiff
 from ..forks.project import ForkError
-from ..hostenv import NO_WINDOW
 
 FLAGS = ["-O2", "-mcpu=750", "-meabi", "-mhard-float", "-msdata=eabi", "-G8"]
 _FRAME = re.compile(r"^stwu r1, -0x[0-9a-f]+\(r1\)")
@@ -62,16 +62,17 @@ def build(root: Path, cfg: dict, name: str, source: str) -> tuple[Path | None, s
     c.write_text(head + source, encoding="utf-8")
     o.unlink(missing_ok=True)
     cpp = cc / "CPP.exe" if (cc / "CPP.exe").is_file() else cc / "cpp.exe"
-    for command in ([cpp, "-nostdinc", "-I", root / "include", c, i],
-                    [cc / "cc1.exe", i, "-quiet", *FLAGS, "-o", s],
-                    [cfg["as"], "-mgekko", "-mregnames", s, "-o", o]):
-        try:
-            done = subprocess.run([str(a) for a in command], cwd=root, capture_output=True, text=True,
-                                  errors="replace", timeout=60, creationflags=NO_WINDOW)
-        except (OSError, subprocess.TimeoutExpired) as e:
-            return None, f"ProDG didn't run: {e}"
-        if done.returncode:
-            return None, (done.stdout + done.stderr)[-3000:]
+    with buildqueue.slot():
+        for command in ([cpp, "-nostdinc", "-I", root / "include", c, i],
+                        [cc / "cc1.exe", i, "-quiet", *FLAGS, "-o", s],
+                        [cfg["as"], "-mgekko", "-mregnames", s, "-o", o]):
+            try:
+                done = subprocess.run([str(a) for a in command], cwd=root, capture_output=True, text=True,
+                                      errors="replace", timeout=60, creationflags=buildqueue.creation_flags())
+            except (OSError, subprocess.TimeoutExpired) as e:
+                return None, f"ProDG didn't run: {e}"
+            if done.returncode:
+                return None, (done.stdout + done.stderr)[-3000:]
     return o, ""
 
 

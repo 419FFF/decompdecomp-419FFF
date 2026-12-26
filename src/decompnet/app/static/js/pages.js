@@ -257,6 +257,9 @@ async function showSettingsPage() {
     <label class="field"><span>Functions per agent session (a fresh session keeps the agent's context small)</span><input id="perSession" type="number" min="1" max="20" value="${st.settings.per_session}"></label>
     <label class="field"><span>Budget: stop helper agents when a project's agents report this much for their tokens (US dollars, the agents' own estimate, not a bill; 0 = no limit)</span><input id="budgetSet" type="number" min="0" step="0.5" value="${st.settings.budget_usd || 0}"></label>
     <label class="check"><input type="checkbox" id="autopilotSet" ${st.settings.autopilot !== false ? "checked" : ""}><span><b>Autopilot after each import</b>: try every function's machine draft first, so free matches cost no agent time.</span></label>
+    <label class="field"><span>Compiles at once, for all agents, permuters and autopilot together (0 = no limit)</span><input id="compileLimit" type="number" min="0" step="1" required value="${esc(st.settings.compile_limit ?? 0)}">
+      <small class="muted">Suggested for this computer: ${esc(st.settings.compile_limit_suggested ?? 4)}. The rest wait their turn, so many agents don't freeze the computer. Applies at once.</small></label>
+    <label class="check"><input id="lowPriority" type="checkbox"${st.settings.low_priority_compiles ? " checked" : ""}><span><b>Run compilers at lower priority</b><small>Your other programs go first when the processor is busy. When it isn't, compiles are as fast.</small></span></label>
     <label class="field"><span>Find better compiler settings: files tested at once (DS, GameCube/Wii and Xbox projects)</span><input id="compareWorkers" type="number" min="1" max="128" step="1" required value="${esc(st.settings.compiler_test_workers ?? 4)}">
       <small class="muted">Each worker tests in its own temporary copy of the project (about the project's size in disk space), so builds run side by side. 1 tests one file at a time in the project itself. More than your processor cores rarely helps.</small></label>
     <label class="field"><span>Folder for the workers' copies (leave empty for the system's temporary folder, e.g. D:\\Decomp-workers)</span><input id="compareFolder" type="text" spellcheck="false" placeholder="D:\\Decomp-workers" value="${esc(st.settings.compiler_test_folder || "")}">
@@ -322,6 +325,11 @@ async function showSettingsPage() {
     const input = event.currentTarget;
     if (input.reportValidity()) save({ autopilot_parallel: input.valueAsNumber }, "Autopilot parallelism saved.");
   };
+  $("compileLimit").onchange = (event) => {
+    const input = event.currentTarget;
+    if (input.reportValidity()) save({ compile_limit: input.valueAsNumber }, "Compile limit saved.");
+  };
+  $("lowPriority").onchange = () => save({ low_priority_compiles: $("lowPriority").checked }, "Saved.");
   $("compareWorkers").onchange = (event) => {
     const input = event.currentTarget;
     if (input.reportValidity()) save({ compiler_test_workers: input.valueAsNumber }, "Worker count saved.");

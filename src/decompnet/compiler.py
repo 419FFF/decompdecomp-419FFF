@@ -18,9 +18,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from decompnet.hostenv import NO_WINDOW
-
-from . import limits, linuxvm, wsl
+from . import buildqueue, limits, linuxvm, wsl
 
 MAX_SOURCE_BYTES = 64 * 1024
 # Per-compile resource caps (address space, CPU seconds, output file size) and a global
@@ -148,7 +146,7 @@ def _exec(cfg: CompilerConfig, work: Path, argv: list[str], timeout: float, cwd:
     check = _CANCEL_CHECK.get()
     timeout = min(timeout, limits.compiler_time_limit())
     proc = subprocess.Popen(_wrap(cfg, work, argv), cwd=cwd or work, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                            text=True, encoding="utf-8", errors="replace", creationflags=NO_WINDOW,
+                            text=True, encoding="utf-8", errors="replace", creationflags=buildqueue.creation_flags(),
                             start_new_session=os.name != "nt")
     limits.attach_job(proc)  # (Windows: so what the compiler starts is stopped with it)
     started = time.monotonic()
@@ -256,10 +254,12 @@ def _compile_as(cfg: CompilerConfig, work: Path, root: str, source: str, ext: st
             if check:
                 check()
         try:
-            if check:
-                check()
-            proc = _exec(cfg, work, argv, cfg.timeout,
-                         **({"outputs": ["func.o"], "stage": root} if _sandbox_mode(cfg) in ("wsl", "linux-vm") else {}))
+            with buildqueue.slot(check):
+                if check:
+                    check()
+                proc = _exec(cfg, work, argv, cfg.timeout,
+                             **({"outputs": ["func.o"], "stage": root}
+                                if _sandbox_mode(cfg) in ("wsl", "linux-vm") else {}))
         finally:
             _SLOTS.release()
     except subprocess.TimeoutExpired:
