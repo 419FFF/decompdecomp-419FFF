@@ -2001,12 +2001,46 @@ class ForkEngine:
             head = text[:cut]
             for a, b in sorted(order[:first], reverse=True):
                 head = head[:a].rstrip("\n") + "\n\n" + head[b:].lstrip("\n")
-            head = head.strip()
+            head = self._without_callers(head, [text[a:b] for a, b in order[:first]]).strip()
             return ((head + "\n\n" if head else "") + text[cut:].lstrip("\n"),
                     text[:cut].rstrip("\n") + "\n", len(order) - first)
         declarations = without(spans).strip()
         code = "\n\n".join(text[a:b].strip("\n") for a, b in moving)
         return (declarations + "\n\n" if declarations else "") + code + "\n", without(moving), len(moving)
+
+    @staticmethod
+    def _setup_around(fp, version: str, ours: set[str]) -> str | None:
+        """Run the project's setup commands after files were divided or joined: what failed, or None. Sources other
+        than `ours` that don't compile are work in progress and no reason to refuse (every split was refused while any
+        agent's file was broken); a failure that names no source, or a target that isn't one, still is."""
+        for cmd in fp.setup_commands(version):
+            named: list[str] = []
+            stopped: list[bool] = []
+            code, lines, hints = fp._execute(keep_going(cmd), lambda *_: None, 3600, named, None, stopped)
+            if code == 0:
+                continue
+            if named and not stopped and not fp.loose_targets(named):
+                mine = {u.name for u in fp.units() if u.source in ours}
+                if not set(fp.failed_units(named)) & mine:
+                    continue
+            # (every line: a compiler's errors are often far above the output's end, and dsd's warnings drown them)
+            errors = list(dict.fromkeys(ln.strip() for ln in lines if " error " in ln or "fatal error" in ln))
+            return "\n".join(errors[:15]) or _tail("\n".join(
+                ln for ln in lines if not ln.lstrip().startswith("[WARN")) + "\n" + hints)
+        return None
+
+    def _without_callers(self, head: str, left: list[str]) -> str:
+        """`head` without the helpers that use a `static` function staying behind (the stand-in an agent writes to
+        give one its calling convention): copied along, the new file had a call to a function it doesn't have."""
+        gone = [m.group(1) for d in left if re.match(r"\s*static\b", d) and (m := re.search(r"(\w+)\s*\(", re.sub(
+            r"__declspec\s*\([^()]*(?:\([^()]*\))?[^()]*\)", "", d)))]
+        if not gone:
+            return head
+        used = re.compile(r"\b(?:" + "|".join(map(re.escape, gone)) + r")\b")
+        for name in re.findall(r"^[A-Za-z_][\w \t\*]*?\b(\w+)[ \t]*\([^;{}]*\)\s*\{", head, re.M):
+            if (span := self._find(head, [name])[1]) and used.search(head[span[0]:span[1]]):
+                head = head[:span[0]].rstrip("\n") + "\n\n" + head[span[1]:].lstrip("\n")
+        return head
 
     def _split_source(self, agent: Agent | None, slug: str, console, path: str, at: str, new_name: str) -> str:
         """split_file for a console that divides source files in its config (Console.split_source: DS's delinks.txt):
@@ -2063,12 +2097,9 @@ class ForkEngine:
                 saved.update(console.split_source(fp, version, rel, sym, new, keep=protected))
                 new_path.write_text(new_text, encoding="utf-8")
                 old_path.write_text(rest, encoding="utf-8")
-                for cmd in fp.setup_commands(version):
-                    ok, out = fp.run(cmd, log=lambda *_: None)
-                    if not ok:  # (dsd's warnings drown what failed)
-                        said = "\n".join(ln for ln in out.splitlines() if not ln.lstrip().startswith("[WARN"))
-                        raise ForkError(f"the project didn't build with the files divided there (the moved C may need "
-                                        f"declarations the file before has: move them with edit_file first):\n{_tail(said)}")
+                if said := self._setup_around(fp, version, {rel, new}):
+                    raise ForkError(f"the project didn't build with the files divided there (the moved C may need "
+                                    f"declarations the file before has: move them with edit_file first):\n{said}")
                 if checks and before.get("identical") and not console.check_rebuild(fp, version).get("identical"):
                     raise ForkError("the game no longer rebuilt byte for byte with the files divided there")
                 now: dict[str, float | None] = {}
@@ -2244,15 +2275,8 @@ class ForkEngine:
                 (fp.root / first).write_text(joined, encoding="utf-8")
                 for s in sources[1:]:
                     (fp.root / s).unlink()
-                for cmd in fp.setup_commands(version):
-                    # (every line: run() gives the output's end, and a compiler's errors are often far above it)
-                    code, lines, hints = fp._execute(cmd, lambda *_: None, 3600, None)
-                    if code != 0:
-                        errors = list(dict.fromkeys(ln.strip() for ln in lines
-                                                    if " error " in ln or "fatal error" in ln))
-                        said = "\n".join(errors[:15]) or _tail("\n".join(lines) + "\n" + hints)
-                        raise ForkError(f"the project didn't set up with the files merged ({len(errors)} different "
-                                        f"errors):\n{said}")
+                if said := self._setup_around(fp, version, {first}):
+                    raise ForkError(f"the project didn't set up with the files merged:\n{said}")
                 now: dict[str, float | None] = {}
                 for u in fp.units_for(first):
                     built, log_ = fp.build_unit(u)

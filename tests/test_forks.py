@@ -1656,3 +1656,26 @@ def test_a_fork_rejection_says_where_it_stands_against_the_move_on_number(fork, 
     assert res["score"] is None
     assert "no longer builds byte for byte" in res["text"] and "Move-on count: no better in 1/" in res["text"]
     net.release(agent, name, "test only", slug)
+
+
+def test_a_split_or_merge_isnt_refused_for_another_files_broken_c():
+    """Any agent's half-written file failed the setup, and every split_file was refused."""
+    from types import SimpleNamespace
+
+    from decompnet.app.forkengine import ForkEngine
+
+    def project(broken: str, loose: tuple = ()):
+        units = [SimpleNamespace(name=n, source=f"src/{n}.cpp") for n in ("mine", "other")]
+
+        def execute(cmd, log, timeout, failed, platform=None, stopped=None):
+            failed.append(broken)
+            return 1, [f"src\\{broken}.cpp(3) : error C2065: 'x' : undeclared identifier"], ""
+
+        return SimpleNamespace(setup_commands=lambda v: [["ninja", "prepare"]], _execute=execute,
+                               units=lambda: units, failed_units=lambda t: set(t) & {"mine", "other"},
+                               loose_targets=lambda t: list(loose))
+
+    check = ForkEngine._setup_around
+    assert check(project("other"), "game", {"src/mine.cpp"}) is None
+    assert "C2065" in check(project("mine"), "game", {"src/mine.cpp"})
+    assert "C2065" in check(project("other", loose=("rom",)), "game", {"src/mine.cpp"})
