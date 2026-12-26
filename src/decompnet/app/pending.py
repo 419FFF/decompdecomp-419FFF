@@ -56,6 +56,16 @@ class Draft:
         self.note = root / STATE / "pending" / f"{uuid.uuid4().hex}.json"
         self.held: tuple[Path, bytes] | None = None
         self.lost = False  # restore_all took it out: whatever it was judged to be, it isn't in the file
+        self.wrote = b""
+
+    def overwritten(self) -> bool:
+        """Whether the file holds something other than the draft or what was there before: someone's own edit,
+        which putting back would destroy."""
+        try:
+            now = self.held[0].read_bytes()
+        except OSError:
+            return False
+        return now.replace(b"\r\n", b"\n") not in {t.replace(b"\r\n", b"\n") for t in (self.held[1], self.wrote)}
 
     def write(self, root: Path, path: Path, after: str, write) -> None:
         """Note what is in `path`, then `write()` the draft into it, with no quit in between."""
@@ -72,6 +82,7 @@ class Draft:
         except FileNotFoundError:
             return
         self.held = (path, before)
+        self.wrote = _as_written(after)
         self.note.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.note.with_suffix(".tmp")
         tmp.write_text(json.dumps({"file": path.relative_to(root).as_posix(), "before": before.decode("latin-1"),
@@ -150,7 +161,7 @@ def guard(root: Path):
     try:
         yield draft
     except BaseException:
-        if draft.held is not None:
+        if draft.held is not None and not draft.overwritten():
             try:
                 _put_back(*draft.held)
             except OSError:

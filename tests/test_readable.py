@@ -40,7 +40,7 @@ def test_a_readable_rewrite_that_still_matches_is_kept(matched):
     assert "clamp_s32" in brief and "must still match byte for byte" in brief
     assert net.readability.submit(agent, slug, "clamp_s32", BROKEN).startswith("❌ It no longer matches")
     tries = net.store.one("SELECT COUNT(*) AS n FROM attempts a JOIN functions f ON f.id=a.function_id "
-                          "WHERE f.name='clamp_s32' AND a.score > 0")["n"]
+                          "WHERE f.name='clamp_s32' AND a.score > 0", tries=True)["n"]
     assert tries == 1  # a polishing helper's compiles count, as a decompiling one's
     assert net.overview(slug)["readable"] == 0
     assert net.readability.submit(agent, slug, "clamp_s32", READABLE).startswith("✅ clamp_s32 is readable now")
@@ -137,8 +137,5 @@ def test_the_function_list_tells_polished_functions_and_helpers_say_they_polish(
             db.execute("INSERT INTO functions(project_id,name,size,n_insns,status,unit,readable) VALUES(1,?,8,2,'matched','u',?)",
                        (name, readable))
     assert {r["name"]: r["polished"] for r in net.function_map("g")} == {"a": True, "b": False}
-    s = agents.Session.__new__(agents.Session)
-    s.__dict__.update(id="1", kind="api", label="x", slug="g", agent_name="api-m-1", model="m", state="working",
-                      why="", todo="", until=None, stopped_by=None, last_message="", runs=0, restarts=0, error="",
-                      started_at=0, usd=0, tokens=0, feed=[], options={"task": "readable"})
+    s = agents.Session("1", "api", "x", "g", "api-m-1", {"model": "m", "task": "readable"}, state="working")
     assert s.snapshot()["task"] == "readable"

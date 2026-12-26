@@ -359,6 +359,7 @@ class Session:
     error: str = ""  # the last error
     feed: collections.deque = field(default_factory=lambda: collections.deque(maxlen=FEED_LINES))
     seq: int = 0
+    _feed_lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
     prompt_config: dict | None = field(default=None, repr=False)
     stop: threading.Event = field(default_factory=threading.Event)
     thread: threading.Thread | None = None
@@ -378,14 +379,23 @@ class Session:
         return str(self.options.get("model") or "")
 
     def push(self, kind: str, text: str) -> None:
-        self.seq += 1
-        self.feed.append({"seq": self.seq, "t": time.time(), "type": kind, "text": text[:FEED_TEXT]})
+        with self._feed_lock:
+            self.seq += 1
+            self.feed.append({"seq": self.seq, "t": time.time(), "type": kind, "text": text[:FEED_TEXT]})
         if kind == "text":
             self.last_message = text[:LAST_WORDS]
         if kind in ("info", "error"):  # starts, waits, stops and errors outlive the session: why a night went as it did
             log.info("helper %s (%s): %s", self.agent_name, self.slug, text[:500])
 
+    def clear_feed(self) -> int:
+        """Clear this helper's in-memory output log, keeping seq monotonic so older polls can't re-add lines."""
+        with self._feed_lock:
+            self.feed.clear()
+            return self.seq
+
     def snapshot(self, since: int = 0) -> dict:
+        with self._feed_lock:
+            feed = [f for f in self.feed if f["seq"] > since]
         return {"id": self.id, "kind": self.kind, "kind_name": agents.get(self.kind).name, "label": self.label,
                 "account_id": self.options.get("account_id") or "", "account_name": self.options.get("account_name") or "",
                 "task": self.options.get("task") or "",  # "readable": it polishes matched code
@@ -396,7 +406,7 @@ class Session:
                 "todo": self.todo, "until": self.until, "stopped_by": self.stopped_by,
                 "last_message": self.last_message, "runs": self.runs, "restarts": self.restarts, "error": self.error,
                 "started_at": self.started_at, "usd": round(self.usd, 4), "tokens": self.tokens,
-                "feed": [f for f in self.feed if f["seq"] > since]}
+                "feed": feed}
 
 
 def spin_advice(recent: list[dict]) -> dict[tuple[str, str], str]:
@@ -808,7 +818,13 @@ class Manager:
         s.started_at = time.time()
         self._save(s)
         s.thread = threading.Thread(target=self._run, args=(s,), daemon=True, name=f"agent-{s.agent_name}")
-        s.thread.start()
+        try:
+            s.thread.start()
+        except Exception as e:
+            # Never leave a helper stuck in "starting" (which counts as live and blocks restart).
+            s.state, s.why, s.error, s.thread = "paused", str(e), str(e), None
+            self._save(s)
+            raise
 
     def restart(self, sid: str) -> None:
         """Start a stopped or paused helper again, by hand."""
@@ -921,6 +937,25 @@ class Manager:
             db.execute("DELETE FROM helpers WHERE id=?", (sid,))
         self.sessions.pop(sid, None)
 
+    def restart_paused(self, slug: str) -> tuple[int, list[str]]:
+        """Start every paused helper on this project again, keeping each one's saved settings and continuing past any
+        that cannot start."""
+        restarted = 0
+        errors: list[str] = []
+        with self._lock:
+            paused = [s.id for s in self.sessions.values() if s.slug == slug and s.state == "paused"]
+            for sid in paused:
+                s = self.sessions.get(sid)
+                try:
+                    self.restart(sid)
+                    restarted += 1
+                except Exception as e:
+                    if not isinstance(e, ValueError):
+                        log.exception("restarting paused helper %s failed", sid)
+                    label = (getattr(s, "label", "") or getattr(s, "agent_name", "") or sid) if s is not None else sid
+                    errors.append(f"{label}: {e}")
+        return restarted, errors
+
     def remove_paused(self, slug: str) -> int:
         """Forget only paused helpers on this project, without removing one restarted meanwhile."""
         with self._lock:
@@ -928,6 +963,14 @@ class Manager:
             for sid in paused:
                 self.remove(sid)
         return len(paused)
+
+    def clear_feed(self, sid: str) -> int:
+        """Clear one helper's in-memory output log; its record, stats and app log stay untouched."""
+        with self._lock:
+            s = self.sessions.get(sid)
+            if s is None:
+                raise ValueError("no such helper")
+        return s.clear_feed()
 
     def costs(self, slug: str) -> list[dict]:
         """What each model's helpers spent on a project and what they matched (helper_sessions): which models to run
@@ -975,6 +1018,10 @@ class Manager:
             flush(self.net)  # the tool calls counted since the last write (tool_policy.FLUSH_SECONDS)
         except Exception:  # the app quits anyway
             log.exception("saving the tool call counts while quitting failed")
+        try:
+            self.net.store.save_tries()
+        except Exception:  # the app quits anyway
+            log.exception("saving the last tries while quitting failed")
         try:
             self.on_stop()
         except Exception:  # the app quits anyway
@@ -1062,7 +1109,7 @@ class Manager:
         later on the same function, again and again, until the user's quota ran out."""
         row = self.net.store.one(
             "SELECT (SELECT COUNT(*) FROM attempts WHERE agent_id=?) + (SELECT COUNT(*) FROM events WHERE agent_id=? "
-            "AND kind != 'release_pushed') AS n", agent_id, agent_id)
+            "AND kind != 'release_pushed') AS n", agent_id, agent_id, tries=True)
         return row["n"]
 
     def _left(self, slug: str, task: str = "") -> int:
@@ -1357,7 +1404,7 @@ class Manager:
     def _session_end(self, s: Session, row: int, agent, began: float, outcome: str) -> None:
         """What a session did and spent, on its row: to compare models on cost per match."""
         compiles = self.net.store.one("SELECT COUNT(*) AS n FROM attempts WHERE agent_id=? AND created_at>=?",
-                                      agent.id, began)["n"]
+                                      agent.id, began, tries=True)["n"]
         matches = self.net.store.one("SELECT COUNT(*) AS n FROM events WHERE agent_id=? AND kind='match' AND "
                                      "created_at>=?", agent.id, began)["n"]
         u = s.usage

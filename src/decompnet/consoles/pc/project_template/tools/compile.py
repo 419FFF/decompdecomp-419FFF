@@ -51,7 +51,7 @@ def wine_setup() -> tuple[str, dict]:
     the prefix $DECOMPNET_WINE_PREFIX names, decompdecomp's own (it sets both for its builds). Never ~/.wine."""
     wine = os.environ.get("DECOMPNET_WINE") or shutil.which("wine")
     if not wine:
-        sys.exit("compile.py: Visual C++ 2015 and newer, and the linker of link-time code generation (/GL, /LTCG), run "
+        sys.exit("compile.py: Visual C++ 2015 and newer, and 2010's linker when it generates code (/GL, /LTCG), run "
                  "through wine on Linux and macOS, and this computer has no "
                  "wine: decompdecomp's Compilers & tools says how to get it")
     prefix = os.environ.get("DECOMPNET_WINE_PREFIX")
@@ -191,6 +191,8 @@ def main() -> int:
     args = parser.parse_args()
     flags = args.flags[1:] if args.flags[:1] == ["--"] else args.flags
     if args.no_rename:
+        return compile_file(args.compiler, args.include, args.output, args.source, flags, args.wrapper, args.wine)
+    if not Path(args.source).is_file():  # nothing to key: the compiler (or wine's check) says what's wrong
         return compile_file(args.compiler, args.include, args.output, args.source, flags, args.wrapper, args.wine)
     raw, stamp = Path(args.output + ".raw"), Path(args.output + ".key")
     key = cache_key(args.compiler, args.include, args.source, flags)

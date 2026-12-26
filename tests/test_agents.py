@@ -894,6 +894,89 @@ def test_antigravity_maps_the_display_name_its_settings_hold_to_the_slug_its_mod
     assert _command_model(later, sid, "antigravity", tmp_path) == pinned
 
 
+def test_restart_paused_restarts_only_paused_helpers_on_the_project_and_keeps_their_options(tmp_path, quiet):
+    net = _game(tmp_path)
+    m = agents.Manager(net, tmp_path, URL)
+    opts_a = {"model": "paused-a", "account_id": "acc-1", "task": "readable", "prompts": {"extra": "keep a"}}
+    opts_b = {"model": "paused-b", "account_id": "acc-2", "task": "", "per_session": 3}
+    opts_missing = {"model": "paused-missing", "account_id": "gone"}
+    (paused_a,) = m.start("claude", "game", 1, opts_a)
+    (paused_b,) = m.start("claude", "game", 1, opts_b)
+    (paused_missing,) = m.start("claude", "game", 1, opts_missing)
+    (stopped_id,) = m.start("claude", "game", 1, {"model": "stopped"})
+    (working_id,) = m.start("claude", "game", 1, {"model": "working"})
+    (elsewhere_id,) = m.start("claude", "other", 1, {"model": "paused-elsewhere"})
+    for sid in (paused_a, paused_b, paused_missing, elsewhere_id):
+        m.sessions[sid].state = "paused"
+        m.sessions[sid].restarts = 4
+        m._save(m.sessions[sid])
+    m.sessions[stopped_id].state = "stopped"
+    m._save(m.sessions[stopped_id])
+    m.sessions[working_id].state = "working"
+    m._save(m.sessions[working_id])
+    m.options_now = lambda kind, options: None if options.get("account_id") == "gone" else options
+
+    restarted, errors = m.restart_paused("game")
+
+    assert restarted == 2
+    assert len(errors) == 1
+    assert m.sessions[paused_missing].label in errors[0] and "removed" in errors[0]
+    for sid, expected in ((paused_a, opts_a), (paused_b, opts_b)):
+        assert m.sessions[sid].state == "starting"
+        assert m.sessions[sid].restarts == 0
+        for key, value in expected.items():
+            assert m.sessions[sid].options[key] == value
+    assert m.sessions[paused_missing].state == "paused" and m.sessions[paused_missing].restarts == 4
+    assert m.sessions[stopped_id].state == "stopped"
+    assert m.sessions[working_id].state == "working"
+    assert m.sessions[elsewhere_id].state == "paused"
+    rows = net.store.all("SELECT id, state FROM helpers ORDER BY id")
+    assert {str(row["id"]): row["state"] for row in rows} == {
+        paused_a: "starting", paused_b: "starting", paused_missing: "paused",
+        stopped_id: "stopped", working_id: "working", elsewhere_id: "paused",
+    }
+
+
+def test_restart_paused_continues_past_unexpected_error(tmp_path, quiet, monkeypatch):
+    net = _game(tmp_path)
+    m = agents.Manager(net, tmp_path, URL)
+    (paused_a,) = m.start("claude", "game", 1, {"model": "paused-a"})
+    (paused_boom,) = m.start("claude", "game", 1, {"model": "paused-boom"})
+    (paused_b,) = m.start("claude", "game", 1, {"model": "paused-b"})
+    for sid in (paused_a, paused_boom, paused_b):
+        m.sessions[sid].state = "paused"
+        m._save(m.sessions[sid])
+    boom_name = f"agent-{m.sessions[paused_boom].agent_name}"
+    fail = True
+    real_start = threading.Thread.start
+
+    def flaky_start(self):
+        if fail and self.name == boom_name:
+            raise RuntimeError("can't start new thread")
+        real_start(self)
+
+    monkeypatch.setattr(threading.Thread, "start", flaky_start)
+
+    restarted, errors = m.restart_paused("game")
+
+    assert restarted == 2
+    assert errors == [f"{m.sessions[paused_boom].label}: can't start new thread"]
+    assert m.sessions[paused_a].state == "starting"
+    assert m.sessions[paused_boom].state == "paused"
+    assert m.sessions[paused_boom].why == "can't start new thread"
+    assert m.sessions[paused_boom].error == "can't start new thread"
+    assert m.sessions[paused_b].state == "starting"
+    row = net.store.one("SELECT state, why FROM helpers WHERE id=?", paused_boom)
+    assert row["state"] == "paused" and row["why"] == "can't start new thread"
+
+    fail = False
+    restarted, errors = m.restart_paused("game")
+
+    assert restarted == 1
+    assert errors == []
+    assert m.sessions[paused_boom].state == "starting"
+
+
 def test_remove_paused_stops_and_deletes_only_paused_helpers_on_the_project(tmp_path, quiet):
     net = _game(tmp_path)
     m = agents.Manager(net, tmp_path, URL)
@@ -1592,3 +1675,55 @@ def test_a_helper_waits_without_a_session_while_others_hold_every_open_function(
     with net.store.tx() as db:
         db.execute("UPDATE claims SET expires_at=0")
     assert not m._all_held(s, helper.id)  # a claim that ran out holds nothing
+
+
+def test_clear_feed_clears_only_one_helper_and_keeps_seq_monotonic(tmp_path):
+    """#414: clearing one helper's output log empties its feed without touching other helpers, last_message, or seq."""
+    net = _game(tmp_path)
+    m = agents.Manager(net, tmp_path, URL)
+    first = m._record("game", "api", "api-one-1", "one #1", {"model": "m"})
+    second = m._record("game", "api", "api-two-1", "two #1", {"model": "m"})
+    first.push("info", "session 1 started")
+    first.push("text", "last words")
+    second.push("info", "other helper line")
+
+    cleared = m.clear_feed(first.id)
+    assert cleared == 2
+    assert first.snapshot(0)["feed"] == []
+    assert first.last_message == "last words"
+    assert [f["text"] for f in second.snapshot(0)["feed"]] == ["other helper line"]
+
+    first.push("info", "session 2 started")
+    newer = first.snapshot(cleared)["feed"]
+    assert [(f["seq"], f["text"]) for f in newer] == [(3, "session 2 started")]
+    assert first.snapshot(0)["feed"] == newer
+
+    with pytest.raises(ValueError, match="no such helper"):
+        m.clear_feed("9999")
+
+
+def test_clear_log_route_clears_one_helpers_feed(tmp_path):
+    """#414: POST /api/agents/clear-log clears the selected helper's in-memory feed and returns its cleared seq."""
+    from starlette.testclient import TestClient
+
+    from decompnet.app import server, window
+
+    net = _game(tmp_path)
+    mcp, manager, security, _quit = server.build(net, tmp_path, 6474, "test-secret")
+    app = mcp.streamable_http_app(transport_security=security, host="127.0.0.1")
+    first = manager._record("game", "api", "api-one-1", "one #1", {"model": "m"})
+    second = manager._record("game", "api", "api-two-1", "two #1", {"model": "m"})
+    first.push("info", "old session line")
+    second.push("info", "keep this line")
+
+    headers = {"User-Agent": f"{window.TOKEN_AGENT}test-secret", "X-Decomp": "1"}
+    with TestClient(app, base_url="http://127.0.0.1:6474") as client:
+        res = client.post("/api/agents/clear-log", json={"id": first.id}, headers=headers)
+        assert res.status_code == 200
+        assert res.json() == {"ok": True, "seq": 1}
+        assert first.snapshot(0)["feed"] == []
+        assert [f["text"] for f in second.snapshot(0)["feed"]] == ["keep this line"]
+
+        missing = client.post("/api/agents/clear-log", json={"id": "9999"}, headers=headers)
+        assert missing.status_code == 400
+        assert "no such helper" in missing.json()["error"]

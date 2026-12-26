@@ -13,7 +13,7 @@ Before you attach a log (`~/Decomp/.decomp/logs/decomp.log`), read it, and cut o
 
 ## Reporting a bug
 
-[Open an issue](https://github.com/n-delic/decompdecomp/issues/new/choose) with the bug report form. It asks for
+[Open an issue](https://github.com/decompteam/decompdecomp/issues/new/choose) with the bug report form. It asks for
 your version, your system, the console and compiler, what you did, what you expected and what happened, and the part
 of the log around it, if it helps (see above). Your answers label the issue (its console and system).
 
@@ -24,7 +24,7 @@ The name of the game is fine to mention. Many bugs only show up on one game, and
 decompdecomp is Python 3.12+, managed with [uv](https://docs.astral.sh/uv/).
 
 ```bash
-git clone https://github.com/n-delic/decompdecomp && cd decompdecomp
+git clone https://github.com/decompteam/decompdecomp && cd decompdecomp
 uv sync
 uv run decomp                 # the development copy, in its own window (projects in ~/Decomp-dev, or $DECOMP_HOME)
 uv run decomp serve           # the same with no window: the TUI here, the GUI paired to a browser (docs/TUI.md)
@@ -182,6 +182,7 @@ A console works in one of two modes:
    | `tool_args()` | PROJECT: points the project's configure step at the pinned tools. |
    | `identity(path)`, `check_rebuild(fp, version)`, `read_data(fp, name, length)`, `upload_name(data)` | PROJECT: rooms' game check, the rebuild check, data the objects lack, an upload's file name. |
    | `file_compiler(fp, source)`, `set_file_compiler(fp, source, compiler)` | PROJECT: a compiler per source file, when the project's build allows it: then `try_compiler` switches it (DS, Windows PC). |
+   | `shared_inputs(fp, unit)` | PROJECT: the files the app rewrites for any function's work, and a unit's own part of them: other functions' work then leaves `function_brief`'s revision good. |
    | `compiler_config` | PROJECT: the files (globs in the project) `file_compiler` and `file_ranges` read: the project's page reads them again only when one changed. None named: every second. |
    | `asm_reason(code)` | Why a function can't come from a compiler. The processor's check, with this console's facts. |
    | `up_front_guide(compiler)`, `m2c_target(compiler)` | The guide for a compiler's code; m2c's target for it. |
@@ -236,11 +237,14 @@ Example: PC has Visual C++ 6.0 to 2010, and you want Visual C++ 2012 (11.0).
    there. One wibo can't run goes in a pack marked `wine = true`, run through the user's wine (`wine.py`): the pack
    decides, not the version number, so a 2012-2013 pack can be either (the app tells the build which packs in
    `$DECOMPNET_WINE_PACKS`; a project's `configure.py` run by hand sends 2015 and newer to wine). wibo stops at the
-   first Windows function it doesn't have and names it (2010's compiler needed `msvcp100.dll` beside it; 2005's and
-   later linkers stop at `lstrcmpiW` in wibo 1.2.0). A Linux compiler needs nothing; a 32-bit one may need
+   first Windows function it doesn't have and names it (2010's compiler needed `msvcp100.dll` beside it; 2010's
+   linker stops at `EnumSystemLocalesEx` when it links /GL objects). A Linux compiler needs nothing; a 32-bit one may need
    `requires = ["runtime-i386"]`.
-4. **The console lists it**: `consoles/pc/__init__.py`, `MSVC_VERSIONS`. A ROM console's compilers are its
-   `compilers` tuple: `Compiler(id, name, built, guess)` (see `consoles/ps2/__init__.py`).
+4. **The console lists it**: `consoles/pc/__init__.py`, `MSVC_VERSIONS`. The app names it by its product
+   (`pack_name` in `kits/visualcpp.py`), so its version must be in `VISUAL_STUDIO` there, or in `PACK_VERSIONS` when a
+   Rich header calls it something else (14.16 is 14.1); without either, decompdecomp stops with a `KeyError` as it
+   starts. A ROM console's compilers are its `compilers` tuple: `Compiler(id, name, built, guess)` (see
+   `consoles/ps2/__init__.py`).
 5. **Which game used it.** PC reads the program's Rich header: `RICH_COMPILERS` in `consoles/pc/scratch.py`
    already knows every Visual C++ version's product ids, and `RELEASES` the builds of its updates (`RELEASES` and
    `VISUAL_STUDIO` are in `kits/visualcpp.py`, which names a copy of the user's own by them too). `RICH_BUILDS`
@@ -272,27 +276,31 @@ records the folder, and reads it there. Nothing of it is copied, downloaded or p
 2. **Its parts**, each optional: `locate(folder)` (the copy a folder is or holds, when its layouts are more than
    `files` inside `places`: `kits/visualcpp.py` knows VC98, VC and `VC/Tools/MSVC/<version>`), `build(folder)` (which
    build the copy is, read from its files: the XDK's from its libraries, Visual C++'s from c2.dll's version
-   resource, `kits.file_version`), `compilers(folder)` (`OwnCompiler`: a version name, the compiler, its headers,
-   what runs it: wibo, wine or nothing, and its exact `build`) and `known_files` + `known` (the SHA-256 of a file
-   each build has, so Setup says "verified": a kit isn't pinned, this is how users know their copy is the one the
-   games were built with). Hashes are facts and may be shipped; the files never.
-   **Several copies.** Setup records any number of copies of a kit (a manifest's `folders`; `Remove` forgets one, the
+   resource, `kits.file_version`), `compilers(folder, taken)` (`OwnCompiler`: a version name, the compiler, its
+   headers, what runs it: wibo, wine or nothing, and its exact `build`) and `known_files` + `known` (the SHA-256 of a
+   file each build has, so Setup says "verified": a kit isn't pinned, this is how users know their copy is the one
+   the games were built with). Hashes are facts and may be shipped; the files never.
+3. **Several copies.** Setup records any number of copies of a kit (a manifest's `folders`; `Remove` forgets one, the
    files stay), each checked when added, so a user with two XDKs or a Visual C++ 6.0 and a 2008 has both. Nothing
-   in a part may assume one copy: `compilers(folder)` reads that copy only, and its `version` name must be unique
-   per copy (`xdk-3911`, `own-15.0.30729`: configure.py `--own` takes any name, and a project stores
-   `MSVC/<name>`). `kits.folders(id)` lists the copies, `kits.compilers(ids)` the compilers of all of them.
-3. **Register it** in `_registry` at the end of `kits/__init__.py`. It shows in Setup as a toolchain of kind
+   in a part may assume one copy: `compilers(folder, taken)` reads that copy only, and its `version` name must be
+   unique per copy (`xdk-3911`, `own-15.0.30729`: configure.py `--own` takes any name, and a project stores
+   `MSVC/<name>`). The connector also passes the ids the copies before it gave, `taken`, as `{id: build}`: a kit
+   whose id is only a build number uses them so that a copy doesn't take the id of an earlier one that is set up
+   (`kits/visualcpp.py`: 2005's RTM and SP1 are both 14.0.50727, so an SP1 added after an RTM is `own-14.0.50727.762`;
+   with the RTM removed, it is `own-14.0.50727`). `kits.folders(id)` lists the copies, `kits.compilers(ids)` the
+   compilers of all of them.
+4. **Register it** in `_registry` at the end of `kits/__init__.py`. It shows in Setup as a toolchain of kind
    "local" (`toolchains.registry` adds it); it needs no entry in `toolchains.toml`.
-4. **The console takes it**: its `kits` names it, and the console asks the connector for it (`kits.folders`,
+5. **The console takes it**: its `kits` names it, and the console asks the connector for it (`kits.folders`,
    `kits.compilers`) where it's needed. A console that takes kits gets their compilers in `Console.compilers` (it
    lists its own as `compilers`; the connector adds `kit_compilers()`, as `MSVC/<version>`), so a project can be
    switched to one like any other. The PC's `tool_args` passes them to the build (`own_compiler_args`:
-   configure.py's `--own VERSION=RUNNER,CL,INCLUDE`). **Match by build, not by kit**: the console picks the copy
-   whose build is the game's (the Xbox's `game_info`: the XDK copy whose build equals the game's XDK build; the
-   PC's `own_copy`: the Rich header's version and build number against each copy's `build`, else the nearest build
-   of the same version, and it says so), and only when its packs don't have that build. A project template other
-   than PC's takes `--own` the same way.
-   **ROM mode runs a kit's compiler too.** A ROM project's compiler id may name an `OwnCompiler` (its `version`,
+   configure.py's `--own VERSION=RUNNER,CL,INCLUDE`).
+6. **Match by build, not by kit**: the console picks the copy whose build is the game's (the Xbox's `game_info`:
+   the XDK copy whose build equals the game's XDK build; the PC's `own_copy`: the Rich header's version and build
+   number against each copy's `build`, else the nearest build of the same version, and it says so), and only when
+   its packs don't have that build. A project template other than PC's takes `--own` the same way.
+7. **ROM mode runs a kit's compiler too.** A ROM project's compiler id may name an `OwnCompiler` (its `version`,
    `ps3sdk-270`): `Console.kit_compilers` lists it with the console's own, `kits.own_compiler(id)` finds it, and
    `project.compiler_config` runs its exe from the user's copy (through wibo off Windows when `runner` says, its
    folder `root` and headers mounted read-only in the sandbox, nothing copied) with `args` and the console's flags,
@@ -301,9 +309,9 @@ records the folder, and reads it there. Nothing of it is copied, downloaded or p
    (the folder the compiler reads beside `bin/`), `args` and `flags` when you add one, and let the console's
    `default_compiler` pick the copy by build, as the PS3's does by the `.comment` stamp. A copy of a compiler a
    pack already has (another build of it) sets `like` to that pack instead: it then runs through the pack's own
-   command with its folder as `root` (`kits/owncompiler.py`, the ROM consoles' "Your own PS2 compiler" and the rest), and its
-   id starts with the pack's so a console's `startswith` flag rules apply to it.
-5. **Pass the tests**: `uv run pytest tests/test_kits.py -q`. It checks the facts, that it's a local toolchain
+   command with its folder as `root` (`kits/owncompiler.py`, the ROM consoles' "Your own PS2 compiler" and the rest),
+   and its id starts with the pack's so a console's `startswith` flag rules apply to it.
+8. **Pass the tests**: `uv run pytest tests/test_kits.py -q`. It checks the facts, that it's a local toolchain
    nothing downloads, that a console takes it, and that no code outside `kits/` and that console names it. Test
    it with a homemade folder (empty stand-ins, never a file of the real kit).
 

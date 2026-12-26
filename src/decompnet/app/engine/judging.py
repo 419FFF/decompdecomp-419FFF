@@ -455,7 +455,7 @@ class JudgeMixin:
     def _source_of(self, fn) -> str | None:
         """A function's best C, else its latest attempt."""
         row = self.store.one("SELECT source FROM attempts WHERE function_id=? AND source IS NOT NULL ORDER BY id DESC "
-                             "LIMIT 1", fn["id"])
+                             "LIMIT 1", fn["id"], tries=True)
         return fn["best_source"] or (row["source"] if row else None)
 
     def claim_row(self, agent: Agent, project: str | None = None, function: str | None = None, strategy: str = "easiest"):
@@ -466,18 +466,22 @@ class JudgeMixin:
             # one that takes only what it's sent takes them only when set to
             mine = self.helper_takes_stars(proj["slug"], agent.name) or not (
                 cfg.get("stars_chosen") or self.helper_only_sent(proj["slug"], agent.name))
-            # not one it just released: a starred function came straight back, and two agents claimed and
-            # released one some twenty times in an hour
-            released = self.released_lately(agent.id, proj["id"])
-            for name in cfg.get("priority", []) if mine else []:
-                if name in released:
-                    continue
-                row = self.store.one("SELECT f.id, f.status FROM functions f WHERE f.project_id=? AND f.name=?", proj["id"], name)
-                held = self.store.one("SELECT 1 FROM claims c JOIN functions f ON f.id=c.function_id "
-                                      "WHERE c.agent_id=? AND f.status='open'", agent.id)  # #283: dead claims don't count
-                if row and row["status"] == "open" and not held and not self.store.one(
-                        "SELECT 1 FROM claims WHERE function_id=?", row["id"]):
-                    function = name
-                    break
+            prio = self.cfg(proj).get("priority", []) if mine else []
+            if prio and not self.store.one("SELECT 1 FROM claims c JOIN functions f ON f.id=c.function_id "
+                                           "WHERE c.agent_id=? AND f.status='open'", agent.id):  # #283: dead claims don't count
+                with self.store.tx() as db:
+                    cutoff = self._own_release_cutoff(db, agent.id, time.time())
+                for name in prio:
+                    row = self.store.one(
+                        "SELECT f.id, f.status, f.size FROM functions f WHERE f.project_id=? AND f.name=? "
+                        "AND (f.size IS NULL OR f.size > 0) "
+                        "AND f.name NOT IN (SELECT detail FROM events WHERE project_id=? AND agent_id=? "
+                        "                   AND kind='release' AND created_at > ?) "
+                        "AND json_extract(f.meta, '$.not_c.' || json_quote(?)) IS NULL",
+                        proj["id"], name, proj["id"], agent.id, cutoff, agent.name)
+                    if row and row["status"] == "open" and not self.store.one(
+                            "SELECT 1 FROM claims WHERE function_id=?", row["id"]):
+                        function = name
+                        break
         self._yield_autopilot(function, project)
         return Network.claim_row(self, agent, project, function, strategy)

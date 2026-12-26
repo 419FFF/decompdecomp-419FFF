@@ -107,7 +107,7 @@ def test_preview_restores_source_outputs_and_database_even_for_an_exact_match(ri
     after = dict(rig.net.store.one('SELECT * FROM functions WHERE id=1'))
     kept = lambda row: {k: v for k, v in row.items() if k not in ('attempts', 'last_checked')}  # noqa: E731
     assert kept(after) == kept(function)
-    rows = rig.net.store.all('SELECT agent_id, score, source, via FROM attempts')
+    rows = rig.net.store.all('SELECT agent_id, score, source, via FROM attempts', tries=True)
     assert [dict(r) for r in rows] == [{'agent_id': 7, 'score': 100, 'source': SOURCE, 'via': 'try_recipes'}]
     assert rig.net.store.one('SELECT agent_id FROM claims WHERE function_id=1')['agent_id'] == 7
 
@@ -595,6 +595,117 @@ def test_only_this_files_compiler_in_configure_py_is_part_of_the_revision(rig):
     assert revision(rig) != before
 
 
+def _made_project(rig, platform, config):
+    """The rig as a project decompdecomp made for `platform`: its unit and another one in config/v's files."""
+    files = {'.decomp.wtf.json': {'platform': platform, 'version': 'v', 'compiler': 'own'}, **config}
+    for name, text in files.items():
+        path = rig.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text if isinstance(text, str) else json.dumps(text))
+    rig.engine.get = lambda slug: (rig.proj, rig.fp, {'platform': platform})
+
+
+def _functions(**more):
+    """functions.json: the rig's unit calls func_00401100 of the other one, and nothing calls func_00401200."""
+    entry = lambda addr, *calls: {'name': f'_func_{addr:08X}', 'addr': addr, 'size': 16,  # noqa: E731
+                                  'relocs': [[1, 20, f'_func_{c:08X}', 0] for c in calls]}
+    return {'exe': 'orig/v.exe', 'units': {'unit': [entry(0x401000, 0x401100)],
+                                           'other': [entry(0x401100), entry(0x401200, 0x401100)]}, **more}
+
+
+FUNCTIONS, COMPILERS, FLAGS = (f'config/v/{n}.json' for n in ('functions', 'file_compilers', 'file_flags'))
+PC_FILES = {FUNCTIONS: _functions(), COMPILERS: {}, FLAGS: {}}
+SPLIT = _functions()
+SPLIT['units']['third'] = [SPLIT['units']['other'].pop()]
+MOVED = _functions()
+MOVED['units']['unit'][0]['size'] = 32
+DS_COMPILERS = 'config/v/arm9/file_compilers.json'
+
+
+@pytest.mark.parametrize('platform, config, change', [
+    *((pc, PC_FILES, change) for pc in ('pc', 'xbox') for change in (
+        {FUNCTIONS: _functions(names={'func_00401200': 'UpdateTown'})},  # rename_symbol
+        {FUNCTIONS: _functions(names={'func_00401200': 'CFoo::~CFoo'})},  # a constructor's first compile
+        {FUNCTIONS: _functions(names={'func_00401000': 'UpdateTown'})},  # one of this file with no C yet
+        {FUNCTIONS: SPLIT, 'build.ninja': 'build third.obj', 'objdiff.json': None},  # split_file
+        {COMPILERS: {'other.c': '7.1'}, 'build.ninja': 'cl = 7.1'},  # try_compiler
+        {FLAGS: {'other.c': ['/Oy-']}, 'build.ninja': 'cflags = /Oy-'},  # search_flags
+        {'harness/other.drv.cpp': 'void HarnessEntry() {}'})),
+    ('ps4', {FUNCTIONS: _functions()}, {FUNCTIONS: _functions(units={**_functions()['units'], 'other': []})}),
+    *((dtk, {f'config/v/{name}': 'before'}, {f'config/v/{name}': 'after'}) for dtk in ('gc', 'wii')
+      for name in ('symbols.txt', 'splits.txt', 'rels/module/symbols.txt')),
+    *(('nds', {DS_COMPILERS: {}, f'config/v/arm9/{name}': 'before'}, {f'config/v/arm9/{name}': 'after'})
+      for name in ('symbols.txt', 'delinks.txt', 'overlays/ov000/symbols.txt')),
+    ('nds', {DS_COMPILERS: {}}, {DS_COMPILERS: {'other.c': '1.2/sp4'}, 'build.ninja': 'cc = 1.2/sp4'}),
+])
+def test_work_on_another_function_leaves_the_revision_as_it_was(rig, platform, config, change):
+    _made_project(rig, platform, config)
+    before = revision(rig)
+    objdiff = json.loads((rig.root / 'objdiff.json').read_text())
+    objdiff['units'].append(objdiff['units'][0] | {'name': 'third'})
+    _made_project(rig, platform, {n: objdiff if text is None else text for n, text in change.items()})
+    assert revision(rig) == before
+
+
+@pytest.mark.parametrize('platform, config, change', [
+    *((pc, PC_FILES, change) for pc in ('pc', 'xbox') for change in (
+        {FUNCTIONS: MOVED},
+        {FUNCTIONS: _functions(names={'func_00401100': 'CFoo::~CFoo'})},  # one it calls: no source spells that call
+        {FUNCTIONS: _functions(machine='x64')},
+        {FUNCTIONS: _functions(names={'func_00401000': 'CFoo::work'})},  # its own, which the source spells already
+        {FUNCTIONS: '{not json'},
+        {COMPILERS: '{not json'},  # (read leniently elsewhere, as no file has a compiler or flags of its own)
+        {FLAGS: '{not json'},
+        {COMPILERS: {'unit.c': '7.1'}},
+        {FLAGS: {'unit.c': ['/Oy-']}},
+        {'harness/unit.standins.cpp': 'int x;'},
+        {'harness/stubs.h': 'int x;'},
+        {'harness/shared.cpp': 'int x;'})),  # (no unit's: a stand-in may include it)
+    ('ps4', {FUNCTIONS: _functions()}, {FUNCTIONS: MOVED}),
+    ('nds', {DS_COMPILERS: {}}, {DS_COMPILERS: {'unit.c': '1.2/sp4'}}),
+    ('nds', {DS_COMPILERS: {}}, {DS_COMPILERS: '{not json'}),
+    *((p, PC_FILES if p in ('pc', 'xbox') else {}, change) for p in ('pc', 'xbox', 'gc', 'wii', 'nds', 'ps4')
+      for change in ({'config/v/unknown.txt': 'new'}, {'expected/unit.o': 'cut out again'})),
+])
+def test_a_change_to_what_this_file_is_built_from_makes_the_revision_stale(rig, platform, config, change):
+    _made_project(rig, platform, config)
+    before = revision(rig)
+    _made_project(rig, platform, change)
+    assert revision(rig) != before
+
+
+def test_a_batch_is_applied_although_another_function_was_renamed_while_it_ran(rig, monkeypatch):
+    _made_project(rig, 'pc', PC_FILES)
+    real = compile_tools.preview
+
+    def renamed(*args):
+        (rig.root / FUNCTIONS).write_text(json.dumps(_functions(names={'func_00401200': 'UpdateTown'})))
+        return real(*args)
+
+    monkeypatch.setattr(compile_tools, 'preview', renamed)
+    result = compile_tools.try_recipes(rig.net, rig.agent, 'test', 'work', revision(rig), recipes(), apply=True)
+    assert 'Applying two' in result and rig.state.placements == [SOURCE.replace('+ 1', '+ 2')]
+
+
+def test_only_what_a_revision_hashes_counts_towards_the_cap(rig, monkeypatch):
+    monkeypatch.setattr(compile_tools, 'MAX_FILES', 20)
+    src = rig.root / 'src'
+    src.mkdir()
+    for n in range(30):
+        (src / f'{n}.c').touch()
+    assert 'revision:' in compile_tools.brief(rig.net, rig.agent, 'test', 'work')
+    before = revision(rig)
+    unit = rig.root / 'unit.c'
+    unit.write_text('#include "local.h"\n' + unit.read_text())
+    before = revision(rig)
+    (src / 'local.h').write_text('new')  # a header the file includes is still an input
+    assert revision(rig) != before
+    for n in range(30):
+        (src / f'{n}.h').touch()
+    with pytest.raises(NetworkError, match='Too many headers'):
+        revision(rig)
+
+
 def _span(name, args, result):
     return [{'role': 'assistant', 'tool_calls': [{'id': 'c1', 'function': {'name': name, 'arguments': json.dumps(args)}}]},
             {'role': 'tool', 'tool_call_id': 'c1', 'content': result}]
@@ -695,10 +806,10 @@ def test_another_files_compiler_switch_does_not_invalidate_the_brief(rig, monkey
     (rig.root / '.decomp.wtf.json').write_text('{"version": "v"}')
     config = rig.root / 'config' / 'v'
     config.mkdir(parents=True)
-    (config / 'functions.json').write_text('{}')
+    (config / 'functions.json').write_text('{"units": {}}')
     before = revision(rig)
     for path in (config / 'file_compilers.json', config / 'file_flags.json', rig.root / 'build.ninja'):
-        path.write_text('another file changed')
+        path.write_text('{"other.cpp": "changed"}')  # (still JSON: a broken map is hashed whole)
         assert revision(rig) == before
     flags.append('/b')
     assert revision(rig) != before
@@ -706,7 +817,8 @@ def test_another_files_compiler_switch_does_not_invalidate_the_brief(rig, monkey
 
 def test_a_shared_header_this_file_doesnt_include_leaves_the_brief_fresh(rig, monkeypatch):
     """A PC or Xbox project's agents put a few files' types in include/; editing one staled every other brief."""
-    console = SimpleNamespace(file_compiler=lambda fp, source: 'MSVC/7.1', file_flags=lambda fp, source: [])
+    console = SimpleNamespace(file_compiler=lambda fp, source: 'MSVC/7.1', file_flags=lambda fp, source: [],
+                              shared_inputs=lambda fp, unit: ({'config/game/functions.json'}, None))
     monkeypatch.setattr(compile_tools.consoles, 'get', lambda platform: console)
     (rig.root / '.decomp.wtf.json').write_text(json.dumps({'platform': 'pc', 'version': 'game'}))
     (rig.root / 'config' / 'game').mkdir(parents=True, exist_ok=True)
@@ -721,3 +833,48 @@ def test_a_shared_header_this_file_doesnt_include_leaves_the_brief_fresh(rig, mo
     assert revision(rig) == before
     (include / 'used.h').write_text('int a2;\n')
     assert revision(rig) != before
+
+
+def test_a_batch_leaves_a_hold_that_is_long_enough_as_it_is(rig):
+    """A batch wrote its claim's hold again, so one that ran during a Deep permuter search cut the search's longer
+    hold back to the agents' 30 minutes, and the search wrote its own back on its next variant."""
+    far = time.time() + 2 * 3600
+    with rig.net.store.tx() as db:
+        db.execute('INSERT INTO claims VALUES(?,?,?,?)', (1, rig.agent.id, time.time(), far))
+    compile_tools.try_recipes(rig.net, rig.agent, 'test', 'work', revision(rig), recipes())
+    assert rig.net.store.one('SELECT expires_at FROM claims WHERE function_id=1')['expires_at'] == far
+    with rig.net.store.tx() as db:  # a hold about to run out is made longer, as before
+        db.execute('UPDATE claims SET expires_at=? WHERE function_id=?', (time.time() + 60, 1))
+    compile_tools.try_recipes(rig.net, rig.agent, 'test', 'work', revision(rig), recipes())
+    held = rig.net.store.one('SELECT expires_at FROM claims WHERE function_id=1')['expires_at']
+    assert held > time.time() + rig.net.claim_ttl - 60
+
+
+def _batch(rig):
+    compile_tools._hold(rig.net, rig.agent, rig.net.forks._fn('test', 'work'), 'work', 'test')
+
+
+def _try(rig):
+    rig.net.forks._attempt(rig.agent, 'test', 'work', SOURCE, keep=False, quiet=0)
+
+
+@pytest.mark.parametrize('hold', [_batch, _try])
+def test_a_hold_is_written_again_only_under_half_its_time(rig, monkeypatch, hold):
+    """A batch's and a project try's claim, at the edges (review of #433): exactly half the time left isn't written,
+    less is, a hold with no end gets one, one that ran out is claimed again, and another helper's is refused."""
+    now, ttl = 1_000_000.0, rig.net.claim_ttl
+    monkeypatch.setattr(time, 'time', lambda: now)
+
+    def after(agent_id, expires):
+        with rig.net.store.tx() as db:
+            db.execute('INSERT OR REPLACE INTO claims VALUES(1,?,?,?)', (agent_id, now - 100, expires))
+        hold(rig)
+        claim = rig.net.store.one('SELECT * FROM claims WHERE function_id=1')
+        return claim['agent_id'], claim['claimed_at'], claim['expires_at']
+
+    assert after(7, now + ttl / 2) == (7, now - 100, now + ttl / 2)
+    assert after(7, now + ttl / 2 - 1) == (7, now - 100, now + ttl)
+    assert after(7, None) == (7, now - 100, now + ttl)
+    assert after(8, now - 1) == (7, now, now + ttl)  # (whoever held it: it ran out)
+    with pytest.raises(NetworkError, match='claimed by'):
+        after(8, now + 60)

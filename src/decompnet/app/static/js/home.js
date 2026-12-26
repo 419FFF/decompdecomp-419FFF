@@ -159,17 +159,17 @@ const platformName = (p) => ({ gcwii: "GameCube or Wii", playstation: "PlayStati
 const CW_PACK = {
   mwcc: { title: "CodeWarrior", text: "Install CodeWarrior, the compilers GameCube and Wii games were built with (about 80 MB). It's proprietary software, kept by the decomp community: only if you accept that.",
     note: "Not sure? Keep the default; you can change it later in configure.py if functions don't match." },
-  msvc: { title: "Visual C++", text: "Install Visual C++ 6.0, 7.0 and 7.1, the compilers most PC games of 1998-2005 were built with (about 50 MB). It's proprietary software, kept by the decomp community: only if you accept that.",
+  msvc: { title: "Visual C++", text: "Install Visual C++ 6.0, .NET 2002 (7.0) and .NET 2003 (7.1), the compilers most PC games of 1998-2005 were built with (about 50 MB). It's proprietary software, kept by the decomp community: only if you accept that.",
     note: "decompdecomp reads which Visual C++ built the game from the program itself when it can; you can change it later in tools/configure.py. The functions are found by Ghidra (installed once, 540 MB, needs Java 21+)." },
-  msvc2015: { title: "Visual C++ 2017",
-    text: "Install Visual C++ 2017 and its Windows 10 SDK, the compiler PC games of 2015-2019 were built with (about "
+  msvc2015: { title: "Visual C++ 2017 (14.16)",
+    text: "Install Visual C++ 2017 (14.16) and its Windows 10 SDK, the compiler PC games of 2015-2019 were built with (about "
       + "220 MB): this game's program says it builds with it. It's proprietary software, kept by the decomp "
       + "community: only if you accept that. On Linux and macOS it runs through wine, which you install.",
     note: "decompdecomp reads which Visual C++ built the game from the program itself (a version it doesn't have yet "
       + "builds with the nearest it has, and the import says so); you can change it later in tools/configure.py. The "
       + "functions are found by Ghidra (installed once, 540 MB, needs Java 21+); a 64-bit program lists its own, and "
       + "Ghidra names them." },
-  msvc2005: { title: "Visual C++ 2005-2010", text: "Install Visual C++ 2005, 2008 and 2010, the compilers PC games of 2005-2012 were built with (about 600 MB): this game's program says it's one of them. It's proprietary software, kept by the decomp community: only if you accept that.",
+  msvc2005: { title: "Visual C++ 2005 (8.0) to 2010 (10.0)", text: "Install Visual C++ 2005 (8.0), 2008 (9.0) and 2010 (10.0), the compilers PC games of 2005-2012 were built with (about 600 MB): this game's program says it's one of them. It's proprietary software, kept by the decomp community: only if you accept that.",
     note: "decompdecomp reads which Visual C++ built the game from the program itself; you can change it later in tools/configure.py. The functions are found by Ghidra (installed once, 540 MB, needs Java 21+)." },
   mwccarm: { title: "CodeWarrior for DS", text: "Install CodeWarrior for DS, the 24 compiler versions DS games were built with (about 50 MB). It's proprietary software, kept by the decomp community: only if you accept that.",
     note: "Not sure? Keep the default. Games mix versions: a file the game built with another one gets it later, when a helper finds the version its functions match with." },
@@ -300,7 +300,8 @@ function identifyHead(head, file) {
   if (pe32 || pe64) {
     const imageBase = pe64 ? dv.getUint32(pe + 52, true) * 2 ** 32 + dv.getUint32(pe + 48, true)
       : dv.getUint32(pe + 52, true);
-    return { ...base, platform: "win32", order: pe64 ? "64-bit Windows program (.exe)" : "Windows program (.exe)",
+    const dll = (dv.getUint16(pe + 22, true) & 0x2000) !== 0;  // (its header says so, whatever the file's name)
+    return { ...base, platform: "win32", order: `${pe64 ? "64-bit " : ""}Windows program (${dll ? ".dll" : ".exe"})`, dll,
       entry: imageBase + dv.getUint32(pe + 40, true),
       pack: pe64 ? consoleOf("pc")?.pack_x64 || "msvc2015" : pcPack(head, pe), target: pe64 ? "x64" : "x86" };
   }
@@ -352,14 +353,14 @@ function notSupported(head, file) {
     const machine = pe && pe + 6 <= head.length && text(pe, pe + 4) === "PE\0\0" ? dv.getUint16(pe + 4, true) : 0;
     if (machine === 0x14c || machine === 0x8664) {
       return "That Windows program's header is damaged: its optional header isn't a 32-bit or 64-bit program's. "
-        + "Try a clean copy of the game's .exe.";
+        + "Try a clean copy of the game's .exe or .dll.";
     }
     if (machine) {
       return "That Windows program isn't for an x86 processor (it's for ARM or another one). decompdecomp starts PC "
-        + "games from their 32-bit or 64-bit x86 .exe.";
+        + "games from their 32-bit or 64-bit x86 .exe or .dll.";
     }
     return "That's a DOS program, not a Windows one. decompdecomp starts PC games from their 32-bit or 64-bit "
-      + "Windows .exe.";
+      + "Windows .exe or .dll.";
   }
   if (ext === "nds") return "That doesn't look like a DS ROM: its header's checksum is wrong. Try a clean dump of your cartridge.";
   if (ext === "gba") return "That doesn't look like a Game Boy Advance ROM: its header's branch, fixed 0x96 byte or checksum is wrong. Try a clean dump of your cartridge.";
@@ -376,7 +377,7 @@ function notSupported(head, file) {
   return null;
 }
 // 1.0.3 rewrote most of the app: every platform is being tested again, and reports are how a platform moves up
-const TRY_AND_TELL = `This version is new, so <a href="https://github.com/n-delic/decompdecomp/issues" target="_blank" rel="noopener">tell us how it goes</a> on your game.`;
+const TRY_AND_TELL = `This version is new, so <a href="https://github.com/decompteam/decompdecomp/issues" target="_blank" rel="noopener">tell us how it goes</a> on your game.`;
 const NOT_A_GAME = "That isn't a game file decompdecomp can start from scratch (yet). For other platforms, continue a public decomp.";
 
 // A game bigger than this is read where it is, never copied through the window: WebView2's browser process dies on a
@@ -436,7 +437,7 @@ async function pickFile(file, extras = []) {
   $("romStatus").innerHTML = level === "recommended"
     ? `<b>★ Recommended platform.</b> The most tested path to a full decomp you can port and mod. ${TRY_AND_TELL}`
     : `<b>Beta.</b> ${esc(platformName(p) || "This platform")} works, and needs more games tried on it. ${TRY_AND_TELL}`;
-  if (consoleOf(p)?.games_in_folders) {  // a dropped .exe comes alone: its path brings the game's own DLLs along
+  if (consoleOf(p)?.games_in_folders && !info.dll) {  // a dropped .exe comes alone: its path brings its DLLs along
     $("romStatus").insertAdjacentHTML("beforeend", ` A dropped file comes alone: for the game's own DLLs too, <button class="link-btn" type="button" id="romByPath">use its path</button> (its folder, or the .exe) instead.`);
     $("romByPath").onclick = (e) => { e.stopPropagation(); resetDrop(); askPath(); };
   }

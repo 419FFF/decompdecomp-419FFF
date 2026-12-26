@@ -483,7 +483,8 @@ def api_tool_schemas(fork: bool = False, names: list[str] | None = None) -> list
                              count=it("up to 6 small functions at once"),
                              needed_for=st("a function you hold that needs `function` first: you keep both"))),
         "get_function": ("Show any function by name or address. A long one comes in parts.",
-                         s(function=st("name or address", True), part=it("which part of a long one, from 1"))),
+                         s(function=st("name or address", True), part=it("which part of a long one, from 1"),
+                          asm_start=it("forks: read the assembly on from this instruction, where it was cut"))),
         "counterpart": ("The same function on the game's other platforms: matched C there, or best attempt and notes.",
                         s(function=st("name or address", True))),
         "search_linked": ("Search the game's other platforms for similar functions: every word must be in the C, "

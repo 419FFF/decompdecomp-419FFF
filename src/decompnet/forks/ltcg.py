@@ -9,7 +9,8 @@ An LTCG project builds a unit in harness mode (the template's tools/ltcg.py and 
 source, a driver that calls its functions the way the original's call sites do, and stand-ins for what it uses from
 elsewhere, all compiled with /GL and linked into a DLL with /LTCG; its functions are then cut out of the DLL into an
 object laid out like the delinked original, and their references are checked for a one-to-one address mapping.
-The link is Visual C++'s own linker (the compiler's pack), run through wine on Linux and macOS: wibo can't run it.
+The link is Visual C++'s own linker (the compiler's pack), run on Linux and macOS through wibo for .NET 2002 to 2008
+and through wine for 2010 and newer (the template's configure.py, linker_runner).
 This module makes a project one: the template setting, the default flags and a driver skeleton per unit.
 
 An Xbox import tells LTCG from the program (convention.detect: call sites that load EAX, EBX, ESI or EDI right
@@ -45,6 +46,10 @@ DRIVER = """// Harness driver for src/auto/{unit}.cpp. This game was built with 
 // - linker flags for the unit (d3d8ltcg.lib, /d2:-inlT56 ...) go on a line of their own in any of these files:
 //   the comment marker, HARNESS-LINK and a colon, then the flags.
 // The unit is built this way once HarnessEntry is defined (uncomment it); until then it compiles without /GL.
+// A function whose address the original takes (a callback, a method in a vtable) should have its address taken here
+// too, so the linker emits it with the original's standard convention instead of one chosen from the calls alone:
+// extern "C" __declspec(dllexport) void *keep_<address> = reinterpret_cast<void *>(&func_<address>);
+// (name the pointer without func_<address>: dll2coff finds functions in the link's map by it).
 // Functions are found in the link's map by func_<address> in their names, or by an annotation before the
 // definition: `// FUNCTION: 0x<address> [map symbol substring]`.
 #include "common.h"

@@ -6,7 +6,7 @@ const MAP_EVERY_MS = 20000;  // its whole map again, even when nothing said it c
 async function openProject(slug, tab = "overview") {
   show("project");
   const gen = ++S.gen;
-  S.slug = slug; S.lastEvent = 0; S.lastAttempt = 0; S.seq = {}; S.scores = new Map(); S.flash = new Map(); S.sessions = []; S.claims = []; S.covered = false; S.roomSig = null;
+  S.slug = slug; S.lastEvent = 0; S.lastAttempt = 0; S.seq = {}; S.clearedSeq = {}; S.scores = new Map(); S.flash = new Map(); S.sessions = []; S.claims = []; S.covered = false; S.roomSig = null;
   S.apFeed = null; S.stats = null; S.map = []; S.mapSig = null; geo = null;
   S.primed = false; S.openedAt = Date.now() / 1000;
   $("activity").innerHTML = ""; $("thoughts").innerHTML = ""; $("now").innerHTML = ""; S.logFor = null; renderLog();
@@ -140,6 +140,8 @@ function showMap(slug) {
   baseDirty = true;
   renderMapView();
   $("fnTabCount").textContent = S.map.length.toLocaleString();
+  $("fnTabCount").title = S.ov && S.ov.set_aside
+    ? `${S.map.length.toLocaleString()} total (${cFunctions(S.ov).toLocaleString()} C, ${S.ov.set_aside.toLocaleString()} set aside)` : "";
   if (S.tab === "overview") layoutMap(); else applyClaims(false);
   renderList();
   renderProgress();
@@ -177,7 +179,7 @@ async function poll() {
     S.claims = live.claims;
     S.sessions = live.sessions;
     for (const s of live.sessions) {
-      if (s.feed.length) S.seq[s.id] = s.feed[s.feed.length - 1].seq;
+      if (s.feed.length) S.seq[s.id] = Math.max(S.seq[s.id] || 0, s.feed[s.feed.length - 1].seq);
     }
     addThoughts(live.sessions, first);
     if (S.tab === "agents") renderSessions(live.sessions);
@@ -261,7 +263,7 @@ function renderHeader(ov) {
   $("phPct").textContent = pctNum(pct);
   $("phBar").style.width = pct + "%";
   $("phSub").textContent = fork && !ov.ready ? "set up the project to start"
-    : `${ov.matched.toLocaleString()} / ${cFunctions(ov).toLocaleString()} functions${ov.readable ? ` · ${ov.readable.toLocaleString()} readable` : ""}${linkedText(ov)} · ${plural(ov.attempts || 0, "compile")}${S.today ? ` · ${S.today} matched today` : ""}`;
+    : `${ov.matched.toLocaleString()} / ${cFunctions(ov).toLocaleString()} functions${ov.set_aside ? ` (${ov.set_aside.toLocaleString()} set aside)` : ""}${ov.readable ? ` · ${ov.readable.toLocaleString()} readable` : ""}${linkedText(ov)} · ${plural(ov.attempts || 0, "compile")}${S.today ? ` · ${S.today} matched today` : ""}`;
   $("phSub").title = ov.readable ? "Readable: matched functions renamed, typed and commented by agents, and still matching byte for byte" : "";
   const w = workingAgents();
   $("phWorking").hidden = !w.n;

@@ -408,7 +408,7 @@ def _write_readme(net, proj, folder: Path, manifest: dict, functions: dict) -> N
                f"- **Compiler:** {compiler_name}")
     readme = f"""# {proj['name']}: decompdecomp progress
 
-This is a saved decompilation project created with [decompdecomp](https://github.com/n-delic/decompdecomp).
+This is a saved decompilation project created with [decompdecomp](https://github.com/decompteam/decompdecomp).
 AI agents were used during the decompilation; their C attempts were kept only when decompdecomp's byte-for-byte
 judge accepted them as matches.
 
@@ -530,7 +530,7 @@ def _save_best(net, proj, folder: Path) -> dict:
             f"{names.get(r['best_agent_id'], '?')}; it belongs in {source} */\n\n" + r["best_source"].strip() + "\n")
     readme = f"""# {proj['name']}: the closest attempts so far
 
-Saved by [decompdecomp](https://github.com/n-delic/decompdecomp). Each file in `best/` is the closest C an agent wrote
+Saved by [decompdecomp](https://github.com/decompteam/decompdecomp). Each file in `best/` is the closest C an agent wrote
 for a function of the game that doesn't match byte for byte yet: its comment says how close,
 who wrote it and which source file it belongs in. They compile, but they're not the original's code.
 
@@ -737,6 +737,9 @@ def _apply_context(net, slug: str, folder: Path, manifest: dict, log,
                          for f in layout if f["name"] not in known_symbols]
     if _layout_matches_db(net, pid, layout):
         log("the saved layout already matches this project")
+        # its functions need nothing, but the names given to data aren't in the layout
+        starts = {f["vram"] for f in layout}
+        net.apply_remote_layout(slug, [], [s for s in symbols if s["address"] not in starts], log)
     else:
         _join_saved_layout(net, proj, layout, log)
         net.apply_remote_layout(slug, layout, symbols, log)
@@ -917,6 +920,7 @@ def _join_saved_layout(net, proj, layout: list[dict], report=None) -> None:
     report = report or (lambda line: None)
     pid = proj["id"]
     console = net.console(proj)
+    layout_keys = {(entry["name"], entry["vram"]) for entry in layout}
     plans = []
     for entry in layout:
         start, end = entry["vram"], entry["vram"] + entry["size"]
@@ -933,6 +937,8 @@ def _join_saved_layout(net, proj, layout: list[dict], report=None) -> None:
         if len(rows) < 2 or rows[0]["id"] != head["id"]:
             continue
         tails = rows[1:]
+        if any((tail["name"], tail["vram"]) in layout_keys for tail in tails):
+            continue  # the same layout still lists the split piece, so it isn't undoing that split
         if any(tail["status"] == "matched" or tail["matched_source"] for tail in tails):
             raise NetworkError(
                 f"The saved layout would join a function that already matches at 0x{start:08X}. "
@@ -947,11 +953,12 @@ def _join_saved_layout(net, proj, layout: list[dict], report=None) -> None:
     if not plans:
         return
     with net.store.tx() as db:
+        net.store.save_tries()  # (the tails' tries move to the joined function, counts too: read here, not in the plan)
         for head, tails, joined, target in plans:
-            db.execute("UPDATE functions SET size=?,n_insns=?,target=?,relocs=?,asm=?,seed=NULL,attempts=attempts+? "
-                       "WHERE id=?",
+            db.execute("UPDATE functions SET size=?,n_insns=?,target=?,relocs=?,asm=?,seed=NULL,attempts=attempts+"
+                       f"(SELECT SUM(attempts) FROM functions WHERE id IN ({','.join('?' * len(tails))})) WHERE id=?",
                        (joined.size, console.function_insns(joined), target.code, json.dumps(target.to_json()),
-                        console.function_asm(joined), sum(tail["attempts"] or 0 for tail in tails), head["id"]))
+                        console.function_asm(joined), *(tail["id"] for tail in tails), head["id"]))
             moved = 0
             for tail in tails:
                 moved += db.execute("UPDATE attempts SET function_id=? WHERE function_id=?",

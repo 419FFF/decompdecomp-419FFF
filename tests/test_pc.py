@@ -205,7 +205,7 @@ def test_a_32_bit_games_project_is_offered_32_bit_compilers_only(tmp_path, monke
     monkeypatch.setenv("DECOMPNET_TOOLCHAINS", str(tmp_path / "toolchains"))  # (none: refused before it looks)
     game = tmp_path / "game.exe"
     game.write_bytes(_windows_program(rich=[(0x105, 27027, 1)]))
-    with pytest.raises(ForkError, match=r"14\.16-x64 makes x64 code, and this game is an x86 program"):
+    with pytest.raises(ForkError, match=r"2017 \(14\.16, 64-bit\) makes x64 code, and this game is an x86 program"):
         scratch_pe.create(tmp_path / "project", game, compiler="MSVC/14.16-x64", log=lambda *_: None)
     assert not (tmp_path / "project").exists()
     with pytest.raises(ForkError, match="comes in"):  # (its own, 32-bit: on to the pack it needs)
@@ -311,8 +311,11 @@ def test_visual_cpp_2017_files_build_through_wine_with_windows_paths(tmp_path, m
     project = ForkProject(root)
     # what Settings and try_compiler do
     scratch_pe.set_file_compiler(root, "TEST", "src/auto/new.cpp", "MSVC/14.16", "MSVC/6.0")
+    # with no wine to find, the build says how to get it (read when the file builds, not at configure)
+    monkeypatch.setattr(wine_py, "find", lambda: None)
     ok, output = project.run(["ninja", "all_source"], log=lambda _: None, timeout=30)
-    assert not ok and "DECOMPNET_WINE_PREFIX" in output or "has no wine" in output, output  # (no pack: no wine yet)
+    assert not ok and "has no wine" in output, output
+    monkeypatch.setattr(wine_py, "find", lambda: str(fakes / "wine"))
     for tid in ("msvc2015", "winsdk-10.0.17763"):  # the pack is installed now
         (tmp_path / "toolchains" / tid).mkdir(parents=True)
         (tmp_path / "toolchains" / tid / toolchains.MANIFEST).write_text("{}")
@@ -1178,6 +1181,7 @@ def test_an_agents_constructor_and_destructor_name_the_functions_they_are(tmp_pa
     CFoo::CFoo for one function and CFoo::~CFoo for the other, each attempt gives its function that real name (here a
     stand-in build pairs a function by it, as tools/names.py does), committed with the match; an attempt undone takes
     its name back, and a name another function has is refused."""
+    from decompnet.app import compile_tools
     from decompnet.app.engine import RomNetwork
     from decompnet.forks import objdiff
     from decompnet.forks.project import Unit
@@ -1226,6 +1230,8 @@ def test_an_agents_constructor_and_destructor_name_the_functions_they_are(tmp_pa
     assert json.loads(config.read_text())["names"] == {"func_00401000": "CFoo::CFoo", "func_00401020": "CFoo::~CFoo"}
     text = source.read_text()
     assert "CFoo::CFoo() {" in text and "CFoo::~CFoo() {" in text
+    # found by its new name at once, not from the next sync on (#393: the brief said to add the definition first)
+    assert "CFoo::~CFoo() {" in compile_tools.brief(net, agent, "p", "_func_00401020@4")
     # again, as the function is named already: the same definition, no new name
     assert net.attempt(agent, "_func_00401020@4", "CFoo::~CFoo() {\n    x = 1; \n}\n", "p")["matched"]
     with pytest.raises(NetworkError, match="names another"):  # another function can't be CFoo's constructor
@@ -1389,6 +1395,9 @@ def test_agents_match_functions(pc):
     code = code.replace("{", "{ /* the bounds are included */", 1)  # (other C than it has: a rewrite)
     text = polish("")
     assert "both ends included. */\n" + code.splitlines()[0] in text  # no comment sent: the file's stays
+    with pytest.raises(NetworkError, match="Both bounds count"):  # not touching the definition, it wouldn't land
+        net.readability.submit(agent, slug, clamp, "// Both bounds count.\n\n" + code.replace("the bounds", "bounds"))
+    assert file.read_text() == text
     # only polishing's comments go in: a twin's note or an agent's scratch comment replaced a forked decomp's own
     res = net.attempt(agent, clamp, "// scratch\n" + code.replace("the bounds", "bounds"), slug)
     assert res["matched"], res["text"]
@@ -1503,7 +1512,10 @@ def test_a_game_of_2005_to_2010_builds_with_its_own_visual_cpp_and_matches(tmp_p
     said = []
     slug = net.import_rom(build / "demoquest.exe", confirmed=True, log=said.append)
     assert net.overview(slug)["rebuild"]["identical"]
-    assert any(f": Visual C++ {version}" in line and "closest" not in line for line in said), said
+    shown = consoles.compiler_name(f"MSVC/{version}")
+    readme = (Path(net.project_row(slug)["root"]) / "README.md").read_text(encoding="utf-8")
+    assert f"\nCompiler: {shown}. Change " in readme
+    assert any(f": {shown}" in line and "closest" not in line for line in said), said
     configure = (Path(net.project_row(slug)["root"]) / "tools" / "configure.py").read_text()
     assert f'MSVC_VERSION = "{version}"' in configure and '"/EHsc"]' in configure
     syms = _map(build / "symbols.map")
@@ -1555,7 +1567,8 @@ def test_a_file_of_a_newer_game_takes_any_installed_packs_visual_cpp(tmp_path, b
     assert scratch_pe.file_compilers(root, "demoquest") == {last: other}
     if built == "10.0SP1":  # 7.1, from the other pack, builds the file too, and compiles add_score otherwise (2005
         # RTM and 7.1 compile it alike): the file keeps its compiler
-        with pytest.raises(NetworkError, match=f"stays with MSVC/{other}: .* no longer match"):
+        stays = re.escape(f"stays with {consoles.compiler_name(f'MSVC/{other}')}: ")
+        with pytest.raises(NetworkError, match=f"{stays}.* no longer match"):
             net.forks.set_file_compiler_by_hand(slug, last, "MSVC/7.1")
         assert scratch_pe.file_compilers(root, "demoquest") == {last: other}
     assert net._function(adder, slug)["status"] == "matched"
@@ -1576,7 +1589,7 @@ def test_agents_divide_a_file_and_give_it_its_own_compiler(pc):
                                 f"_func_{syms['_clamp_s32']:08X}").startswith("✅ src/auto/text_00401000.cpp is divided")
     assert net.overview(slug)["rebuild"]["identical"]
     second = f"src/auto/text_{syms['_clamp_s32']:08X}.cpp"
-    with pytest.raises(NetworkError, match="stays with MSVC/6.0: .* no longer match"):  # player_take_damage, in it
+    with pytest.raises(NetworkError, match=r"stays with Visual C\+\+ 6\.0: .* no longer match"):  # player_take_damage, in it
         net.forks.set_file_compiler_by_hand(slug, second, "MSVC/7.1")
     assert net.forks.split_file(agent, slug, second, f"_func_{syms['_entity_spawn']:08X}").startswith("✅")
     last = f"src/auto/text_{syms['_entity_spawn']:08X}.cpp"
@@ -1671,7 +1684,7 @@ def _settings_choose_visual_cpp_2017(tmp_path):
     said = net.forks.try_compiler(agent, slug, adder, "MSVC/14.16", source=source)  # (2017 compiles it otherwise)
     assert re.search(r"MSVC/14\.16: [\d.]+% match", said) and "stays with MSVC/6.0" in said, said
     assert net.attempt(agent, adder, source, slug)["matched"]
-    with pytest.raises(NetworkError, match="stays with MSVC/6.0: .* no longer match"):
+    with pytest.raises(NetworkError, match=r"stays with Visual C\+\+ 6\.0: .* no longer match"):
         net.forks.set_file_compiler_by_hand(slug, last, "MSVC/14.16")
     assert scratch_pe.file_compilers(root, "demoquest") == {} and net._function(adder, slug)["status"] == "matched"
 
@@ -1751,8 +1764,8 @@ def test_a_game_of_2017_imports_with_its_own_visual_cpp_and_all_of_it_matches(tm
     net = RomNetwork(tmp_path / "app.db", tmp_path)
     said = []
     slug = net.import_rom(build / "demoquest.exe", confirmed=True, log=said.append)
-    assert any(line.endswith(": Visual C++ 14.16") and "closest" not in line for line in said), said
-    assert "it can match: decompdecomp builds with Visual C++ 14.16" in said
+    assert any(line.endswith(": Visual C++ 2017 (14.16)") and "closest" not in line for line in said), said
+    assert "it can match: decompdecomp builds with Visual C++ 2017 (14.16)" in said
     proj = net.project_row(slug)
     root = Path(proj["root"])
     configure = (root / "tools" / "configure.py").read_text()
@@ -1810,7 +1823,7 @@ def test_a_64_bit_game_imports_with_2017s_64_bit_compiler_and_all_of_it_matches(
     said = []
     slug = net.import_rom(exe, confirmed=True, log=said.append)
     assert any(line.startswith("the program: 64-bit (x64), built with Visual C++ 2017") for line in said), said
-    assert "it can match: decompdecomp builds with Visual C++ 14.16-x64" in said
+    assert "it can match: decompdecomp builds with Visual C++ 2017 (14.16, 64-bit)" in said
     proj = net.project_row(slug)
     root = Path(proj["root"])
     assert 'MSVC_VERSION = "14.16-x64"' in (root / "tools" / "configure.py").read_text()
@@ -2049,7 +2062,7 @@ def test_a_game_whose_visual_cpp_is_not_installed_says_which_pack_to_install(tmp
     (tmp_path / "toolchains" / "msvc" / toolchains.MANIFEST).write_text("{}")
     game = tmp_path / "game.exe"
     game.write_bytes(_windows_program(rich=[(0x84, 30729, 300), (0x91, 30729, 1)], linker=(9, 0)))
-    with pytest.raises(ForkError, match="Visual C\\+\\+ 9.0SP1, which comes in Microsoft Visual C\\+\\+ 2005, 2008"):
+    with pytest.raises(ForkError, match="Visual C\\+\\+ 2008 SP1 \\(9.0\\), which comes in Microsoft Visual C\\+\\+ 2005 \\(8.0\\), 2008"):
         scratch_pe.create(tmp_path / "project", game, log=lambda *_: None)
     assert not (tmp_path / "project").exists()
     # every installed pack goes to the build, 6.0-7.1's last: an older project's configure.py keeps only the last
@@ -2246,7 +2259,7 @@ def test_a_2017_game_without_its_sdk_or_wine_says_so_before_ghidra_runs(tmp_path
     (tmp_path / "toolchains" / "msvc2015" / toolchains.MANIFEST).write_text("{}")
     game = tmp_path / "game.exe"
     game.write_bytes(_windows_program(rich=[(0x105, 27027, 300), (0x102, 27027, 1)], linker=(14, 16)))
-    with pytest.raises(ForkError, match="Visual C\\+\\+ 14.16, which comes in Microsoft Visual C\\+\\+ 2017"):
+    with pytest.raises(ForkError, match="Visual C\\+\\+ 2017 \\(14.16\\), which comes in Microsoft Visual C\\+\\+ 2017 \\(14.16\\)"):
         scratch_pe.create(tmp_path / "project", game, log=lambda *_: None)
     (tmp_path / "toolchains" / "winsdk-10.0.17763").mkdir()
     (tmp_path / "toolchains" / "winsdk-10.0.17763" / toolchains.MANIFEST).write_text("{}")
@@ -2391,14 +2404,99 @@ def test_a_dll_that_builds_with_an_own_copy_through_wine_needs_wine_before_ghidr
     assert not (tmp_path / "project").exists()
 
 
-def test_whole_program_optimisation_is_named_and_a_mostly_ltcg_game_refused():
+def test_whole_program_optimisation_is_named_and_a_mostly_ltcg_game_builds_in_harness_mode(tmp_path, monkeypatch):
+    """A game built mostly with /GL isn't refused: it starts in harness mode, as an Xbox LTCG game does (its units'
+    drivers build with /GL and /LTCG). The user can say otherwise; a 64-bit game is still refused (the harness is
+    32-bit x86 only)."""
     mostly = scratch_pe.describe(_windows_program(rich=[(0x60, 3077, 100), (0x64, 3077, 300)]))
     assert (mostly.whole_program, mostly.compiled) == (300, 400)
-    assert "300 of its 400 compiled files" in mostly.blockers()[0] and "/LTCG" in mostly.blockers()[0]
+    assert mostly.harness() and mostly.blockers() == []
+    harness_said = ("300 of its 400 compiled files were built with whole-program optimisation (/GL): their functions "
+                    "match in harness mode (tools/ltcg.py), when their unit's driver in harness/ calls them")
+    assert mostly.cannot_match() == [harness_said]
+    assert "300 of its 400 compiled files with whole-program optimisation" in mostly.summary()
+    assert mostly.blockers(False)[0] == (
+        "300 of its 400 compiled files were built with whole-program optimisation (/GL and /LTCG): the linker made "
+        "their code for the whole program at once, inlining across files, so no file's code can be matched on its own")
+    assert mostly.cannot_match(False) == [
+        "300 of its 400 compiled files were built with whole-program optimisation (/GL): their functions can't match"]
+    assert not scratch_pe.describe(_windows_program(machine=0x8664, rich=[(0x60, 3077, 100), (0x64, 3077, 300)])
+                                   ).harness()  # x64: the harness is 32-bit x86 only
+    # only some files: harness mode too, the rest builds as today
     some = scratch_pe.describe(_windows_program(rich=[(0x60, 3077, 300), (0x64, 3077, 10)]))
-    assert some.blockers() == [] and some.cannot_match() == [
+    assert some.harness() and some.blockers() == []
+    assert some.cannot_match() == [
+        "10 of its 310 compiled files were built with whole-program optimisation (/GL): their functions match in "
+        "harness mode (tools/ltcg.py), when their unit's driver in harness/ calls them"]
+    assert some.cannot_match(False) == [
         "10 of its 310 compiled files were built with whole-program optimisation (/GL): their functions can't match"]
     assert "10 of its 310 compiled files with whole-program optimisation" in some.summary()
+    # the user's choice ("on"/"off") overrides the Rich header's word
+    none = scratch_pe.describe(_windows_program(rich=[(0x60, 3077, 300)]))
+    assert not none.harness() and none.blockers() == [] and none.cannot_match() == []
+    assert none.harness(True) and none.blockers(True) == [] and none.cannot_match(True) == []
+    assert not none.harness(False)
+    game = tmp_path / "game.exe"
+    game.write_bytes(_windows_program(rich=[(0x60, 3077, 100), (0x64, 3077, 300)]))
+    info = scratch_pe.game_info(game)
+    assert info["ltcg"] is True and info["cannot_match"] == [harness_said]
+    assert scratch_pe._whole_program_plan()(None, [])["manifest"] == {"ltcg": True}
+    with pytest.raises(ForkError, match=re.escape("300 of its 400 compiled files were built with whole-program "
+                                                  "optimisation (/GL and /LTCG)")):
+        scratch_pe.game_info(game, False)
+    assert scratch_pe.game_info(game, True)["ltcg"] is True
+    game.write_bytes(_windows_program(rich=[(0x60, 3077, 300)]))
+    assert scratch_pe.game_info(game)["ltcg"] is False
+    assert scratch_pe.game_info(game, True)["ltcg"] is True
+    # the console asks the question and passes the answer on as True/False (auto: None)
+    pc = consoles.get("pc")
+    seen = {}
+    monkeypatch.setattr(scratch_pe, "create", lambda root, game, **kw: seen.update(kw) or {"platform": "pc"})
+    monkeypatch.setattr(scratch_pe, "tool_args", lambda *a, **k: [])  # (the choice passed on, whatever is installed)
+    for choice, want in (("auto", None), ("on", True), ("off", False), (None, None)):
+        pc.create_project(tmp_path / "x", game, ltcg=choice)
+        assert seen["ltcg"] is want
+
+
+def test_the_imports_ltcg_choice_refuses_a_mostly_gl_game_when_told_off(tmp_path):
+    from decompnet.app.engine import RomNetwork
+
+    game = tmp_path / "game.exe"
+    game.write_bytes(_windows_program(rich=[(0x60, 3077, 100), (0x64, 3077, 300)]))
+    net = RomNetwork(tmp_path / "app.db", tmp_path / "work")
+    with pytest.raises(ForkError, match=re.escape("300 of its 400 compiled files were built with whole-program "
+                                                  "optimisation (/GL and /LTCG)")):
+        net.import_rom(game, confirmed=True, log=lambda *_: None, options={"ltcg": "off"})
+    assert not list((tmp_path / "work").glob("game*"))
+
+
+@pytest.mark.parametrize("harness", [False, True])
+def test_a_gl_dll_is_told_harness_mode_matches_it_only_in_a_harness_project(tmp_path, monkeypatch, harness):
+    """A game with no /GL files of its own doesn't start in harness mode, and the import still said a DLL's /GL
+    functions match in it, as nobody had answered its question (review of #413)."""
+    from decompnet.forks import ghidra
+
+    code = PUSH_FRAME + bytes.fromhex("5dc3")
+    game, args = _own_copy_import(tmp_path, monkeypatch, {"game.exe": _tiny_exe(code), "engine.dll": _tiny_exe(code)},
+                                  ("15.0.30411.1", "VC/bin"))
+    built = scratch_pe.describe(_windows_program(rich=[(0x60, 3077, 300), (0x64, 3077, 10)]))
+    dll = scratch_pe.read_pe((tmp_path / "engine.dll").read_bytes())
+    monkeypatch.setattr(scratch_pe, "find_modules", lambda *_: (
+        [scratch_pe.Module(tmp_path / "engine.dll", "engine.dll", "engine", dll, built, dll.image_base)], []))
+    monkeypatch.setattr(scratch_pe, "ensure_ghidra", lambda log: None)
+    monkeypatch.setattr(ghidra, "functions", lambda path: [_row(TEXT, TEXT + len(code))])
+    said = []
+
+    def log(line):
+        said.append(line)
+        if line.startswith("engine.dll: 1 functions"):
+            raise ForkError("the DLL is read")  # (before the project is written)
+
+    info = {**scratch_pe.game_info(game), "compiler": "own-15.0.30411", "ltcg": harness}
+    with pytest.raises(ForkError, match="the DLL is read"):
+        scratch_pe.create(tmp_path / "project", game, log=log, args=args, info=info)
+    (why,) = [line for line in said if line.startswith("what can't match in engine.dll: ")]
+    assert ("match in harness mode" in why) is harness and ("can't match" in why.split(": ", 1)[1]) is not harness
 
 
 def test_a_program_for_another_processor_is_the_pcs_and_told_why_it_cant_start(tmp_path):
@@ -2965,24 +3063,26 @@ def test_the_padding_the_linker_aligns_every_function_with_doesnt_end_a_source_f
 
 
 def _project(tmp_path: Path, program: bytes, rows: list[dict], unit_bytes: int = 0x1000,
-             exe: bytes | None = None) -> Path:
+             exe: bytes | None = None, module: str = "") -> Path:
     """A PC project's config and delinked objects for a hand-made program (`exe`: the program whole; else what
-    _tiny_exe makes of `program`), as create writes them (no compiler)."""
+    _tiny_exe makes of `program`), as create writes them (no compiler). `module`: the program is a DLL the project was
+    started from, its source files in this folder."""
     root = tmp_path / "proj"
     (root / "orig").mkdir(parents=True)
     exe = exe or _tiny_exe(program)
-    (root / "orig" / "game.exe").write_bytes(exe)
+    file = f"orig/game.{'dll' if module else 'exe'}"
+    (root / file).write_bytes(exe)
     pe = scratch_pe.read_pe(exe)
     groups = {}
     found = scratch_pe.analyse(pe, rows)
     for f in found:  # (one source file per function, to move pieces between them)
-        groups[f"text_{f.addr:08X}"] = [scratch_pe._entry(pe, f)]
-    thunks = scratch_pe.thunk_calls({"": pe}, found)
-    info = {"exe": "orig/game.exe", "sha1": hashlib.sha1(exe).hexdigest(), "image_base": 0x400000,
-            "units": groups, **({"thunks": thunks} if thunks else {})}
+        groups[f"{module and module + '/'}text_{f.addr:08X}"] = [scratch_pe._entry(pe, f)]
+    thunks = scratch_pe.thunk_calls({module: pe}, found)
+    info = {"exe": file, "sha1": hashlib.sha1(exe).hexdigest(), "image_base": pe.image_base,
+            **({"module": module} if module else {}), "units": groups, **({"thunks": thunks} if thunks else {})}
     (root / "config" / "game").mkdir(parents=True)
     (root / "config" / "game" / "functions.json").write_text(json.dumps(info))
-    (root / "src" / "auto").mkdir(parents=True)
+    (root / "src" / "auto" / module).mkdir(parents=True)
     for unit in groups:
         (root / "src" / "auto" / f"{unit}.cpp").write_text('#include "common.h"\n')
     _delink(root)
@@ -2997,6 +3097,7 @@ def _delink(root: Path) -> None:
     out.mkdir(parents=True)
     delink = _template_tool("delink")
     for unit, functions in info["units"].items():
+        (out / f"{unit}.obj").parent.mkdir(exist_ok=True)
         (out / f"{unit}.obj").write_bytes(delink.coff(functions, exe))
 
 
@@ -3305,7 +3406,7 @@ def test_a_source_files_code_in_several_places_is_several_spans(tmp_path, monkey
     switched = []
     monkeypatch.setattr(ForkEngine, "set_file_compiler_by_hand",
                         lambda self, slug, source, compiler: switched.append(source))
-    assert net.forks.set_compiler_ranges("p", [[0x401030, 0x401040]], "MSVC/7.1") == "1 source file built with Visual C++ 7.1."
+    assert net.forks.set_compiler_ranges("p", [[0x401030, 0x401040]], "MSVC/7.1") == "1 source file built with Visual C++ .NET 2003 (7.1)."
     assert switched == [lib]
     assert net.filecompilers._file_of("p", 0x401030) == lib and net.filecompilers._file_of("p", 0x401020) is None
     assert sorted(net.filecompilers.build("p").of) == [0x401000, 0x401010, 0x401030, 0x401040, 0x401060, 0x401070]
@@ -4632,7 +4733,7 @@ def test_the_survey_confirms_another_visual_cpp_and_its_neighbouring_file_applie
     (suggestion,) = net.cfg(net.project_row("p"))["suggestions"]
     assert suggestion["status"] == "applied" and suggestion["ranges"] == [[0x401020, 0x401040]]
     text = net.compiler_map_text("p")
-    assert "1 functions confirmed in 3 files" in text and "#1 0x401020-0x401030 Visual C++ 7.1: confirmed by" in text
+    assert "1 functions confirmed in 3 files" in text and "#1 0x401020-0x401030 Visual C++ .NET 2003 (7.1): confirmed by" in text
     answer = net.compiler_answer("p")
     assert answer["checks"][0]["status"] == "confirmed" and answer["survey"]["confirmed"] == 1
 
@@ -4648,7 +4749,7 @@ def test_a_functions_brief_says_when_the_map_says_its_file_looks_built_by_anothe
     assert net.filecompilers.survey("p")["confirmed"] == 2
     source = "src/auto/text_00401030.cpp"
     assert net.filecompilers.brief("p", net._function("_func_00401030", "p"), source) == [
-        f"The compiler map says {source} looks built by Visual C++ 7.1: if it won't match, "
+        f"The compiler map says {source} looks built by Visual C++ .NET 2003 (7.1): if it won't match, "
         'try_compiler("_func_00401030", "MSVC/7.1").']
     assert net.filecompilers.brief("p", net._function("_func_00401000", "p"), "src/auto/text_00401000.cpp") == []
 
@@ -4774,7 +4875,7 @@ def test_a_suggested_file_compiler_both_neighbours_refute_is_a_quirk(tmp_path, m
     assert check["status"] == "quirk" and not switched
     assert net.cfg(net.project_row("p"))["suggestions"][0]["status"] == "dismissed"
     note = net.store.one("SELECT text FROM notes WHERE function_id=?", net._function("_func_00401020", "p")["id"])
-    assert "Range check #1" in note["text"] and "matches with Visual C++ 7.1" in note["text"]
+    assert "Range check #1" in note["text"] and "matches with Visual C++ .NET 2003 (7.1)" in note["text"]
 
 
 def test_a_neighbouring_file_nobody_can_tell_yet_goes_to_an_agent(tmp_path, monkeypatch):
@@ -4794,6 +4895,37 @@ def test_a_neighbouring_file_nobody_can_tell_yet_goes_to_an_agent(tmp_path, monk
     (check,) = net.cfg(net.project_row("p"))["file_checks"]
     assert check["status"] == "confirmed" and switched == [([[0x401010, 0x401030]], "MSVC/7.1")]
     assert net.cfg(net.project_row("p"))["priority"] == []
+
+
+def test_file_range_check_picks_smallest_function_and_skips_huge_ones(tmp_path, monkeypatch):
+    """#418: a file range check stars the smallest open function within MAX_TASK_INSNS rather than an arbitrary huge
+    one, and falls back to the other side when the nearest file only has huge open functions."""
+    net, root, switched = _file_compiler_project(tmp_path, monkeypatch, _only_with("00401020"))
+    with net.store.tx() as db:
+        db.execute("UPDATE functions SET n_insns=1200 WHERE name='_func_00401010'")
+        db.execute("UPDATE functions SET n_insns=30 WHERE name='_func_00401030'")
+    agent = net.local_agent("claude-sonnet-5-5-1")[0]
+    net.suggest(agent, "p", "7.1 built these", compiler="MSVC/7.1", ranges="0x401020-0x401030")
+    (check,) = net.cfg(net.project_row("p"))["file_checks"]
+    assert check["status"] == "waiting" and net.cfg(net.project_row("p"))["priority"] == ["_func_00401030"]
+    assert "_func_00401030" in check["said"]
+
+    with net.store.tx() as db:
+        db.execute("UPDATE functions SET n_insns=1200 WHERE name='_func_00401030'")
+    net.set_priority("p", "_func_00401030", False)
+    net._update_cfg("p", lambda cfg: cfg.update(file_checks=[], suggestions=[]))
+    net.suggest(agent, "p", "7.1 built these", compiler="MSVC/7.1", ranges="0x401020-0x401030")
+    (check,) = net.cfg(net.project_row("p"))["file_checks"]
+    assert check["status"] == "waiting" and net.cfg(net.project_row("p"))["priority"] == []
+    assert "too large" in check["said"]
+
+    with net.store.tx() as db:
+        db.execute("UPDATE functions SET n_insns=NULL WHERE name IN ('_func_00401010', '_func_00401030')")
+    net._update_cfg("p", lambda cfg: cfg.update(file_checks=[], suggestions=[]))
+    net.suggest(agent, "p", "7.1 built these", compiler="MSVC/7.1", ranges="0x401020-0x401030")
+    (check,) = net.cfg(net.project_row("p"))["file_checks"]
+    assert check["status"] == "waiting" and net.cfg(net.project_row("p"))["priority"] == []
+    assert "too large" in check["said"]
 
 
 def test_a_file_check_left_checking_does_not_spin_after_a_restart(tmp_path, monkeypatch):
@@ -5000,13 +5132,13 @@ def test_a_pc_projects_header_names_its_visual_cpp_not_codewarrior(tmp_path, mon
     proj, _, cfg = net.forks.get("p")
     net.forks._save_cfg(proj, {**cfg, "compiler": "MSVC/14.16"})
     ov = net.overview("p")  # (a project made before file_compilers.json: Settings has no compiler for it)
-    assert (ov["compiler_name"], ov["compiler_label"]) == ("MSVC/14.16", "Visual C++ 14.16 (2017)")
+    assert (ov["compiler_name"], ov["compiler_label"]) == ("MSVC/14.16", "Visual C++ 2017 (14.16)")
     scratch_pe.compilers_file(root, "game").write_text("{}")  # its own is .decomp.wtf.json's, 6.0, changed since
     ov = net.overview("p")
     assert ov["compiler_label"] == ov["compiler"]["name"] == "Visual C++ 6.0" and ov["compiler_name"] == "MSVC/14.16"
     monkeypatch.setattr(type(net), "project_missing", lambda self, proj: "its folder isn't there")
     ov = net.overview("p")  # (what the database knows, for a project whose folder is missing)
-    assert ov["missing"] and ov["compiler_label"] == "Visual C++ 14.16 (2017)"
+    assert ov["missing"] and ov["compiler_label"] == "Visual C++ 2017 (14.16)"
     # GameCube, Wii and DS projects keep what their header said: their consoles name their CodeWarriors so
     assert ForkEngine._compiler_label({"compiler": "GC/1.3.2"}, {}) == "CodeWarrior GC/1.3.2"
     assert ForkEngine._compiler_label({"compiler": "DS/2.0/sp1p5"}, {}) == "CodeWarrior for DS 2.0/sp1p5"
@@ -5517,6 +5649,113 @@ def test_a_game_folder_brings_its_dll_and_agents_match_the_dlls_functions(tmp_pa
     symbol = next(fn["name"] for fns in info["units"].values() for fn in fns if fn["name"].endswith(clamp))
     res = net.attempt(agent, symbol, csource.get(GAME.read_text(), "clamp_s32"), slug)
     assert res["matched"], res["text"]
+
+
+def test_a_dll_is_told_by_its_header_and_its_folder_named_by_its_file(tmp_path):
+    dll, exe = _tiny_program(DLL_CODE, 0x10000000), _tiny_program(DLL_CODE, 0x10000000, dll=False, stripped=True)
+    assert scratch_pe.is_dll(dll) and not scratch_pe.is_dll(exe) and not scratch_pe.is_dll(b"not a program")
+    pc = consoles.get("pc")
+    assert (pc.upload_name(dll), pc.upload_name(exe)) == ("game.dll", "game.exe")
+    # agents may not write in a folder named config or tools (forks/project.py): such a DLL's files were out of reach
+    names = {f"{stem}.dll": scratch_pe.module_name(Path(f"{stem}.dll")) for stem in ("My-Engine 2", "config", "---")}
+    assert names == {"My-Engine 2.dll": "my_engine_2", "config.dll": "config_", "---.dll": "dll"}
+    for name in names.values():
+        ForkProject(tmp_path).safe_path(f"src/auto/{name}/text_10001000.cpp", write=True)
+    (tmp_path / "config.dll").write_bytes(dll)
+    found, _ = scratch_pe.find_modules(tmp_path / "game.exe", scratch_pe.read_pe(_tiny_exe(b"\xc3")))
+    assert [m.name for m in found] == ["config_"]  # (beside an .exe too)
+
+
+def test_a_project_of_a_dll_rebuilds_it_and_reads_a_new_analysis_into_its_folder(tmp_path):
+    dll = _tiny_program(DLL_CODE, 0x10000000, relocs=DLL_RELOCS)
+    rows = [_row(0x10001000, 0x10001006), _row(0x10001010, 0x10001016)]
+    root = _project(tmp_path, b"", rows[:1], exe=dll, module="engine")
+    result = scratch_pe.check_code(root, "game", log=lambda *_: None)
+    assert result["identical"], result
+    assert (root / "build" / "game" / "game.dll").read_bytes() == dll
+    assert json.loads((root / "build" / "game" / "rebuild.json").read_text())["output"] == "build/game/game.dll"
+    assert scratch_pe.complete_last_instructions(root, "game") == 0
+    # Ghidra took the two functions for one this time: they stay in the DLL's folder
+    assert scratch_pe.reanalyse_program(root, "game", {"engine": [_row(0x10001000, 0x10001016)]})
+    units = json.loads((root / "config" / "game" / "functions.json").read_text())["units"]
+    assert units and all(unit.startswith("engine/") for unit in units)
+    (root / "orig" / "game.dll").unlink()
+    assert scratch_pe.missing(root, "game") == ["orig/game.dll"]
+    # a project made before, or from an .exe, says no "module": its program is the one with no folder
+    assert _template_tool("delink").programs({"exe": "orig/game.exe", "sha1": "x"}) == {"": ("orig/game.exe", "x", None)}
+
+
+def test_a_dll_starts_a_project_of_its_own_alone_and_named_by_its_exports(tmp_path, monkeypatch):
+    """A DLL picked itself was imported as the game's .exe, and again as a DLL beside it, with every other DLL of its
+    folder. Without Ghidra or a compiler: the first build only cuts the functions out."""
+    dll = _game_folder(tmp_path) / "engine.dll"
+    tools = tmp_path / "toolchains"
+    (tools / "6.0").mkdir(parents=True)
+    monkeypatch.setattr(toolchains, "installed", lambda *_, **__: {})
+    monkeypatch.setattr(toolchains, "path", lambda *_, **__: tools)
+    monkeypatch.setattr(toolchains, "runtime_error", lambda *_: None)
+    monkeypatch.setattr(scratch_pe, "ensure_ghidra", lambda log: None)
+    analysed = []
+    # (Ghidra gives an exported function its export's name)
+    monkeypatch.setattr(ghidra, "functions", lambda program: analysed.append(program) or [
+        {**_row(0x10001000, 0x10001006), "name": "Engine_Init", "source": "IMPORTED"}, _row(0x10001010, 0x10001016)])
+
+    def build(cmd, root, *_):
+        if cmd[0] == "ninja":
+            subprocess.run([sys.executable, "tools/delink.py", "config/engine/functions.json", "build/engine/target"],
+                           cwd=root, check=True)
+            (root / "objdiff.json").write_text("{}")
+    monkeypatch.setattr(scratch_pe, "_run", build)
+    root, said = tmp_path / "project", []
+    info = {**scratch_pe.game_info(dll), "compiler": "6.0"}
+    scratch_pe.create(root, dll, info=info, args=["--msvc", str(tools)], log=said.append)
+    assert analysed == [dll] and "engine.dll is a DLL: this project is for it alone, not for the programs beside it" in said
+    config = json.loads((root / "config" / "engine" / "functions.json").read_text())
+    assert (config["exe"], config["module"]) == ("orig/engine.dll", "engine") and "modules" not in config
+    assert [p.name for p in (root / "orig").iterdir()] == ["engine.dll"]
+    # as beside an .exe: the symbol by address, the export's name in "names" (once, with no engine_ in front)
+    assert {u: [fn["name"] for fn in fns] for u, fns in config["units"].items()} == {
+        "engine/text_10001000": ["_func_10001000", "_func_10001010"]}
+    assert config["names"] == {"func_10001000": "Engine_Init", "func_10001010": "Engine_Data"}
+    assert (root / "src" / "auto" / "engine" / "text_10001000.cpp").is_file()
+    manifest = json.loads((root / ".decomp.wtf.json").read_text())
+    assert manifest["game"]["path"] == "orig/engine.dll" and manifest["game"]["what"].endswith("(.dll)")
+    assert manifest["rebuild"]["identical"]
+    assert "`orig/engine.dll`" in (readme := (root / "README.md").read_text()) and ".exe" not in readme
+
+
+@needs_tools
+@pytest.mark.skipif(toolchains.installed("msvc2005") is None, reason="the demo's DLL is built with Visual C++ 2010 SP1")
+def test_a_dll_imported_alone_matches_and_is_reimported_as_beside_its_program(tmp_path):
+    """Demo Quest's DLL (build.py dll) picked itself, its .exe beside it: a project of the DLL alone, its functions
+    named by its exports; an agent matches one written under its export's name, and Reimport keeps it all."""
+    from decompnet.app.engine import RomNetwork
+
+    dll = DEMO / "build" / "dll" / "demoquest.dll"
+    if not dll.exists():
+        subprocess.run([sys.executable, str(DEMO / "build.py"), "dll"], check=True)
+    net = RomNetwork(tmp_path / "app.db", tmp_path)
+    slug = net.import_rom(dll, confirmed=True, log=lambda *_: None)
+    root = Path(net.project_row(slug)["root"])
+    path = root / "config" / "demoquest" / "functions.json"
+    text = path.read_text()
+    info = json.loads(text)
+    assert (info["exe"], info["module"]) == ("orig/demoquest.dll", "demoquest") and "modules" not in info
+    assert all(unit.startswith("demoquest/") for unit in info["units"])
+    assert {"clamp_s32", "player_take_damage", "entity_default_hp"} <= set(info["names"].values())
+    agent, _ = net.local_agent("pc-agent")
+    header = (GAME.parent / "game.h").read_text().split("#define NULL ((void *)0)", 1)[1].rsplit("#endif", 1)[0]
+    assert net.forks.edit_file(agent, slug, "include/common.h", "", header, "the game's types").startswith("✅")
+    clamp = next(key for key, real in info["names"].items() if real == "clamp_s32")
+    symbol = next(fn["name"] for fns in info["units"].values() for fn in fns if fn["name"].endswith(clamp))
+    res = net.attempt(agent, symbol, csource.get(GAME.read_text(), "clamp_s32"), slug)
+    assert res["matched"], res["text"]
+    result = net.forks.check_rom(slug, log=lambda *_: None)
+    assert result["identical"], result
+    built = json.loads((root / "build" / "demoquest" / "rebuild.json").read_text())
+    assert built["output"] == "build/demoquest/demoquest.dll" and built["c"] == [symbol]
+    assert net.forks.reimport(slug, dll, log=lambda *_: None)["said"].startswith("the new analysis changed nothing")
+    assert path.read_text() == text
 
 
 def _own_copies(tmp_path, monkeypatch, *builds):
@@ -6256,12 +6495,18 @@ def test_build_env_survives_an_unreadable_own_copy(tmp_path, monkeypatch):
     monkeypatch.setenv("DECOMPNET_TOOLCHAINS", str(tmp_path / "toolchains"))
     copy = make_vc(tmp_path, "19.29.30133.0", "VC/bin/Hostx86/x86")
     toolchains.install("visualcpp", folder=copy, accept_license=True, log=lambda *_: None)
+    monkeypatch.setattr(wine, "find", lambda: "/opt/wine/bin/wine")
+    assert wine.build_env().get("DECOMPNET_WINE") == "/opt/wine/bin/wine"  # readable, the copy needs wine
     broken = copy / "bin" / "Hostx86" / "x86"  # where cl.exe and c2.dll are
-    broken.chmod(0o000)
-    try:
-        assert wine.build_env() == {}  # no wine packs installed and the only copy is unreadable: nothing to do
-    finally:
-        broken.chmod(0o755)
+    iterdir = Path.iterdir
+
+    def denied(self):  # (raised here, not left to chmod: root lists a folder whatever its mode)
+        if self == broken:
+            raise PermissionError(13, "Permission denied", str(self))
+        return iterdir(self)
+
+    monkeypatch.setattr(Path, "iterdir", denied)
+    assert wine.build_env() == {}  # no wine packs installed and the only copy is unreadable: nothing to do
 
 
 def test_x86_pack_does_not_hide_a_matching_own_x64_copy(tmp_path, monkeypatch):
@@ -6287,3 +6532,112 @@ def test_a_64_bit_game_reaches_the_users_own_x64_copy(tmp_path, monkeypatch):
     # can (installed is True because built.own is found). Before the fix, a 64-bit game got own=None here too.
     rows = scratch_pe.program_compilers(data)
     assert rows and all(installed for *_, installed in rows)
+
+
+# --------------------------------------------------- copies that share a build number (Visual C++ 2005 RTM and SP1)
+def test_builds_md_reads_a_copy_whose_id_names_its_revision():
+    """A copy registered under a build number another copy took is named by its whole file version
+    (own-14.0.50727.762): /MD is still decided by the product that version is, with and without -x64."""
+    dll = scratch_pe.read_pe(_importing(["KERNEL32.dll", "VCRUNTIME140.dll", "api-ms-win-crt-string-l1-1-0.dll"]))
+    assert scratch_pe.builds_md(dll, "own-19.29.30137.7")
+    assert scratch_pe.builds_md(dll, "own-19.29.30137.7-x64")
+    assert not scratch_pe.builds_md(dll, "own-15.0.30729.1")  # (2008: its msvcr90 isn't yet)
+
+
+def test_set_own_compiler_writes_a_whole_build_id_whole(tmp_path):
+    """A project switched to the copy whose id is its whole file version stores that id everywhere, as it does a
+    three-number one."""
+    root = _project(tmp_path, PROGRAM, ROWS)
+    manifest = {"created": "from scratch", "platform": "pc", "version": "game", "compiler": "MSVC/6.0"}
+    (root / ".decomp.wtf.json").write_text(json.dumps(manifest))
+    shutil.copytree(Path(scratch_pe.__file__).with_name("project_template") / "tools", root / "tools")
+    fp = ForkProject(root)
+    pc = consoles.get("pc")
+    sources = sorted(pc.file_ranges(fp))
+    pc.set_own_compiler(fp, "MSVC/own-14.0.50727.762", sources)
+    assert 'MSVC_VERSION = "own-14.0.50727.762"' in (root / "tools/configure.py").read_text()
+    assert json.loads((root / ".decomp.wtf.json").read_text())["compiler"] == "MSVC/own-14.0.50727.762"
+    assert pc.file_compiler(fp, "") == "MSVC/own-14.0.50727.762"
+
+
+def test_configure_builds_a_file_with_the_second_of_two_copies_of_one_build_number(tmp_path, monkeypatch):
+    """2005's RTM and SP1 are both 14.0.50727: the second copy's compiler is offered under its whole file version, and
+    a file that names it builds with that copy's cl.exe. A file that named the first copy's before the second was set
+    up builds with the first's still."""
+    root = tmp_path / "project"
+    shutil.copytree(Path(scratch_pe.__file__).with_name("project_template") / "tools", root / "tools")
+    (root / "src/auto").mkdir(parents=True)
+    (root / "src/auto/one.cpp").write_text("int f(void) { return 1; }\n")
+    (root / "src/auto/two.cpp").write_text("int g(void) { return 2; }\n")
+    config = root / "config/TEST/functions.json"
+    config.parent.mkdir(parents=True)
+    config.write_text(json.dumps({"exe": "orig/test.exe", "units": {"one": {}, "two": {}}}))
+    (root / "include").mkdir()
+
+    def built_with(one: str, two: str) -> list[str]:
+        """The cl.exe build.ninja gives each file (its `cl =`: the --own arguments in it name every copy's)."""
+        config.with_name("file_compilers.json").write_text(json.dumps({"src/auto/one.cpp": one, "src/auto/two.cpp": two}))
+        own = [replace(c, runner="none") for c in kits.compilers(("visualcpp",))]
+        subprocess.run([sys.executable, str(root / "tools/configure.py"), "TEST", *scratch_pe.own_compiler_args(own)],
+                       check=True, capture_output=True, timeout=30, cwd=root)
+        ninja = re.sub(r"\$\n\s*", "", (root / "build.ninja").read_text(encoding="utf-8"))  # (its long lines whole)
+        return re.findall(r"^  cl = (.*)$", ninja, re.M)
+
+    _own_copies(tmp_path, monkeypatch, "14.0.50727.42")
+    rtm = str(tmp_path.resolve() / "vc0/VC/bin/cl.exe")
+    assert built_with("own-14.0.50727", "own-14.0.50727") == [rtm, rtm]
+    sp1 = make_vc(tmp_path / "sp1", "14.0.50727.762").resolve() / "bin/cl.exe"
+    toolchains.install("visualcpp", folder=tmp_path / "sp1", accept_license=True, log=lambda *_: None)
+    assert built_with("own-14.0.50727", "own-14.0.50727.762") == [rtm, str(sp1)]
+
+
+def test_a_pack_compiler_is_named_by_its_product_and_version():
+    """The packs' compilers are named as a game built with them is ("Visual C++ 2008 SP1", once "Visual C++ 9.0 SP1"),
+    with the version their id has, and by every console that lists one: consoles.compiler_name takes the first
+    console's entry (the Xbox's for 7.0 and 7.1), so two names for one id would show a different one by screen."""
+    from decompnet.consoles.pc import MSVC_VERSIONS
+
+    names = {"MSVC/6.0": "Visual C++ 6.0", "MSVC/7.0": "Visual C++ .NET 2002 (7.0)",
+             "MSVC/7.1": "Visual C++ .NET 2003 (7.1)", "MSVC/8.0": "Visual C++ 2005 (8.0)",
+             "MSVC/8.0SP1": "Visual C++ 2005 SP1 (8.0)", "MSVC/9.0": "Visual C++ 2008 (9.0)",
+             "MSVC/9.0SP1": "Visual C++ 2008 SP1 (9.0)", "MSVC/10.0": "Visual C++ 2010 (10.0)",
+             "MSVC/10.0SP1": "Visual C++ 2010 SP1 (10.0)", "MSVC/14.16": "Visual C++ 2017 (14.16)",
+             "MSVC/14.16-x64": "Visual C++ 2017 (14.16, 64-bit)"}
+    assert list(names) == MSVC_VERSIONS
+    assert {cid: consoles.compiler_name(cid) for cid in names} == names
+    for console in ("pc", "xbox"):
+        listed = {c.id: c.name for c in consoles.get(console).compilers if c.id in names}
+        assert listed and listed == {cid: names[cid] for cid in listed}, console
+    described = dict(consoles.get("pc").packs)
+    for cid, name in names.items():  # (what its pack is called names it so too: "2008 (9.0)", its SP1 or not)
+        pack = scratch_pe.compiler_pack(cid.removeprefix("MSVC/"))
+        short = name.removeprefix("Visual C++ ").replace(" SP1", "").replace(", 64-bit", "")
+        assert short in toolchains.get(pack).name and short in described[pack], cid
+
+
+def test_an_agent_can_suggest_a_compiler_by_its_id_its_name_or_its_version(tmp_path, monkeypatch):
+    """suggest took "Visual C++ 7.1" when that was the compiler's name: its product's name is taken now, and its
+    version alone still is."""
+    net, _, _ = _file_compiler_project(tmp_path, monkeypatch, {})
+    agent = net.local_agent("autopilot")[0]
+    for asked in ("MSVC/7.1", "Visual C++ .NET 2003 (7.1)", " visual c++ 7.1"):
+        net.suggest(agent, "p", f"asked as {asked}", compiler=asked)
+    (suggestion,) = net.cfg(net.project_row("p"))["suggestions"]
+    assert suggestion["toolchain"] == "MSVC/7.1"
+    with pytest.raises(NetworkError, match="no compiler 'Visual C.. 7.2' for this game; its own: MSVC/6.0"):
+        net.suggest(agent, "p", "no such one", compiler="Visual C++ 7.2")
+    pc = consoles.get("pc")
+    assert pc.compiler_asked("Visual C++ 9.0 SP1", pc.compilers) == "MSVC/9.0SP1"
+    assert pc.compiler_asked("9.0 SP1", pc.compilers) is None
+
+
+@pytest.mark.parametrize("cid, name", [
+    ("MSVC/own-15.0.30729", "your Visual C++ 2008 SP1 (15.0.30729)"),
+    ("MSVC/own-14.0.50727.762", "your Visual C++ 2005 SP1 (14.0.50727.762)"),
+    ("MSVC/own-19.16.27027-x64", "your Visual C++ 2017 (19.16.27027, 64-bit)"),
+    ("MSVC/xdk-3911", "XDK 3911's Visual C++"),
+    ("MSVC/own-7.0.1", "MSVC/own-7.0.1"),  # (no Visual C++ it could be)
+    ("MSVC/9.9", "MSVC/9.9")])
+def test_a_copy_that_isnt_set_up_is_named_from_its_id(cid, name):
+    """A project can name a copy of the user's own that isn't set up here: errors said "MSVC/own-15.0.30729"."""
+    assert consoles.compiler_name(cid) == name

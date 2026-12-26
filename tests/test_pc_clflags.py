@@ -53,7 +53,7 @@ def test_named_flags_are_checked_against_the_files_compiler():
     assert clflags.parse("/GS- /hotpatch", "MSVC/8.0", "x86") == ["/GS-", "/hotpatch"]
     assert clflags.parse("-O1  -Oy-", "MSVC/6.0", "x86") == ["/O1", "/Oy-"]  # (cl.exe takes - for /)
     assert clflags.parse("/Gs4096 /Gs4096", "MSVC/6.0", "x86") == ["/Gs4096"]
-    with pytest.raises(NetworkError, match=r"isn't taken by Visual C\+\+ 6.0 \(x86\)\. Allowed, by group: frame "
+    with pytest.raises(NetworkError, match=r"isn't taken by Visual C\+\+ 6.0 for x86\. Allowed, by group: frame "
                                            r"pointer: /Oy- /Oy;") as said:
         clflags.parse("/GS-", "MSVC/6.0", "x86")
     assert "/hotpatch" not in str(said.value) and "/Gs<bytes>" in str(said.value)
@@ -183,3 +183,10 @@ def test_each_visual_cpp_takes_what_the_catalogue_says(pack, version):
                 and "D9035" not in out:  # (2005 and later still build /GX, saying it's deprecated)
             wrong.append(f"{f.flag}: catalogue says {'yes' if takes else 'no'}, cl.exe: {out.strip()[:160]!r}")
     assert not wrong, f"Visual C++ {version}:\n" + "\n".join(wrong)
+
+
+def test_a_copy_named_by_its_whole_build_reads_as_its_product():
+    """kits/visualcpp.py names a copy by its whole file version when an earlier copy took its build number
+    (2005's RTM and SP1 are both 14.0.50727): its flags are still its product's."""
+    assert clflags.version_key("MSVC/own-14.0.50727.762") == (8, 0, 0)
+    assert clflags.version_key("own-19.29.30137.7-x64") == (14, 29, 0)

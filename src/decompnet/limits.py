@@ -6,8 +6,8 @@ On Linux each heavy command runs in its own systemd scope with a memory cap and 
 is stopped.
 
 How memory is capped, system by system (macOS has no systemd and no working RLIMIT_AS, so a watchdog reads `ps`):
-- a compiler: Linux, 2 GB of address space each (prlimit, `compiler.LIMITS`); macOS, 2 GB resident per process
-  (`compiler_memory_limit`, DECOMP_COMPILER_MEMORY_MB); Windows, none.
+- a compiler: Linux, 2 GB of address space each (prlimit, `compiler.LIMITS`; 4 under wibo, which reserves 2); macOS, 2 GB
+  resident per process (`compiler_memory_limit`, DECOMP_COMPILER_MEMORY_MB); Windows, none.
 - a project build: Linux, the whole build at `default_cap()` (its systemd scope); macOS, the whole build at
   `default_cap()` too, its processes' resident memory added up; Windows, none (a Job Object could cap it: ROADMAP).
 Time limits are the same everywhere: a step past its limit is stopped with everything it started (`stop_group`).
@@ -142,6 +142,61 @@ def _session_tree(root_pid: int) -> list[tuple[int, int]]:
             under.add(pid)
             todo.extend(children.get(pid, ()))
     return [(pid, rss) for pid, rss in sizes.items() if pid in under or _session_of(pid) == root_pid]
+
+
+CREATE_SUSPENDED = 0x00000004  # Windows: start paused so the process joins its Job Object before spawning children
+
+
+def _resume_process(proc: subprocess.Popen) -> None:
+    import ctypes
+
+    ntdll = ctypes.WinDLL("ntdll")
+    ntdll.NtResumeProcess.argtypes = [ctypes.c_void_p]
+    ntdll.NtResumeProcess.restype = ctypes.c_long
+    status = ntdll.NtResumeProcess(int(proc._handle))
+    if status < 0:
+        raise OSError(f"could not resume process (NTSTATUS 0x{status & 0xFFFFFFFF:08x})")
+
+
+def _abort_started(proc: subprocess.Popen) -> None:
+    """Stop and reap a process started suspended whose job setup or resume failed."""
+    try:
+        if getattr(proc, "_decomp_job", None):
+            stop_group(proc)
+        else:
+            proc.kill()
+    except OSError:
+        pass
+    finally:
+        release_job(proc)
+        for pipe in (proc.stdin, proc.stdout, proc.stderr):
+            if pipe is not None:
+                try:
+                    pipe.close()
+                except OSError:
+                    pass
+        try:
+            proc.wait(timeout=STOP_GRACE_SECONDS)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
+
+def popen_in_job(*args, creationflags: int = 0, **kwargs) -> subprocess.Popen:
+    """Start a tool with `subprocess.Popen`, on Windows paused until it's in a Job Object of its own.
+
+    Attaching the job after Popen leaves a window where a fast tool (ninja) spawns a child compiler before
+    AssignProcessToJobObject runs; that child stays outside the job and outlives a stopped build (#403).
+    """
+    if os.name != "nt":
+        return subprocess.Popen(*args, creationflags=creationflags, **kwargs)
+    proc = subprocess.Popen(*args, creationflags=creationflags | CREATE_SUSPENDED, **kwargs)
+    try:
+        attach_job(proc)
+        _resume_process(proc)
+    except BaseException:
+        _abort_started(proc)
+        raise
+    return proc
 
 
 def attach_job(proc: subprocess.Popen) -> None:

@@ -108,6 +108,13 @@ def test_launcher_keeps_single_and_multiple_model_modes_for_every_provider():
                    capture_output=True, text=True, encoding='utf-8', timeout=GUI_TIMEOUT_SECONDS)
 
 
+def test_restart_all_paused_button_shows_count_guards_clicks_and_reports_errors():
+    if NODE is None:
+        pytest.skip("needs node to run the GUI's scripts")
+    subprocess.run([NODE, str(Path(__file__).with_name("gui_restart_paused.js"))], check=True,
+                   capture_output=True, text=True, encoding="utf-8", timeout=GUI_TIMEOUT_SECONDS)
+
+
 def test_a_big_games_map_redraws_what_changed_and_polls_dont_pile_up():
     """A poll that brought one better score redrew all of a big game's map (28,900 cells), and every frame of the
     working functions' pulse copied the whole canvas; the project list's asks piled up behind a slow one, and the live
@@ -363,7 +370,10 @@ def test_the_path_dialog_takes_any_games_folder_and_a_drop_offers_it_to_a_pc_gam
     assert "the path of a folder with only that game in it" in said["text"]
     pc, xbox = said["offered"]["pc"], said["offered"]["xbox"]
     assert pc[0] == "win32" and len(pc[1]) == 1 and "use its path" in pc[1][0]
-    assert xbox == ["xbox", []]
+    assert pc[2] == "Windows program (.exe)"
+    # a DLL (by its header, not its file's name) is a project of its own: there's nothing its path would bring along
+    assert said["offered"]["dll"] == ["win32", [], "Windows program (.dll)"]
+    assert xbox[:2] == ["xbox", []]
 
 
 def test_each_computer_in_a_room_has_one_colour_on_every_screen(gui):
@@ -470,3 +480,23 @@ def test_manual_mcp_connections_handle_failed_project_loads():
         pytest.skip('needs node')
     subprocess.run([NODE, str(Path(__file__).with_name('gui_manual_mcp.js'))], check=True,
                    capture_output=True, text=True, encoding='utf-8', timeout=GUI_TIMEOUT_SECONDS)
+
+
+def test_clearing_one_helpers_log_leaves_others_and_ignores_stale_polls():
+    """#414: the Clear log button next to Back to everything clears only the selected helper's output log."""
+    if NODE is None:
+        pytest.skip("needs node")
+    subprocess.run([NODE, str(Path(__file__).with_name("gui_agent_log.js"))], check=True,
+                   capture_output=True, text=True, encoding="utf-8", timeout=GUI_TIMEOUT_SECONDS)
+
+
+def test_unmatch_button_is_human_only_and_guarded():
+    root = Path(__file__).resolve().parent.parent / "src" / "decompnet" / "app"
+    routes_src = (root / "routes" / "projects.py").read_text(encoding="utf-8")
+    assert '"/api/unmatch": (p_unmatch, ["POST"])' in routes_src
+    assert not re.search(r"\bunmatch\b", (root / "tools.py").read_text(encoding="utf-8"))
+    assert not re.search(r"\bunmatch\b", (root / "tool_policy.py").read_text(encoding="utf-8"))
+    if NODE is None:
+        pytest.skip("needs node to run the GUI's scripts")
+    subprocess.run([NODE, str(Path(__file__).with_name("gui_unmatch.js"))], check=True,
+                   capture_output=True, text=True, encoding="utf-8", timeout=GUI_TIMEOUT_SECONDS)

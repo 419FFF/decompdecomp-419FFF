@@ -370,8 +370,8 @@ HANDLERS: dict[str, Callable[..., str]] = {
     "project_info": lambda net, agent, slug: project_info(net, slug),
     "claim_function": lambda net, agent, slug, function="", strategy="", count=1, needed_for="":
         _claimed(_claim(net, agent, slug, function, strategy, count, needed_for)),
-    "get_function": lambda net, agent, slug, function, part=1:
-        paged(net.get_function(function, slug, agent), function, int(part or 1)),
+    "get_function": lambda net, agent, slug, function, part=1, asm_start=0:
+        paged(net.get_function(function, slug, agent, int(asm_start or 0)), function, int(part or 1)),
     "counterpart": lambda net, agent, slug, function:
         crossref.describe(net, net._project(slug), net._function(function, slug)),
     "search_linked": lambda net, agent, slug, query, limit=8:
@@ -601,10 +601,11 @@ def build_mcp(net: RomNetwork, agent_of: Callable[[Context], tuple[Agent, str]])
                          needed_for=needed_for)
 
     @mcp.tool(meta=ALWAYS_LOAD)
-    async def get_function(ctx: Context, function: str, part: int = 1) -> str:
+    async def get_function(ctx: Context, function: str, part: int = 1, asm_start: int = 0) -> str:
         """Show any function (by name or address): assembly, status, best attempt, notes. Read matched
-        functions to learn how this codebase is written. A long one comes in parts: ask for part 2 and on."""
-        return await run(ctx, "get_function", function=function, part=part)
+        functions to learn how this codebase is written. A long one comes in parts: ask for part 2 and on.
+        Long assembly comes 500 instructions at a time: where it's cut, pass the number shown there as asm_start."""
+        return await run(ctx, "get_function", function=function, part=part, asm_start=asm_start)
 
     @mcp.tool()
     async def counterpart(ctx: Context, function: str) -> str:
