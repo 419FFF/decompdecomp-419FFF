@@ -15,6 +15,8 @@ from pathlib import Path
 import capstone
 from capstone import x86_const
 
+from ..pc import scratch
+
 SET_ASIDE = ("BehaviorDesigner", "Sirenix", "FMOD", "FMODUnity", "Cinemachine", "DG.", "TMPro", "Spine", "PixelCrushers",
              "Language.Lua")  # (Language.Lua: the Lua engine Pixel Crushers' Dialogue System brings)
 PER_UNIT = 40  # functions
@@ -30,8 +32,9 @@ class Program:
             a = pe + 24 + opt + 40 * i
             size, rva, raw_size, raw = struct.unpack_from("<IIII", d, a + 8)
             self.sections.append((d[a:a + 8].rstrip(b"\0").decode(), rva, size, raw, raw_size))
-        pdata = next(s for s in self.sections if s[0] == ".pdata")
-        self.ends = dict(struct.unpack_from("<II", d, pdata[3] + i) for i in range(0, pdata[2], 12))
+        # .pdata records a function in parts (chained unwind information): one entry alone can be its first few bytes
+        image = scratch.read_pe(d)
+        self.ends = {start - image.image_base: end - image.image_base for start, end in scratch.pdata_extents(image)}
 
     def section(self, rva: int):
         return next((s for s in self.sections if s[1] <= rva < s[1] + max(s[2], s[4])), None)
