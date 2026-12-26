@@ -149,7 +149,9 @@ SPIN_WINDOW = 24 * 3600
 SPIN_COMPILES = 200
 SPIN_ALONE = 200
 SPIN_RATIO = 4
-SPIN_MATCHES = 3
+# A handful of matches is mostly luck with easy functions: 9 matches at 3 compiles each once made a model at 17
+# look five times worse, against 11 for the same other model's 85
+SPIN_MATCHES = 20
 
 
 # what an agent CLI says when nobody signed in to it (Claude Code: "Not logged in · Please run /login"; Oh My Pi:
@@ -1081,7 +1083,8 @@ class Manager:
         return any(self.net.store.one("SELECT 1 FROM functions WHERE project_id=? AND name=? AND status='open' AND id "
                                       "NOT IN (SELECT function_id FROM claims)", project, name)
                    for name in [*(s.options.get("sent") or []),
-                                *(self.net.cfg(self.net.project_row(s.slug)).get("priority", [])
+                                *([n for n in self.net.cfg(self.net.project_row(s.slug)).get("priority", [])
+                                   if n not in self.net.released_lately(agent_id, project)]
                                   if s.options.get("takes_stars") else [])])
 
     def _ruled_out(self, slug: str, agent_name: str) -> int:

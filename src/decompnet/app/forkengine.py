@@ -2044,7 +2044,10 @@ class ForkEngine:
         stem = re.sub(r"_[0-9A-Fa-f]{8,16}$", "", Path(rel).stem)
         # (a PC function: @func_0041B470@8; a 64-bit one's address has 9 digits or more, func_140001000)
         tail = re.search(r"(?<![0-9A-Fa-f])([0-9A-Fa-f]{8,16})(?:@\d+)?$", sym)
-        new = new_name.strip().lstrip("./") or (Path(rel).parent / f"{stem}_{(tail.group(1) if tail else sym).upper()}"
+        given = new_name.strip().lstrip("./")
+        if given and "/" not in given:  # a bare name goes beside the file, with its suffix
+            given = (Path(rel).parent / (given if Path(given).suffix else given + Path(rel).suffix)).as_posix()
+        new = given or (Path(rel).parent / f"{stem}_{(tail.group(1) if tail else sym).upper()}"
                                                 f"{Path(rel).suffix}").as_posix()
         old_path, new_path = fp.root / rel, fp.root / new
         if not fp.safe_path(new, write=True) or new_path.exists() or fp.units_for(new):

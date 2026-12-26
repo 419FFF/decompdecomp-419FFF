@@ -729,6 +729,13 @@ class Network:
                          (agent_id,)).fetchone()
         return max(now - SELF_RELEASE_WINDOW, (row["t"] if row else None) or 0)
 
+    def released_lately(self, agent_id: int, project_id: int) -> set[str]:
+        """The functions this agent released itself and isn't handed again yet (_own_release_cutoff)."""
+        with self.store.tx() as db:
+            cutoff = self._own_release_cutoff(db, agent_id, time.time())
+            return {r["detail"] for r in db.execute("SELECT detail FROM events WHERE project_id=? AND agent_id=? AND "
+                                                    "kind='release' AND created_at > ?", (project_id, agent_id, cutoff))}
+
     def nothing_to_claim(self, agent: Agent, proj, scope: str = "") -> str:
         """What a claim that found nothing tells the agent: whether the open functions are held (by whom, for how
         long), ones it set aside itself (which it can still take by name), or really all done. A bare "nothing left"

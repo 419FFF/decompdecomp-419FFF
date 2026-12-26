@@ -1567,3 +1567,10 @@ def test_claude_model_typed_with_a_dot_is_asked_for_by_its_real_name(tmp_path):
     cmd, _ = CLAUDE.session_command("claude", tmp_path, "http://127.0.0.1:1/mcp", "t", "claude-opus-5.6#low")
     assert cmd[cmd.index("--model") + 1] == "claude-opus-5-6" and cmd[cmd.index("--effort") + 1] == "low"
     assert {"claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-2"} <= {m["id"] for m in CLAUDE.models(None)}
+
+
+def test_a_handful_of_matches_isnt_a_model_to_compare_against():
+    rows = [{"kind": "claude", "model": "sonnet#medium", "usd": 128.0, "compiles": 2544, "matches": 149},
+            {"kind": "claude", "model": "opus#low", "usd": 81.0, "compiles": 924, "matches": 85},
+            {"kind": "claude", "model": "opus", "usd": 0, "compiles": 31, "matches": 9}]
+    assert agents.spin_advice(rows) == {}
