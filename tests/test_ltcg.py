@@ -228,6 +228,7 @@ def test_harness_files_build_with_ob1_and_an_8_0sp1_unit_uses_its_siblings_libra
     assert template_ltcg._harness_flags(["/nologo", "/O2", "/Ob2"], ["/Ob2"]) == ["/nologo", "/O2", "/Ob2", "/GL"]
     assert template_ltcg._harness_flags(["/nologo", "/O2"], ["/Oy-"]) == ["/nologo", "/O2", "/Oy-", "/Ob1", "/GL"]
     assert template_ltcg._harness_flags(["-O2", "-GL"], ["-GL"]) == ["-O2", "/Ob1", "/GL"]  # (cl takes - for / too)
+    assert template_ltcg._harness_flags(["/O2", " /GL"], ["-GL "]) == ["/O2", "/Ob1", "/GL"]  # (spaces, as /Ob's)
     root = tmp_path / "msvc2005"
     (root / "8.0SP1/Bin").mkdir(parents=True)
     (root / "8.0/Bin").mkdir(parents=True)
@@ -640,6 +641,14 @@ def test_each_packs_linker_makes_a_harness_dll_through_its_runner(tmp_path, monk
         assert (dll, mapf, said) == reference
     assert "func_00401000" in mapf and "HarnessEntry" in mapf
     assert "?missing@@YAHH@Z" in template_ltcg.unresolved(said)
+
+
+@pytest.mark.parametrize("rest", [[], ["--"]])
+def test_a_link_with_no_linker_says_how_it_is_used(monkeypatch, capsys, rest):
+    monkeypatch.setattr(sys, "argv", ["ltcg.py", "link", "out.dll", "out.txt", *rest])
+    with pytest.raises(SystemExit) as stopped:
+        template_ltcg.main()
+    assert stopped.value.code == 2 and 'they come after "--"' in capsys.readouterr().err
 
 
 def test_the_librarian_runs_through_what_runs_the_compiler_unless_told_wine(tmp_path, monkeypatch):

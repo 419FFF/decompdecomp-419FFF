@@ -1003,6 +1003,22 @@ def test_remove_paused_stops_and_deletes_only_paused_helpers_on_the_project(tmp_
     }
 
 
+def test_a_helper_whose_start_cannot_be_saved_is_paused_not_left_starting(tmp_path, quiet, monkeypatch):
+    """The first save was outside _launch's try: the database refusing it left the helper "starting", which counts as
+    live, so it could neither work nor be started again (review of #428)."""
+    net = _game(tmp_path)
+    m = agents.Manager(net, tmp_path, URL)
+    (sid,) = m.start("claude", "game", 1, {"model": "a"})
+    m.stop(sid)
+    save, refusals = m._save, [OSError("disk I/O error")]
+    monkeypatch.setattr(m, "_save", lambda s: (_ for _ in ()).throw(refusals.pop()) if refusals else save(s))
+    with pytest.raises(OSError, match="disk I/O error"):
+        m.restart(sid)
+    assert (m.sessions[sid].state, m.sessions[sid].why) == ("paused", "disk I/O error")
+    m.restart(sid)
+    assert m.sessions[sid].state == "starting"
+
+
 def test_an_api_helper_starts_again_with_its_endpoints_key(tmp_path, quiet):
     """An API helper's key is never in its record: started again by hand, it gets it from its saved endpoint, and one
     whose endpoint is gone says so."""
@@ -1700,6 +1716,20 @@ def test_clear_feed_clears_only_one_helper_and_keeps_seq_monotonic(tmp_path):
 
     with pytest.raises(ValueError, match="no such helper"):
         m.clear_feed("9999")
+
+
+def test_a_helper_added_or_removed_during_a_poll_doesnt_break_it(tmp_path, monkeypatch):
+    """/api/live reads every helper while others start: "dictionary changed size during iteration" (review of #423)."""
+    m = agents.Manager(_game(tmp_path), tmp_path, URL)
+    first = m._record("game", "api", "api-one-1", "one #1", {"model": "m"})
+    read = agents.Session.snapshot
+
+    def starts_another(self, since=0):
+        m._record("game", "api", f"api-two-{len(m.sessions)}", "two", {"model": "m"})
+        return read(self, since)
+
+    monkeypatch.setattr(agents.Session, "snapshot", starts_another)
+    assert [s["id"] for s in m.snapshot()] == [first.id] and len(m.sessions) == 2
 
 
 def test_clear_log_route_clears_one_helpers_feed(tmp_path):

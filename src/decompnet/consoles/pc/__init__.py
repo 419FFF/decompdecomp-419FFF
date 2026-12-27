@@ -46,6 +46,7 @@ packs: build.py 10.0SP1). Older projects' configs say "win32" (decomp.dev's id):
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from ...kits.visualcpp import missing_copy_name, pack_name
@@ -190,9 +191,10 @@ class WindowsPC(Console):
 
     def compiler_asked(self, asked: str, compilers: list[Compiler]) -> str | None:
         """By its version alone too, "Visual C++ 9.0 SP1" for MSVC/9.0SP1: its name before it had its product's."""
-        _, product, version = asked.strip().lower().partition("visual c++ ")
+        name = asked.strip().lower()
+        version = re.sub(r"^(?:microsoft |ms )?visual c\+\+ ", "", name)
         return super().compiler_asked(asked, compilers) or (
-            super().compiler_asked(f"MSVC/{version.replace(' ', '')}", compilers) if product else None)
+            super().compiler_asked(f"MSVC/{version.replace(' ', '')}", compilers) if version != name else None)
 
     def missing_compiler_name(self, compiler_id: str) -> str | None:
         return missing_copy_name(compiler_id)
@@ -350,8 +352,8 @@ class WindowsPC(Console):
         if hashlib.sha1(game.read_bytes()).hexdigest() != manifest.get("game", {}).get("sha1", ""):
             raise NetworkError("that isn't this project's program (its SHA-1 differs): choose the same file, or start "
                                "a new project for another one")
-        if scratch.missing(fp.root, manifest["version"]):
-            raise NetworkError("the project is missing the game's DLLs it was made with (in orig/): put your copies "
+        if missing := scratch.missing(fp.root, manifest["version"]):
+            raise NetworkError(f"the project is missing files it was made with ({', '.join(missing)}): put your copies "
                                "there, then reimport")
         scratch.ensure_ghidra(log)  # (as the import does: a Mac's Ghidra without its decompiler is installed again)
         log(f"analysing {game.name} with Ghidra again (a big game takes a few minutes)")

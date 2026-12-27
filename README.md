@@ -99,7 +99,7 @@ and keeps decompdecomp up to date.
 Run this command in a terminal:
 
 ```
-curl -fsSL https://decomp.ndelic.com/install.sh | bash
+curl -fsSL https://decompdecomp.xyz/install.sh | bash
 ```
 
 Linux packages are also on the [latest release](https://github.com/decompteam/decompdecomp/releases/latest):
@@ -141,7 +141,7 @@ For an app in `/Applications`, download `macos_arm64` (Apple Silicon) or `macos_
 To install the current source instead, run:
 
 ```sh
-curl -fsSL https://decomp.ndelic.com/install.sh | bash -s -- --source branch:main
+curl -fsSL https://decompdecomp.xyz/install.sh | bash -s -- --source branch:main
 # Alternatively, install a local checkout:
 git clone https://github.com/decompteam/decompdecomp.git
 cd decompdecomp

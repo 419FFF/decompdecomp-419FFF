@@ -112,9 +112,15 @@ def _sandbox_mode(cfg: CompilerConfig) -> str:
 
 
 def _root(cfg: CompilerConfig, work: Path) -> str:
-    """How the compiler sees the work folder (in WSL it works on a copy, see wsl.run)."""
+    """How the compiler sees the work folder (in WSL it works on a copy, see wsl.run). One with a space in its path is
+    the current folder, which it is for every compile: SN's ee-gcc.exe starts its own programs with their paths
+    unquoted, cut at the space."""
     mode = _sandbox_mode(cfg)
-    return "/work" if mode in ("bwrap", "linux-vm") else wsl.stage_dir() if mode == "wsl" else str(work)
+    if mode in ("bwrap", "linux-vm"):
+        return "/work"
+    if mode == "wsl":
+        return wsl.stage_dir()
+    return "." if " " in str(work) else str(work)
 
 
 def _wrap(cfg: CompilerConfig, work: Path, argv: list[str], bind: Path | None = None) -> list[str]:
@@ -153,7 +159,7 @@ def _compiler_env(work: Path) -> dict[str, str]:
     reads TMPDIR first on Windows too. Only an unsandboxed compile gets this: bwrap's /tmp is a tmpfs in memory."""
     tmp = work / ".tmp"
     tmp.mkdir(exist_ok=True)  # (the C++ try after C runs in the same work folder)
-    return {**os.environ, **dict.fromkeys(("TMPDIR", "TEMP", "TMP"), str(tmp))}
+    return {**os.environ, **dict.fromkeys(("TMPDIR", "TEMP", "TMP"), ".tmp" if " " in str(tmp) else str(tmp))}  # (as _root)
 
 
 def _exec(cfg: CompilerConfig, work: Path, argv: list[str], timeout: float, cwd: Path | None = None,
@@ -457,13 +463,19 @@ def _cache_root(parent: str | None) -> Path:
     return root
 
 
-def project_work_dir(project: Path) -> Path:
+def project_work_dir(project: Path, make: bool = True) -> Path | None:
     """Where a project's working copy goes (ForkProject.working_copy): in this process's cache, so it's private to the
-    user and removed as the cache is, where compiles work (chosen_compile_dir)."""
+    user and removed as the cache is, where compiles work (chosen_compile_dir). Without `make`, only where it would
+    be: nothing is made, and it's None when there's no cache yet."""
     name = hashlib.sha256(str(project).encode()).hexdigest()[:8]  # (short: old compilers on Windows take 260 letters)
     with _CACHE_LOCK:
-        work = _cache_root(chosen_compile_dir()) / "projects" / name
-        work.mkdir(parents=True, exist_ok=True)
+        parent = chosen_compile_dir()
+        root = _cache_root(parent) if make else _CACHE_ROOTS.get(parent or "")
+        if root is None:
+            return None
+        work = root / "projects" / name
+        if make:
+            work.mkdir(parents=True, exist_ok=True)
     return work.resolve()  # (macOS's temp folder is itself behind a link: a file's path in it came out as outside it)
 
 
@@ -608,7 +620,7 @@ def _compile_as(cfg: CompilerConfig, work: Path, root: str, source: str, ext: st
             _SLOTS.release()
     except subprocess.TimeoutExpired:
         return CompileResult(False, None, f"compiler timed out after {cfg.timeout}s")
-    log = (proc.stdout + proc.stderr).replace(root + "/", "")
+    log = re.sub(r"(?<!\.)" + re.escape(root + "/"), "", proc.stdout + proc.stderr)  # (../ stays when root is .)
     obj = work / "func.o"
     if proc.returncode != 0 or not obj.exists():
         return CompileResult(False, None, log[-4000:] or f"compiler exited with {proc.returncode}")

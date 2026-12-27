@@ -1,5 +1,5 @@
-# The website (site/public, static files) on GitHub Pages at decomp.ndelic.com, published on every push to main that
-# changes it. (Pages ignores site/public/_headers and _redirects: those are for Cloudflare, see site/wrangler.jsonc.)
+# Publishes site/public to GitHub Pages at decomp.ndelic.com (redirects to decompdecomp.xyz while keeping
+# /install.sh working for older links). (Pages ignores site/public/_headers and _redirects.)
 name: site
 
 on:

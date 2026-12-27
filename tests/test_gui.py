@@ -374,6 +374,14 @@ def test_the_path_dialog_takes_any_games_folder_and_a_drop_offers_it_to_a_pc_gam
     # a DLL (by its header, not its file's name) is a project of its own: there's nothing its path would bring along
     assert said["offered"]["dll"] == ["win32", [], "Windows program (.dll)"]
     assert xbox[:2] == ["xbox", []]
+    # a DLL need have no entry point: it showed its image base as one (review of #454)
+    assert said["entries"]["dll"] == "none" and said["entries"]["pc"].startswith("0x")
+
+
+def test_the_functions_tab_says_library_code_apart_from_what_was_set_aside(gui):
+    """Library code is part of the set_aside count, and "N set aside" said all of it was (review of #429)."""
+    assert [t.partition(" total ")[2] for t in gui["checks"]["tabTitles"]] == [
+        "(6 C, 3 set aside)", "(6 C, 3 library code)", "(6 C, 2 set aside, 1 library code)"]
 
 
 def test_each_computer_in_a_room_has_one_colour_on_every_screen(gui):

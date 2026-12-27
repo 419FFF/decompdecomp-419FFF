@@ -27,15 +27,15 @@ from contextlib import nullcontext
 from pathlib import Path
 
 from .. import compiler, consoles, toolchains
+from ..forks.project import STATE
 from ..hostenv import NO_WINDOW, stop_process_tree
-from ..network import CLAIM_ORDERS, NetworkError
+from ..network import CLAIM_ORDERS, SET_ASIDE_META, NetworkError
 from ..scoring import percent_text
 from . import save_readme
 
 FORMAT = 1
 MANIFEST = "decompdecomp.json"
 SAVE_FOLDER = "progress"  # in the project's folder, unless the user picks another
-SET_ASIDE_META = ("asm_code", "not_c", "asm_twin")  # why an agent or user set a function aside
 SOURCE_COMPONENT_BYTES = 249  # leaves room for the publisher's .c.tmp suffix under common 255-byte limits
 SOURCE_PREFIX_BYTES = 80  # readable hint; the SHA-256 suffix distinguishes symbols with the same prefix
 GIT_TIMEOUT = 300
@@ -595,10 +595,23 @@ def restore(net, source: str, game: Path, log=print) -> dict:
     log("checking the saved project and your game copy")
     with tempfile.TemporaryDirectory(prefix="decomp-restore-") as tmp:
         folder = fetch(source, Path(tmp) / "save", log)
+        local = Path(source).expanduser().is_dir()  # not a clone, which is gone after the restore
+        if local and not (folder / MANIFEST).exists() and (folder / SAVE_FOLDER / MANIFEST).exists():
+            folder /= SAVE_FOLDER  # the project's folder was picked: the save, and the folder kept in step, is inside it
+            log(f"the save is in its {SAVE_FOLDER} folder: {folder}")
         try:
             manifest = json.loads((folder / MANIFEST).read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            raise NetworkError(f"{folder} isn't a decompdecomp save (no {MANIFEST} in it)") from None
+        except FileNotFoundError:
+            # (a project made from scratch has the first, a public decomp opened here only the second)
+            if (folder / ".decomp.wtf.json").exists() or (folder / STATE).is_dir():
+                raise NetworkError(f"{source} is a project whose work isn't kept as a save: its matched C is in that "
+                                   "folder's own source files and git history. decompdecomp can't open it from there "
+                                   "yet") from None
+            inside = f", or in its {SAVE_FOLDER} folder" if local else ""
+            raise NetworkError(f"{source} isn't a decompdecomp save (no {MANIFEST} in it{inside})") from None
+        except (OSError, ValueError) as e:
+            raise NetworkError(f"the save's {MANIFEST} can't be read ({e}). If a git merge left conflicts in it, "
+                               "resolve them, then try again") from None
         if manifest.get("format") != FORMAT:
             raise NetworkError("this save was written by another version of decompdecomp: update it, then try again")
         data = Path(game).expanduser()
@@ -611,7 +624,6 @@ def restore(net, source: str, game: Path, log=print) -> dict:
         manifest = _manifest(files, {"rom": {"sha1": game_sha1}})
         log("importing and splitting your game copy")
         existing = net.store.all("SELECT slug,root,config FROM projects")
-        source_folder = Path(source).expanduser()
         same_game = []
         for row in existing:
             cfg = json.loads(row["config"])
@@ -619,8 +631,7 @@ def restore(net, source: str, game: Path, log=print) -> dict:
                 continue
             linked = Path(cfg.get("progress_folder") or Path(row["root"]) / SAVE_FOLDER)
             same_game.append((row, linked))
-        same_linked_save = (len(same_game) == 1 and source_folder.is_dir()
-                            and source_folder.resolve() == same_game[0][1].resolve())
+        same_linked_save = len(same_game) == 1 and folder.resolve() == same_game[0][1].resolve()
         if same_game and not same_linked_save:
             raise NetworkError("This game is already open in this decompdecomp. Open its project to keep working, or restore on another computer.")
         progress = getattr(net, "progress", None)
@@ -645,7 +656,7 @@ def restore(net, source: str, game: Path, log=print) -> dict:
                     progress.local.busy = True
                     try:
                         # Keep a local checkout in place; keep a clone (including .git) after the temporary directory ends.
-                        if Path(source).expanduser().is_dir():
+                        if local:
                             live = folder.resolve()
                         else:
                             live = Path(net.store.one("SELECT root FROM projects WHERE slug=?", slug)["root"]) / SAVE_FOLDER
@@ -937,8 +948,10 @@ def _join_saved_layout(net, proj, layout: list[dict], report=None) -> None:
         if len(rows) < 2 or rows[0]["id"] != head["id"]:
             continue
         tails = rows[1:]
-        if any((tail["name"], tail["vram"]) in layout_keys for tail in tails):
-            continue  # the same layout still lists the split piece, so it isn't undoing that split
+        if listed := [tail["name"] for tail in tails if (tail["name"], tail["vram"]) in layout_keys]:
+            # the same layout still lists the split piece, so it isn't undoing that split
+            report(f"left {', '.join(listed)} apart from {head['name']}: the saved layout lists them too")
+            continue
         if any(tail["status"] == "matched" or tail["matched_source"] for tail in tails):
             raise NetworkError(
                 f"The saved layout would join a function that already matches at 0x{start:08X}. "
@@ -956,7 +969,7 @@ def _join_saved_layout(net, proj, layout: list[dict], report=None) -> None:
         net.store.save_tries()  # (the tails' tries move to the joined function, counts too: read here, not in the plan)
         for head, tails, joined, target in plans:
             db.execute("UPDATE functions SET size=?,n_insns=?,target=?,relocs=?,asm=?,seed=NULL,attempts=attempts+"
-                       f"(SELECT SUM(attempts) FROM functions WHERE id IN ({','.join('?' * len(tails))})) WHERE id=?",
+                       f"(SELECT COALESCE(SUM(attempts), 0) FROM functions WHERE id IN ({','.join('?' * len(tails))})) WHERE id=?",
                        (joined.size, console.function_insns(joined), target.code, json.dumps(target.to_json()),
                         console.function_asm(joined), *(tail["id"] for tail in tails), head["id"]))
             moved = 0

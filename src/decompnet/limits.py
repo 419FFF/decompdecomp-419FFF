@@ -240,7 +240,7 @@ def _alive(pid: int) -> bool:
 
 
 def stop_group(proc: subprocess.Popen, remembered: set[int] | None = None) -> None:
-    """Stop a tool started with `start_new_session` (`attach_job` on Windows) and everything it started: every
+    """Stop a tool started with `start_new_session` (`popen_in_job` on Windows) and everything it started: every
     process still in its session, and the process groups they're in, since ninja puts each command in a group of its
     own. `remembered`: processes seen in the tree before; each is checked to still be in the session first, so a
     number the system has since given to another process is left alone. Costs nothing when there's nothing left."""

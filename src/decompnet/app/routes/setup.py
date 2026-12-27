@@ -219,7 +219,7 @@ def register(app: App) -> None:
                     per_endpoint = {eid: sum(1 for chosen, _ in choices if chosen == eid) * count for eid in entries}
                     for eid, needed in per_endpoint.items():
                         entry = entries[eid]
-                        active = sum(1 for sess in manager.sessions.values() if sess.options.get("endpoint") == eid
+                        active = sum(1 for sess in list(manager.sessions.values()) if sess.options.get("endpoint") == eid
                                      and sess.state in agents.LIVE and not sess.stop.is_set())
                         if entry.get("max_sessions") and active + needed > int(entry["max_sessions"]):
                             raise ValueError(f"{entry['name']} allows {entry['max_sessions']} sessions at once; reduce the selected models or stop a session")
@@ -455,11 +455,14 @@ def register(app: App) -> None:
                 except OSError as e:
                     return fail(NetworkError(f"That folder can't be used: {e}"))
             settings.data["compiler_test_folder"] = folder.strip()
-        if isinstance(data.get("api"), dict):  # (before 0.10.1: the one endpoint there was) the first one
-            first = settings.endpoints()[0]["id"] if settings.endpoints() else ""
-            settings.save_endpoint(data["api"] | {"id": first})
-        if isinstance(data.get("endpoint"), dict):
-            settings.save_endpoint(data["endpoint"])
+        try:
+            if isinstance(data.get("api"), dict):  # (before 0.10.1: the one endpoint there was) the first one
+                first = settings.endpoints()[0]["id"] if settings.endpoints() else ""
+                settings.save_endpoint(data["api"] | {"id": first})
+            if isinstance(data.get("endpoint"), dict):
+                settings.save_endpoint(data["endpoint"])
+        except ValueError as e:  # (no address or model typed in: the GUI shows why, not "request failed (500)")
+            return fail(e)
         if data.get("remove_endpoint"):
             settings.remove_endpoint(str(data["remove_endpoint"]))
             for sid, sess in list(manager.sessions.items()):  # its sessions stop with it

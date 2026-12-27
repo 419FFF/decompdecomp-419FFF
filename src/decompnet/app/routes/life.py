@@ -27,7 +27,7 @@ def install_by_itself(updater: updates.Updater, manager, settings) -> None:
     is working."""
     def wanted() -> bool:
         return (bool(settings.data.get("auto_update"))
-                and not any(s.state in ("starting", "working") for s in manager.sessions.values()))
+                and not any(s.state in ("starting", "working") for s in list(manager.sessions.values())))
 
     st = updater.status()
     if st.get("available") and st.get("can_apply") and wanted():

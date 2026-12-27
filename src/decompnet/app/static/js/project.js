@@ -140,8 +140,11 @@ function showMap(slug) {
   baseDirty = true;
   renderMapView();
   $("fnTabCount").textContent = S.map.length.toLocaleString();
+  const library = S.ov?.left_out || 0;  // (part of set_aside)
   $("fnTabCount").title = S.ov && S.ov.set_aside
-    ? `${S.map.length.toLocaleString()} total (${cFunctions(S.ov).toLocaleString()} C, ${S.ov.set_aside.toLocaleString()} set aside)` : "";
+    ? `${S.map.length.toLocaleString()} total (${[`${cFunctions(S.ov).toLocaleString()} C`,
+      S.ov.set_aside > library && `${(S.ov.set_aside - library).toLocaleString()} set aside`,
+      library && `${library.toLocaleString()} library code`].filter(Boolean).join(", ")})` : "";
   if (S.tab === "overview") layoutMap(); else applyClaims(false);
   renderList();
   renderProgress();
@@ -262,8 +265,9 @@ function renderHeader(ov) {
   const pct = codePct(ov);
   $("phPct").textContent = pctNum(pct);
   $("phBar").style.width = pct + "%";
+  const aside = (ov.set_aside || 0) - (ov.left_out || 0);  // (library code is counted apart: the Functions tab says it)
   $("phSub").textContent = fork && !ov.ready ? "set up the project to start"
-    : `${ov.matched.toLocaleString()} / ${cFunctions(ov).toLocaleString()} functions${ov.set_aside ? ` (${ov.set_aside.toLocaleString()} set aside)` : ""}${ov.readable ? ` · ${ov.readable.toLocaleString()} readable` : ""}${linkedText(ov)} · ${plural(ov.attempts || 0, "compile")}${S.today ? ` · ${S.today} matched today` : ""}`;
+    : `${ov.matched.toLocaleString()} / ${cFunctions(ov).toLocaleString()} functions${aside ? ` (${aside.toLocaleString()} set aside)` : ""}${ov.readable ? ` · ${ov.readable.toLocaleString()} readable` : ""}${linkedText(ov)} · ${plural(ov.attempts || 0, "compile")}${S.today ? ` · ${S.today} matched today` : ""}`;
   $("phSub").title = ov.readable ? "Readable: matched functions renamed, typed and commented by agents, and still matching byte for byte" : "";
   const w = workingAgents();
   $("phWorking").hidden = !w.n;
@@ -592,7 +596,8 @@ function renderGuest(box, room) {
   $("dialogTitle").textContent = waiting ? "Waiting for the host to let you in" : room.state === "out" ? "Not in the room"
     : room.connected ? "In a team room" : "The room is offline";
   setHtml(box, `<p class="muted">${waiting ? `You asked to join as <b>${esc(room.member)}</b>. Your agents start working with the room as soon as the host lets you in.`
-      : room.connected ? `You're <b>${esc(room.member)}</b>. Your agents claim functions through the room, so nobody does the same one twice; matches are checked and shared by the host.`
+      : room.connected && !room.error ? `You're <b>${esc(room.member)}</b>. Your agents claim functions through the room, so nobody does the same one twice; matches are checked and shared by the host.`
+      : room.connected ? `${esc(room.error)}. Trying again… Your agents wait until it works.`
       : `${esc(room.error || "Waiting for the host…")} Your agents wait and carry on when it's back.`}</p>
     <dl class="facts"><div><dt>Host</dt><dd>${esc(room.host)}</dd></div><div><dt>Members</dt><dd>${members.length}</dd></div><div><dt>Online</dt><dd>${members.filter((m) => m.online).length}</dd></div></dl>
     ${people ? `<div class="setup-group"><h3>In the room</h3>${people}</div>` : ""}

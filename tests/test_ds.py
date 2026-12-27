@@ -404,6 +404,17 @@ def test_pieces_of_functions_are_set_aside_and_whole_functions_are_not():
     assert arm.asm_reason(words(0xE8BD8010)) is None  # its mode unknown: not judged
 
 
+def test_thumb_padding_before_the_literal_pool_is_not_a_read_of_r8():
+    """A Thumb function ending off a 4-byte boundary gets `mov r8, r8` (0x46C0) to align its pool: not a use of r8."""
+    from decompnet.arch import arm
+
+    halves = lambda *hs: b"".join(h.to_bytes(2, "little") for h in hs)  # noqa: E731
+    # push {r3, lr}; bl g; ldr r0, [pc, #8]; ldr r0, [r0]; adds r0, #1; pop {r3, pc}; mov r8, r8; .word
+    padded = halves(0xB508, 0xF000, 0xF800, 0x4802, 0x6800, 0x3001, 0xBD08, 0x46C0) + bytes([0, 0, 0, 2])
+    assert arm.asm_reason(padded, thumb=True) is None
+    assert "reads r8" in arm.asm_reason(halves(0x4640, 0x4770), thumb=True)  # mov r0, r8; bx lr
+
+
 BASE = 0x02100000
 
 
@@ -806,6 +817,31 @@ def test_two_pieces_with_bytes_no_symbol_claims_between_them_are_joined_with_tho
     (folder / "symbols.txt").write_text("\n".join(lines) + "\n")
     m.symbols.add(BASE + 8)  # a symbol between them: not joined
     assert recover.merge_pieces(tmp_path, "v1", log=lambda *_: None) == {}
+
+
+def test_a_thumb_function_padded_before_its_pool_is_not_joined_to_the_one_before(tmp_path, monkeypatch):
+    """Two whole Thumb functions, the second one padded with `mov r8, r8` before its literal pool: arm.piece took the
+    padding for a read of r8, so the second looked like the rest of the first, and they were joined into one."""
+    from decompnet.consoles.nds import recover
+
+    halves = [0xB508, 0x2001, 0x3001, 0xBD08,  # f: push {r3, lr}; movs r0, #1; adds r0, #1; pop {r3, pc}
+              0xB508, 0xF000, 0xF800, 0x4802, 0x6800, 0x3001, 0xBD08, 0x46C0,  # g: ...; pop {r3, pc}; mov r8, r8
+              0x0000, 0x0200]  # g's literal pool
+    folder = tmp_path / "arm9"
+    folder.mkdir()
+    lines = [
+        f"f kind:function(thumb,size=0x8) addr:{BASE:#010x}",
+        f"g kind:function(thumb,size=0x14) addr:{BASE + 8:#010x}",
+    ]
+    (folder / "symbols.txt").write_text("\n".join(lines) + "\n")
+    (folder / "delinks.txt").write_text(f"    .text start:{BASE:#010x} end:{BASE + 0x1C:#010x} kind:code\n\n"
+                                        f"src/a.c:\n    .text start:{BASE:#010x} end:{BASE + 0x1C:#010x}\n")
+    m = recover.Module("main", "main", folder, BASE, b"".join(h.to_bytes(2, "little") for h in halves),
+                       [(BASE, BASE + 0x1C)], symbol_lines=lines, symbols={BASE, BASE + 8})
+    m.functions = {BASE: (8, True), BASE + 8: (0x14, True)}
+    monkeypatch.setattr(recover, "load_modules", lambda config, extract: [m])
+    assert recover.merge_pieces(tmp_path, "v1", log=lambda *_: None) == {}
+    assert (folder / "symbols.txt").read_text().splitlines() == lines
 
 
 def _two_files(tmp_path, monkeypatch, words, lines, files):

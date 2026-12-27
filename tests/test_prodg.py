@@ -1,11 +1,14 @@
 """Which compiler a GameCube game's function is judged with, in a project that has ProDG beside its own (app/prodg.py)."""
 
+from contextlib import nullcontext
+from dataclasses import dataclass
 from types import SimpleNamespace
 
 import pytest
 
 from decompnet.app import prodg
 from decompnet.app.forkengine import ForkEngine
+from decompnet.forks.project import ForkError
 
 LEAF, GCC = ["lwz", "blr"], ["stwu", "mflr", "stw", "bl", "blr"]
 SDK, FRAME = ["mflr", "stw", "stwu", "bl", "blr"], ["stwu", "stw", "blr"]
@@ -100,3 +103,32 @@ def test_one_of_a_single_compilers_is_judged_with_that_alone(monkeypatch, tmp_pa
     engine, tries = _engine(monkeypatch, tmp_path, 40, 0, makers=(("library",), sure))
     got = engine._attempt(None, "game", "f", "int f(void) { return 1; }")
     assert got["by"] == "library" and [t[0] for t in tries] == ["library"]
+
+
+@pytest.mark.parametrize("refused", [False, True])
+def test_a_match_is_saved_before_it_is_recorded(monkeypatch, tmp_path, refused):
+    """A save the project refuses (an editor changed the file meanwhile) must not leave a match without its file."""
+    done = []
+
+    def commit(proj, fp, paths, message):
+        done.append((paths, (tmp_path / paths[0]).read_text()))
+        if refused:
+            raise ForkError("changed meanwhile")
+
+    net = SimpleNamespace(keep_diff=lambda *a: None, _record=lambda *a, **k: done.append(k["matched"]))
+    forks = SimpleNamespace(net=net, _build_locks={1: nullcontext()}, _commit_paths=commit)
+    fp = SimpleNamespace(root=tmp_path, diff=lambda *a: SimpleNamespace(match_percent=100.0, literals=[], matched=True, rows=[]))
+    monkeypatch.setattr(prodg, "build", lambda *a: (tmp_path / "f.o", ""))
+    monkeypatch.setattr(prodg.onefunction, "target", lambda *a: tmp_path / "t.o")
+    fn = {"id": 1, "name": "f", "n_insns": 3, "status": "open"}
+    with pytest.raises(ForkError) if refused else nullcontext():
+        prodg.attempt(forks, SimpleNamespace(id=1, name="a"), {"id": 1}, fp, fn, _Unit("t.o", "b.o"), "f", "int f;", None)
+    saved = (["src/prodg/f.c"], '#include "common.h"\n\nint f;\n')
+    assert done == ([saved] if refused else [saved, True])
+
+
+@dataclass
+class _Unit:
+    target: str
+    base: str
+    mappings: dict | None = None

@@ -78,10 +78,14 @@ def _tool_of(cmd) -> str:
 
 def job_error(e: BaseException, log_path: Path | None = None) -> str:
     """What to tell the user when a job fails: why, in words, for every kind of failure."""
+    log = hostenv.shown_path(log_path) if log_path else ""
+    if sys.platform == "win32" and log.startswith("~"):
+        log = "%USERPROFILE%" + log[1:]  # Explorer doesn't take ~, and the full path would put a name in the report
+    report = "please report it with the log" + (f" ({log})" if log else "")
     if isinstance(e, subprocess.TimeoutExpired):
         mins = max(1, round((e.timeout or 0) / 60))
         return (f"{_tool_of(e.cmd)} took longer than {mins} minute{'s' if mins != 1 else ''} and was stopped. "
-                "A very big game can need more: please report it, with the log")
+                f"A very big game can need more: {report}")
     if isinstance(e, subprocess.CalledProcessError):
         said = e.stderr or e.output or ""  # what the command said, so the error shows why
         said = (said.decode("utf-8", "replace") if isinstance(said, bytes) else said).strip()
@@ -90,9 +94,7 @@ def job_error(e: BaseException, log_path: Path | None = None) -> str:
         return "this computer ran out of memory: close other programs and try again"
     if isinstance(e, (NetworkError, RomError, toolchains.ToolchainError, ValueError, RuntimeError, OSError)):
         return str(e) or type(e).__name__
-    where = f" (the log: {hostenv.shown_path(log_path)})" if log_path else ""
-    return (f"something went wrong inside decompdecomp ({type(e).__name__}: {e}). That's a bug: please report it with "
-            f"the log{where}")
+    return f"something went wrong inside decompdecomp ({type(e).__name__}: {e}). That's a bug: {report}"
 
 
 class Jobs:
@@ -130,11 +132,6 @@ class Jobs:
 
         log.progress = progress
         log.check_cancel = check_cancel
-
-        def progress(values: dict) -> None:
-            job["progress"] = dict(values)
-
-        log.progress = progress
 
         def run():
             try:
@@ -364,7 +361,7 @@ def spread_sessions(settings: Settings, manager, picked: list[str], count: int, 
     eps = [settings.endpoint(e) for e in picked]
     if any(e is None for e in eps):
         raise ValueError("an endpoint you picked isn't saved any more: pick again")
-    busy = {e["id"]: sum(1 for x in manager.sessions.values() if x.options.get("endpoint") == e["id"]
+    busy = {e["id"]: sum(1 for x in list(manager.sessions.values()) if x.options.get("endpoint") == e["id"]
                          and x.state in ("starting", "working", "waiting") and not x.stop.is_set()) for e in eps}
     plan = {e["id"]: 0 for e in eps}
     for _ in range(count):

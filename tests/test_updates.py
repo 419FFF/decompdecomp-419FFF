@@ -225,6 +225,26 @@ def test_an_update_stops_installing_by_itself_the_moment_the_setting_is_off(tmp_
     assert look() is False
 
 
+def test_a_helper_starting_during_the_watchers_look_doesnt_end_it():
+    """The watcher's thread ends at an error it doesn't expect, and with it the updates by themselves."""
+    from types import SimpleNamespace
+
+    from decompnet.app.routes import life
+
+    sessions, applied = {}, []
+
+    class Helper:
+        @property
+        def state(self):
+            sessions[str(len(sessions))] = Helper()
+            return "stopped"
+
+    sessions["0"] = Helper()
+    updater = SimpleNamespace(status=lambda: {"available": True, "can_apply": True}, apply=lambda wanted: applied.append(1))
+    life.install_by_itself(updater, SimpleNamespace(sessions=sessions), SimpleNamespace(data={"auto_update": True}))
+    assert applied and len(sessions) == 2
+
+
 def test_apply_installs_what_a_fresh_check_finds(monkeypatch):
     """The app's cached check can be minutes old: installing from it recorded an older commit than `decomp update`
     had just found, so the same update was offered again."""
@@ -318,6 +338,18 @@ def test_an_install_from_main_updates_on_releases_only():
     assert updates.installed()["channel"] == "release"
     updates.record("branch", branch="window-fix", commit="abc123")
     assert updates.installed()["channel"] == "branch"
+
+
+def test_an_install_from_before_the_move_follows_the_new_repository(monkeypatch):
+    """The installer saved n-delic/decompdecomp, and every update saved it again (review of #438)."""
+    updates.record("release", repo="n-delic/decompdecomp")
+    asked = []
+    monkeypatch.setattr(updates, "_get", lambda url, timeout=15: asked.append(url) or b'VERSION="99.0.0"')
+    assert updates.installed()["repo"] == "decompteam/decompdecomp"
+    spec = updates._check_release(updates.installed())["spec"]
+    assert all("github" in u and "/decompteam/decompdecomp/" in u for u in [*asked, spec])
+    updates.record("branch", branch="fix/x", commit="abc", repo="someone/decompdecomp")  # a fork someone chose stays
+    assert updates.installed()["repo"] == "someone/decompdecomp"
 
 
 def test_an_update_from_1_0_2_restarts_into_the_new_version_with_a_window(monkeypatch):

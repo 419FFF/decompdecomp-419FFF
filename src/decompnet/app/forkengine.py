@@ -133,6 +133,15 @@ def _holds(path: Path, text: str) -> bool:
         return False
 
 
+def _reads(path: Path, text: str) -> bool:
+    """Whether the file still reads as `text`, as it did before a build of what was there. Not `_holds`: its line ends and
+    bytes are the user's own until `_rewrite` writes it."""
+    try:
+        return path.read_text(errors="replace", encoding="utf-8") == text
+    except OSError:
+        return not text
+
+
 def _overwritten(path: Path, rel: str, what: str) -> NetworkError:
     """The refusal when the file doesn't hold what was written to it. It isn't put back: what's in it now is somebody
     else's work. Touched, so the caller's build makes its object from what it holds now."""
@@ -984,17 +993,22 @@ class ForkEngine:
         left in place it would make the next try's slug end in -2. None: there's nothing to keep, or it couldn't be
         copied (only logged: the import's own error is the one to show)."""
         config, kept = root / "config", self.net.workspace / ".decomp" / "failed-import" / root.name
+        new = kept.with_name(f"{kept.name}.new")  # (the last one stays until this one is whole)
         try:
             files = [p for p in config.rglob("*") if p.suffix in KEPT_CONFIG and p.is_file()]
             if not files:
                 return None
-            if kept.exists():
-                shutil.rmtree(kept)
+            if new.exists():  # a copy that failed halfway
+                shutil.rmtree(new)
             for path in files:
-                to = kept / path.relative_to(config)
+                to = new / path.relative_to(config)
                 to.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(path, to)
+            if kept.exists():
+                shutil.rmtree(kept)
+            new.rename(kept)
         except OSError as e:
+            shutil.rmtree(new, ignore_errors=True)  # (half a copy, perhaps on a full disk)
             logging.getLogger("decompdecomp").warning("couldn't keep what the failed import wrote: %s", e)
             return None
         return kept
@@ -3767,19 +3781,27 @@ class ForkEngine:
                                    "declaration, #pragma or annotation), and send it again. Nothing was compiled.")
         return code, after, path, before
 
-    def _left_out(self, proj, fp: ForkProject, unit, path: Path, after: str, code: str) -> bool:
+    def _left_out(self, proj, fp: ForkProject, unit, path: Path, after: str, code: str) -> bool | None:
         """Whether the build never reads `code`, which is in the unit's file as `after` has it. Under `#ifdef _WIN32` the
         app can't tell, and a rewrite put there "still matched" by the definition in the `#else`. The build says: with an
-        `#error` on the code it fails, unless it leaves the code out. Two more builds, only for code under such an #if."""
+        `#error` on the code it fails, unless it leaves the code out. Two more builds, only for code under such an #if.
+        The file is `after` again when this is False. When it's True it still has the `#error`, for the caller to undo;
+        None: somebody else wrote the file meanwhile, and theirs is left in it."""
         code = code.rstrip("\n")
         if any(self._surely_compiled(fp, after, m.start()) for m in re.finditer(re.escape(code), after)):
             return False
-        _rewrite(path, after.replace(code, "#error is this compiled?\n" + code))
+        probe = after.replace(code, "#error is this compiled?\n" + code)
+        _rewrite(path, probe)
+        left_out = False
         try:
-            return self._build_unit(proj, fp, unit)[0]
+            left_out = self._build_unit(proj, fp, unit)[0]
         finally:
-            _rewrite(path, after)
-            self._build_unit(proj, fp, unit)
+            ours = _holds(path, probe)
+            if ours and not left_out:
+                _rewrite(path, after)
+                self._build_unit(proj, fp, unit)
+                ours = _holds(path, after)  # (this build takes as long as the first)
+        return left_out if ours else None
 
     def _attempt(self, agent: Agent, slug: str, function: str, source: str, keep: bool = True, prelude: str = "",
                  quiet: int | None = None, comment: bool = False, config: tuple[str, ...] = (),
@@ -3893,6 +3915,15 @@ class ForkEngine:
                         p.write_text(t, encoding="utf-8")
 
             committed = [unit.source, *(p.relative_to(fp.root).as_posix() for p in renamed)]
+
+            def overwritten() -> NetworkError:
+                unname()
+                refusal = _overwritten(path, unit.source, f"{fn['name']}'s new code")
+                self._build_unit(proj, fp, unit)
+                return refusal
+
+            if not _reads(path, before):  # (saved while the file was built as it was)
+                raise overwritten()
             draft.write(fp.root, path, after, lambda: _rewrite(path, after))
 
             def remembered(text: str, score: int | None, kept: bool = True) -> str:
@@ -3915,10 +3946,7 @@ class ForkEngine:
 
             ok, log = self._build_unit(proj, fp, unit)
             if not _holds(path, after):
-                unname()
-                refusal = _overwritten(path, unit.source, f"{fn['name']}'s new code")
-                self._build_unit(proj, fp, unit)
-                raise refusal
+                raise overwritten()
             if not ok and (broken := fp.build_problem()) is not None:
                 # the build itself is broken, not the agent's code: nothing recorded or counted, and the project
                 # is set up again in the background (one project spent five compiles on a build.ninja whose python
@@ -3978,7 +4006,10 @@ class ForkEngine:
                 stall = self.net.stall_note(fn["id"], agent.id) if quiet is None else ""
                 return {"text": remembered(text, own) + stall, "score": None, "held_score": own, "matched": False,
                         "broken": broken}
-            if d.matched and self._left_out(proj, fp, unit, path, after, code):
+            left_out = d.matched and self._left_out(proj, fp, unit, path, after, code)
+            if left_out is None:
+                raise overwritten()
+            if left_out:
                 undo()
                 if quiet is None:
                     self.net._record(fn, agent, None, code, 0, compiled=True)
@@ -3986,7 +4017,10 @@ class ForkEngine:
                 return {"text": f"❌ NOT COMPILED (your change was undone): your code went into an `#if` branch of "
                                 f"{unit.source} that the build leaves out, and what matches is the file's other "
                                 f"definition of {fn['name']}. Change that one, with edit_file.{stall}", "score": None, "matched": False}
-            if linked and d.matched and not (ok := self._verify(proj, fp))[0]:
+            ok = self._verify(proj, fp) if linked and d.matched else (True, "")
+            if not _holds(path, after):  # (it builds the whole game: long enough for a save)
+                raise overwritten()
+            if not ok[0]:
                 undo()
                 if quiet is None:
                     self.net._record(fn, agent, None, code, 0, compiled=True)
@@ -4123,8 +4157,16 @@ class ForkEngine:
                 if self._build_unit(proj, fp, unit)[0] and scores is not None:
                     self._keep_scores(proj, unit, before, scores)
 
+            def check_landed(landed: bool) -> None:
+                if not landed:
+                    refusal = _overwritten(path, unit.source, f"the file without {fn['name']}")
+                    self._build_unit(proj, fp, unit)
+                    raise refusal
+
+            check_landed(_reads(path, before))
             _rewrite(path, after)
             ok, log = self._build_unit(proj, fp, unit)
+            check_landed(_holds(path, after))
             if not ok:
                 undo()
                 raise NetworkError(f"couldn't unmatch {fn['name']}: removing it from {unit.source} broke the build "
@@ -4144,17 +4186,31 @@ class ForkEngine:
                 raise NetworkError(f"couldn't unmatch {fn['name']}: {unit.source} still matches it after removing its "
                                    "definition (change undone)")
             self._keep_scores(proj, unit, after, d.unit_scores)
-            self._commit(proj, fp, unit.source, f"Unmatch {meta.get('demangled') or symbol}\n\n"
-                                                "Unmatched by you with decompdecomp.")
-            new_meta = {k: v for k, v in meta.items() if k != "held"}
-            status = "asm" if new_meta.get("set_aside") else "open"
+            new_meta = {k: v for k, v in meta.items() if k not in ("held", "set_aside")
+                        and not (k == "asm_code" and meta.get("set_aside"))}
+            # the project's list as it is now, not as the last sync read it (sync decides the same way)
+            why = _set_aside(fp).get(symbol) if fp.scope == GAME and not meta.get("given_back") else None
+            if why is not None:
+                new_meta |= {"asm_code": why, "set_aside": True}
+            cleared = dict(status="open" if why is None else "asm", matched_source=None, matched_agent_id=None,
+                           matched_at=None, best_source=None, best_score=None, best_agent_id=None, readable=0,
+                           meta=json.dumps(new_meta))
+            update = f"UPDATE functions SET {', '.join(f'{k}=?' for k in cleared)} WHERE id=?"
+            # The database before git: when the app is stopped in between, the function is open and the next sync
+            # measures its file. The other way round it stayed matched, with no definition left to unmatch.
             with self.net.store.tx() as db:
                 db.execute("DELETE FROM claims WHERE function_id=?", (fn["id"],))
-                changed = db.execute(
-                    "UPDATE functions SET status=?, matched_source=NULL, matched_agent_id=NULL, matched_at=NULL, "
-                    "best_source=NULL, best_score=NULL, best_agent_id=NULL, readable=0, meta=? "
-                    "WHERE id=? AND status='matched'", (status, json.dumps(new_meta), fn["id"])).rowcount
+                changed = db.execute(update + " AND status='matched'", (*cleared.values(), fn["id"])).rowcount
+            try:
+                self._commit(proj, fp, unit.source, f"Unmatch {meta.get('demangled') or symbol}\n\n"
+                                                    "Unmatched by you with decompdecomp.")
+            except BaseException:
                 if changed:
+                    with self.net.store.tx() as db:
+                        db.execute(update, (*(fn[k] for k in cleared), fn["id"]))
+                raise
+            if changed:
+                with self.net.store.tx() as db:
                     self.net._event(db, proj["id"], None, "reopen", f"{fn['name']}: open again (you unmatched it)")
 
     def try_compiler(self, agent: Agent, slug: str, function: str, compiler: str, flags: str = "",
@@ -5042,6 +5098,15 @@ class ForkEngine:
             fp.take(rel)
             existed, text, updated = self._edited(p, rel, old, new)
             bases = {u.name: self._baseline(proj, fp, u, text) for u in units}
+
+            def check_landed(before: bool = False) -> None:
+                if not (_reads(p, text) if before else _holds(p, updated)):
+                    refusal = _overwritten(p, rel, "your edit")
+                    for each in units:
+                        self._build_unit(proj, fp, each)
+                    raise refusal
+
+            check_landed(before=True)
             p.parent.mkdir(parents=True, exist_ok=True)
             draft.write(fp.root, p, updated, lambda: _rewrite(p, updated))
 
@@ -5057,11 +5122,7 @@ class ForkEngine:
             after: dict[str, dict | None] = {}
             for u in units:
                 ok, log = self._build_unit(proj, fp, u)
-                if not _holds(p, updated):
-                    refusal = _overwritten(p, rel, "your edit")
-                    for each in units:
-                        self._build_unit(proj, fp, each)
-                    raise refusal
+                check_landed()
                 if not ok:
                     if bases[u.name][1]:
                         undo()
@@ -5081,7 +5142,9 @@ class ForkEngine:
             if lost:
                 undo()
                 return f"❌ REJECTED and undone: the edit breaks {len(lost)} matched function(s): {', '.join(sorted(lost)[:10])}"
-            if linked and not (ok := self._verify(proj, fp))[0]:
+            ok = self._verify(proj, fp) if linked else (True, "")
+            check_landed()
+            if not ok[0]:
                 undo()
                 return (f"❌ REJECTED and undone: {rel} is linked into the game, and with your edit the game no longer "
                         f"builds byte for byte:\n{_tail(ok[1])}")
@@ -5115,6 +5178,15 @@ class ForkEngine:
             broken_before = fp.failed_units(failed_before)
             protected = {(r["unit"], self._meta(r).get("symbol")) for r in self.net.store.all(
                 "SELECT unit, meta FROM functions WHERE project_id=? AND status='matched'", proj["id"])}
+
+            def check_landed(before: bool = False) -> None:
+                """Is the file still as the edit left it (`before`: as it was without the edit)? Asked after every build."""
+                if not (_reads(p, text) if before else _holds(p, updated)):
+                    refusal = _overwritten(p, rel, "your edit")
+                    self._build_all(proj, fp)
+                    raise refusal
+
+            check_landed(before=True)
             p.parent.mkdir(parents=True, exist_ok=True)
             draft.write(fp.root, p, updated, lambda: _rewrite(p, updated))
 
@@ -5127,13 +5199,11 @@ class ForkEngine:
 
             failed_after: list[str] = []
             _, log = self._build_all(proj, fp, failed=failed_after)
-            if not _holds(p, updated):
-                refusal = _overwritten(p, rel, "your edit")
-                self._build_all(proj, fp)
-                raise refusal
             broken_after = fp.failed_units(failed_after)
             newly = sorted(broken_after - broken_before)
-            if not newly and game_ok and not (ok := fp.verify())[0]:
+            ok = fp.verify() if not newly and game_ok else (True, "")
+            check_landed()
+            if not ok[0]:
                 undo()
                 return (f"❌ after your edit the game no longer builds byte for byte from its linked files, so it was "
                         f"undone:\n{_tail(ok[1])}")
@@ -5144,8 +5214,10 @@ class ForkEngine:
             try:
                 rep = fp.report()
             except (ObjdiffError, ForkError) as e:
+                check_landed()
                 undo()
                 return f"❌ the project couldn't be measured after your edit, so it was undone: {e}"
+            check_landed()
             lost = protected - _matched_in(rep, broken_after)
             if lost:  # was each of them really matched before the edit? (the database can be behind the tree)
                 undo()
@@ -5157,9 +5229,11 @@ class ForkEngine:
                 self.sync(slug, log=lambda *_: None, rep=rep_before, broken=broken_before)
                 if truly:
                     return f"❌ REJECTED and undone: the edit breaks {len(truly)} matched function(s): {', '.join(truly[:10])}"
+                check_landed(before=True)
                 p.parent.mkdir(parents=True, exist_ok=True)
                 _rewrite(p, updated)
                 self._build_all(proj, fp)
+                check_landed()
             draft.keep()
             self._scores = {k: v for k, v in self._scores.items() if k[0] != proj["id"]}
             self._commit(proj, fp, rel, f"{message.strip()}\n\nEdited by {agent.name} with decompdecomp.")
@@ -5586,11 +5660,16 @@ class ForkEngine:
                             out = {"kind": "best", "rows": [list(r) for r in d.rows], "score": None,
                                    "percent": _floor_pct(d.match_percent, d.matched), "problems": problems}
                 finally:
-                    if existed:
+                    refusal = None
+                    if not _holds(path, after):
+                        refusal = _overwritten(path, unit.source, "the best attempt")
+                    elif existed:
                         _rewrite(path, before)
                     else:  # a unit with no source file yet: leave none behind
                         path.unlink(missing_ok=True)
                     self._build_unit(proj, fp, unit)  # the file's object is its own source's again
+                if refusal is not None:
+                    raise refusal
         except NetworkError as e:
             return {"kind": "best", "rows": None, "error": str(e)}
         except (ObjdiffError, ForkError) as e:

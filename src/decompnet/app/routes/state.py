@@ -86,7 +86,7 @@ def register(app: App) -> None:
         right now. One that can't be read is still listed, with the reason: before, one odd project emptied the
         whole sidebar, or quietly went missing from it."""
         running: dict[str, int] = {}
-        for s in manager.sessions.values():
+        for s in list(manager.sessions.values()):
             if s.state in ("starting", "working", "waiting"):
                 running[s.slug] = running.get(s.slug, 0) + 1
         out = []

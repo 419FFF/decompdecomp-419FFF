@@ -13,11 +13,10 @@ import time
 from pathlib import Path
 
 from ... import consoles, scoring, seeds, toolchains
-from ...network import IN_BUILD, PROGRESS_COLUMNS, NetworkError
+from ...network import IN_BUILD, PROGRESS_COLUMNS, SET_ASIDE_META, NetworkError
 from ...project import compiler_for
 from ...rom import Picked, RomError, split
 from ...rom.symbols import AUTO_NAME, Symbol, SymbolTable
-from .. import saves
 from .common import BASE_HEADER, GP_NOTE, data_preview, slugify
 
 # what the first header defines already: the game's typedefs of these names are left out (consoles/ps2/cheader.py)
@@ -310,7 +309,7 @@ class ImportMixin:
                                 old_meta = {}
                             if isinstance(old_meta, dict):
                                 # Status stays 'asm' when target bytes match; keep why it was set aside too.
-                                for key in saves.SET_ASIDE_META:
+                                for key in SET_ASIDE_META:
                                     if key in old_meta:
                                         kept_meta[key] = old_meta[key]
                         meta = json.dumps(kept_meta) if kept_meta else None

@@ -12,7 +12,7 @@ import pytest
 
 from decompnet.app import saves
 from decompnet.app.engine import RomNetwork
-from decompnet.app.progress import Progress, _manifest, _read, _repair
+from decompnet.app.progress import Progress, _initial_merge, _manifest, _read, _repair
 from decompnet.network import Network, NetworkError
 from decompnet.rom import split
 
@@ -512,6 +512,9 @@ def test_unresolved_git_operations_do_not_overwrite_progress(project, bad):
 
 @pytest.mark.parametrize("field,value", [
     ("symbols", [{"name": "bad-name", "address": 4, "size": 1, "kind": "func"}]),
+    ("symbols", [{"name": "ok", "address": True, "size": 1, "kind": "func"}]),
+    ("layout", [{"name": "f", "vram": 4096, "size": True}]),
+    ("set_aside", [{"name": "f", "vram": True}]),
     ("notes", [{"function": None, "text": 1, "by": "friend"}]),
     ("knowledge", [False]),
 ])
@@ -1160,6 +1163,15 @@ def test_an_overlay_split_landing_on_another_overlays_address_survives_first_syn
     }
 
 
+def test_a_first_sync_sees_a_rename_when_the_old_name_is_another_functions_now():
+    """The folder's `spot` is the database's `moved`, renamed since; the database's own `spot` is at another address.
+    Told by its name alone, the row looked unrenamed, and the address got a second entry (review of #427)."""
+    entry = lambda name, vram: {"name": name, "vram": vram, "size": 8, "status": "open"}  # noqa: E731
+    local = {"layout": [entry("moved", 0x1000), entry("spot", 0x2000)]}
+    merged, _ = _initial_merge({"layout": [entry("spot", 0x1000)]}, {saves.MANIFEST: json.dumps(local)}, {})
+    assert [f["vram"] for f in merged["layout"]].count(0x1000) == 1
+
+
 @pytest.mark.parametrize("kind", ["best", "matched"])
 def test_a_renamed_function_on_first_sync_does_not_leave_an_orphan_source_in_pending(project, kind):
     """#169: when a first sync skips a DB layout entry because the folder renamed that address, it must not still
@@ -1378,8 +1390,9 @@ def test_the_autosave_reads_every_file_only_of_projects_in_use_and_the_rest_in_t
     signature = Progress._signature
 
     def counted(folder, *, deep_read=True, **kwargs):
-        if kwargs.get("deep", deep_read):
-            deep.append(folders.get(folder))
+        # (only this test's: an app that another test file built still saves by itself, in a thread of its own)
+        if kwargs.get("deep", deep_read) and folder in folders:
+            deep.append(folders[folder])
         return signature(folder, **kwargs)
     monkeypatch.setattr(Progress, "_signature", staticmethod(counted))
     monkeypatch.setattr(saves.Autosave, "DEEP_BUDGET_SECONDS", 0)  # one quiet project's deep read per pass

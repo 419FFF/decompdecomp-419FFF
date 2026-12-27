@@ -141,15 +141,16 @@ def attempt(forks, agent, proj, fp, fn, unit, symbol: str, source: str, quiet: i
         net.keep_diff(agent.id, fn["id"], d.rows, objdiff.LEGEND)
     if fn["status"] == "matched" and not d.matched:
         return {"text": f"❌ {name} already matches; the matching version was kept.", "score": score, "matched": False}
+    if d.matched:  # in the project before it's recorded: a save that's refused must not leave a match without its file
+        kept = fp.root / "src" / by / f"{symbol}.c"
+        kept.parent.mkdir(parents=True, exist_ok=True)
+        kept.write_text(source if "common.h" in source else f'#include "common.h"\n\n{source.strip()}\n', encoding="utf-8")
+        forks._commit_paths(proj, fp, [kept.relative_to(fp.root).as_posix()], f"Match {symbol} ({NAMES[by]})\n\n"
+                            f"Decompiled by {agent.name} with decompdecomp.")
     if quiet is None or score < quiet:
         net._record(fn, agent, score, source, 0, compiled=True, matched=d.matched)
     if not d.matched:
         return {"text": f"{percent_text(pct)} match (score {score}), compiled with {NAMES[by]}\n{d.render()}",
                 "score": score, "matched": False, "percent": pct}
-    kept = fp.root / "src" / by / f"{symbol}.c"
-    kept.parent.mkdir(parents=True, exist_ok=True)
-    kept.write_text(source if "common.h" in source else f'#include "common.h"\n\n{source.strip()}\n', encoding="utf-8")
-    forks._commit_paths(proj, fp, [kept.relative_to(fp.root).as_posix()], f"Match {symbol} ({NAMES[by]})\n\n"
-                        f"Decompiled by {agent.name} with decompdecomp.")
     return {"text": f"✅ MATCH! {name} is 100% identical to the original (compiled with {NAMES[by]}). Committed to git in "
                     "the project. Call claim_function for the next one.", "score": 0, "matched": True}

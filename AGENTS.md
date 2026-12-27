@@ -12,9 +12,10 @@ Naming: the project is **decompdecomp** in everything users read. Internal names
 existing installs and projects keep working: the `decomp` command, the `decompnet` package and data folder,
 `~/Decomp`, `.decomp.wtf.json` manifests, `.decomp-wtf/` state, the `decomp-wtf` git branch. Installs and updates
 come from GitHub (`REPO` in app/updates.py and install.sh); the decomp.wtf domain isn't ours, so nothing may point
-at it. `site/` is the website (decomp.ndelic.com, published to GitHub Pages by `.github/workflows/site.yml` on every
-push to main that changes `site/public/`); `site/public/` also holds the installer, `install.sh`, which updates read
-from GitHub. `main` is what users update from.
+at it. The website lives at [decompdecomp.xyz](https://decompdecomp.xyz) (`decompteam/decompdecomp-site`);
+`site/public/` is still published to GitHub Pages by `.github/workflows/site.yml` to redirect the legacy
+`decomp.ndelic.com` domain and hold the installer, `install.sh` (which updates and `/install.sh` read from GitHub),
+and `favicon.svg`. `main` is what users update from.
 
 ## Commands
 
@@ -200,9 +201,8 @@ linting). In short:
   the Windows copy updates its bundled packages in place.
 - What's planned is in ROADMAP.md, with a table of which feature works on which platform: when a feature ships or
   reaches another platform, update the table and move its item to done.
-- A change that adds or changes a console's support, or how decompdecomp is installed or downloaded, also updates
-  `site/public/index.html` (the console's card and picker entry, the install section) in the same pull request;
-  reviewing a change checks it, like the ROADMAP table.
+- A change that adds or changes a console's support, or how decompdecomp is installed or downloaded, should also be
+  reflected on the website (`decompteam/decompdecomp-site`, `decompdecomp.xyz`) and in `ROADMAP.md`.
 
 ## Never
 

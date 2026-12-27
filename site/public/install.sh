@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # decompdecomp installer for Linux and macOS (Intel and Apple Silicon).
 #
-#   curl -fsSL https://decomp.ndelic.com/install.sh | bash
+#   curl -fsSL https://decompdecomp.xyz/install.sh | bash
 #
 # decompdecomp installs on this computer, with uv:
 #   1. installs uv, Astral's Python tool manager, if you don't have it (asks first)

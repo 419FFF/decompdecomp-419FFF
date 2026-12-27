@@ -296,7 +296,7 @@ compilers run through WSL 2; run `wsl --install` in an administrator PowerShell,
 once before importing a game that needs one.
 
 **macOS (Intel and Apple Silicon).** Install the current source with
-`curl -fsSL https://decomp.ndelic.com/install.sh | bash -s -- --source branch:main` until a Mac-capable
+`curl -fsSL https://decompdecomp.xyz/install.sh | bash -s -- --source branch:main` until a Mac-capable
 release is tagged. The installer creates `~/Applications/decompdecomp.app`; the app uses a native Cocoa/WebKit
 window and Finder file dialogs. On Apple Silicon, the pinned Intel KMC compiler and binutils need Rosetta 2: run
 `softwareupdate --install-rosetta` and accept Apple's license if you agree. PS1/PS2 period compilers are Linux-only,
@@ -317,10 +317,9 @@ Settings → **Compile folder** (or `DECOMP_COMPILE_DIR`, which takes its place 
 folder you choose — a RAM disk is best, since a Deep permuter search compiles thousands of times and every write wears
 an SSD. Left empty, Linux uses `/dev/shm` (its own RAM disk) and macOS and Windows the app's own folder, `.decomp/tmp`
 beside your projects, on the disk. This covers the compilers that run directly on your computer: on Linux all of them,
-on macOS all but those that run in the Linux runner, and on Windows only those not run in WSL. A PC or Xbox game started
-from scratch builds in a copy there too: its project folder is written only when something is kept. A GameCube, Wii, DS
-or PS4 one builds in its project folder, and only its compilers' temporary files go in the compile folder. Those of
-compilers run through wine don't, and forks don't use it.
+on macOS all but those that run in the Linux runner, and on Windows only those not run in WSL. A GameCube, Wii, DS, PC,
+Xbox or PS4 game started from scratch builds in a copy there too: its project folder is written only when something is
+kept. The temporary files of compilers run through wine don't go there, and forks don't use it.
 
 ## On a server: decomp serve
 
@@ -395,9 +394,9 @@ project action and checks the saved functions again. `progress/` is the only par
 matched C in `src/`, best attempts in `best/`, the shared headers in `include/`, and `decompdecomp.json` (the game's
 fingerprint, compiler, layout, names, notes and settings). The rest of the project's folder (the ROM, `asm/`, `assets/`, the
 build files) is made from your copy of the game: keep it to yourself. To continue on another computer, copy the folder (or
-push it to git) and click **New project → Open a saved project**. decompdecomp checks that your copy is the same game,
-and judges every saved function again. GameCube, Wii and PC projects and public decomps keep their work in their own
-git repository.
+push it to git) and click **New project → Open a saved project**. The project's own folder works too: decompdecomp
+finds the `progress` folder in it. It checks that your copy is the same game, and judges every saved function again.
+GameCube, Wii and PC projects and public decomps keep their work in their own git repository.
 
 **Polish.** Matched C proves the code is right, but it starts raw: `func_80000A0C`, `D_8004AE30`, `arg0`, padded
 structs and raw offsets. Once half of a ROM project matches, **Start agents** offers a second task: **Polish matched
@@ -445,7 +444,7 @@ uv run pytest              # the tests
 | `src/decompnet/toolchains.py` | The pinned compilers and tools. |
 | `packaging/linux/` | `build.sh` makes the `.deb`, the `.rpm` and the AppImage; `.github/workflows/release.yml` runs it for each `v*` tag. |
 | `projects/demo-*/` | Homemade demo games for the tests. Each has its own `build.py`. |
-| `site/` | The website, published to GitHub Pages at decomp.ndelic.com. `public/` holds the installers. |
+| `site/` | Redirect for the legacy `decomp.ndelic.com` Pages address and `public/install.sh`. The main site lives at [decompdecomp.xyz](https://decompdecomp.xyz) (`decompteam/decompdecomp-site`). |
 
 The N64 demo game (`projects/demo-rom`) needs `ld.lld` and `llvm-objcopy` (Debian and Ubuntu: `apt install lld llvm`).
 

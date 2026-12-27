@@ -543,6 +543,19 @@ const settle = async () => { for (let i = 0; i < SETTLE_TICKS; i++) await tick()
       return { whileStarting, running, stopping: button.textContent, cancels: cancelledJobs.length };
     } finally { document.getElementById = original; }
   })()`, ctx);
+  checks.tabTitles = await vm.runInContext(`(async () => {
+    const was = S.ov, original = document.getElementById, titles = [], tab = {};
+    document.getElementById = (id) => (id === "fnTabCount" ? tab : original(id));
+    for (const left_out of [0, 3, 1]) {
+      S.ov = { ...was, kind: "fork", functions: 9, set_aside: 3, left_out };
+      S.mapSig = null;
+      await refreshMap(true);
+      titles.push(tab.title);
+    }
+    S.ov = was;
+    document.getElementById = original;
+    return titles;
+  })()`, ctx);
   // #316: a GameCube user whose disc was too big to copy through the window gave the game's folder twice. The path
   // dialog takes any game's folder, and under a dropped game only a PC game's is offered its path for what the file
   // leaves out (games_in_folders): an Xbox game has no DLLs beside it, whatever it inherits from the PC.
@@ -551,7 +564,8 @@ const settle = async () => { for (let i = 0; i < SETTLE_TICKS; i++) await tick()
   checks.pathDialog = await vm.runInContext(`(async () => {
     const was = { st: S.st, dialog, picked }, original = document.getElementById, notes = [];
     const status = { insertAdjacentHTML(_where, html) { notes.push(html); } };
-    document.getElementById = (id) => (id === "romStatus" ? status : original(id));
+    const facts = {};
+    document.getElementById = (id) => (id === "romStatus" ? status : id === "romFacts" ? facts : original(id));
     const body = { title: "", text: "", querySelector: () => ({}) };
     try {
       dialog = (title, text) => { body.title = title; body.text = text; return body; };
@@ -560,15 +574,20 @@ const settle = async () => { for (let i = 0; i < SETTLE_TICKS; i++) await tick()
       [..."XBEH"].forEach((c, i) => { xbe[i] = c.charCodeAt(0); });
       dv.setUint32(0x104, 0x10000, true);
       const offered = {}, exe = pcProgram([[0x105, 27027, 300], [0x102, 27027, 1]], [14, 16]);
+      const header = new DataView(exe.buffer);
+      header.setUint32(header.getUint32(0x3c, true) + 40, 0x1000, true);  // where it starts
       const dll = exe.slice(), at = new DataView(dll.buffer);  // the same program, a DLL by its header
       at.setUint16(at.getUint32(0x3c, true) + 22, 0x2102, true);
+      at.setUint32(at.getUint32(0x3c, true) + 40, 0, true);  // with no entry point, as a DLL of data has none
+      const entries = {};
       for (const [platform, name, bytes] of [["pc", "game.exe", exe], ["dll", "engine.bin", dll], ["xbox", "default.xbe", xbe]]) {
         notes.length = 0;
         S.st = null;  // the state loads as on the page: /api/state's consoles
         await pickFile({ name, size: bytes.length, slice: () => ({ arrayBuffer: async () => bytes.buffer }) });
         offered[platform] = [picked.info.platform, [...notes], picked.info.order];
+        entries[platform] = facts.innerHTML.split("<dt>Entry</dt><dd>")[1].split("<")[0];
       }
-      return { title: body.title, text: body.text, offered };
+      return { title: body.title, text: body.text, offered, entries };
     } finally { S.st = was.st; dialog = was.dialog; picked = was.picked; document.getElementById = original; }
   })()`, ctx);
   answers["/api/state"] = stateAnswer;
