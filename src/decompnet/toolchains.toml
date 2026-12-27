@@ -297,31 +297,13 @@ license = "GPL-2.0"
 source = "decompme/compilers release 'compilers'"
 description = "SN Systems' later EE GCC 2.95.3 from ProDG for PS2. A Windows program, run through wibo."
 requires = ["wibo"]
-# SN's own assembler, which ProDG called, put a nop between a move to a float register (mtc1, or li.s) and an
-# instruction that reads the register at once; the GNU assembler in the pack doesn't. So the C goes to assembly, gets
-# those nops, and is assembled from there. (Of one game's 5,562 functions, all 2,800 such places have the nop.)
-cmd = ["/bin/sh", "-c", """wibo=$1 tc=$2 src=$3 obj=$4 inc=$5; shift 5
+# SN's own assembler, which ProDG called, put nops around the EE's bugs that the GNU assembler in the pack doesn't, so
+# the C goes to assembly, gets them (consoles/ps2/snas.py) and is assembled from there.
+cmd = ["/bin/sh", "-c", """wibo=$1 tc=$2 src=$3 obj=$4 inc=$5 py=$6 sn=$7; shift 7
 gcc() { "$wibo" "$tc/bin/ee-gcc.exe" "$@"; }
-gcc -S -B "$tc/lib/gcc-lib/ee/2.95.3/" "$@" -I"$inc" "$src" -o "$obj.s" && awk '
-function reads(op, args,   n, a, i, from) {
-  n = split(args, a, ","); from = 2
-  if (op ~ /^(c\\.|swc1$|s\\.s$|sdc1$|s\\.d$|bc1|mtc1$|ctc1$)/) from = 1
-  if (op ~ /^(mtc1|li\\.s|lwc1|l\\.s|ctc1|cfc1)$/) return 0
-  for (i = from; i <= n; i++) { gsub(/[ \\t]/, "", a[i]); if (a[i] == reg) return 1 }
-  return 0
-}
-{
-  line = $0; sub(/[ \\t]*#.*/, "", line)
-  if (line ~ /^[ \\t]*$/ || line ~ /^[ \\t]*\\./ || line ~ /^[^ \\t].*:[ \\t]*$/) { print; next }
-  text = line; sub(/^[ \\t]+/, "", text); op = text; sub(/[ \\t].*/, "", op); args = text; sub(/^[^ \\t]+[ \\t]*/, "", args)
-  if (reg != "" && reads(op, args)) print "\\tnop"
-  reg = ""
-  if (op == "mtc1") { split(args, m, ","); reg = m[2] } else if (op == "li.s") { split(args, m, ","); reg = m[1] }
-  gsub(/[ \\t]/, "", reg)
-  print
-}
-' "$obj.s" > "$obj.n.s" && gcc -c -B "$tc/lib/gcc-lib/ee/2.95.3/" "$@" "$obj.n.s" -o "$obj"
-""", "sh", "{tc:wibo}/wibo", "{tc}", "{src}", "{obj}", "{include}", "{flags}"]
+gcc -S -B "$tc/lib/gcc-lib/ee/2.95.3/" "$@" -I"$inc" "$src" -o "$obj.s" && "$py" -E -s -c "$sn" < "$obj.s" > "$obj.n.s" \\
+  && gcc -c -B "$tc/lib/gcc-lib/ee/2.95.3/" "$@" "$obj.n.s" -o "$obj"
+""", "sh", "{tc:wibo}/wibo", "{tc}", "{src}", "{obj}", "{include}", "{python}", "{code:consoles/ps2/snas.py}", "{flags}"]
 exec_prefix = "lib/gcc-lib/"
 flags = ["-O2", "-G0"]
 [["ee-gcc-2.95.3".parts]]

@@ -26,7 +26,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
 from .. import agents as kinds
-from .. import compiler, hostenv, wine
+from .. import compiler, hostenv, toolchains, wine
 from ..network import NetworkError
 from . import agents, auto_deep, collab, crossref, pending, routes, saves, sessions, tools, updates, window
 from .auto_transfer import AutoTransfer
@@ -146,6 +146,14 @@ def build(net: RomNetwork, home: Path, port: int, secret: str, pair: sessions.Se
             except Exception:  # never stands between the user and the app
                 jobs.logger.exception("%s's console work at start failed", row["slug"])
     threading.Thread(target=consoles_start, daemon=True, name="consoles-start").start()
+
+    def old_programs() -> None:  # compilers installed by an older version (oldprograms)
+        try:
+            if n := toolchains.settle_old_programs():
+                jobs.logger.info("%d old compiler programs got a manifest", n)
+        except Exception:
+            jobs.logger.exception("old compilers' manifests failed")
+    threading.Thread(target=old_programs, daemon=True, name="old-programs").start()
     saves.Autosave(net).start()  # follow work and contributions in each ROM project's authoritative progress folder
 
     def options_now(kind: str, options: dict) -> dict | None:

@@ -85,5 +85,8 @@ def test_a_compiler_in_wsl_keeps_its_linux_path(tmp_path, monkeypatch):
     monkeypatch.setattr(toolchains, "spaceless", lambda _: pytest.fail("a Windows path for a compiler in WSL"))
     monkeypatch.setattr(wsl, "status", lambda: (True, ""))
     monkeypatch.setattr(wsl, "prepare_tools", lambda _: ("/opt/pack", "/opt/wibo"))
-    cmd = compiler_config(tmp_path, {"compiler": {"toolchain": "ee-gcc-2.95.3"}}).cmd
-    assert cmd[:2] == ["/opt/wibo/wibo", "/opt/pack/bin/ee-gcc.exe"]
+    config = {"compiler": {"toolchain": "ee-gcc-2.95.2"}}
+    assert compiler_config(tmp_path, config).cmd[:2] == ["/opt/wibo/wibo", "/opt/pack/bin/ee-gcc.exe"]
+    config["compiler"]["toolchain"] = "ee-gcc-2.95.3"  # through a shell, which gets both folders
+    cmd = compiler_config(tmp_path, config).cmd
+    assert cmd[0] == "/bin/sh" and {"/opt/wibo/wibo", "/opt/pack"} <= set(cmd)

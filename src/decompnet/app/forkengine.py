@@ -3782,8 +3782,10 @@ class ForkEngine:
             self._build_unit(proj, fp, unit)
 
     def _attempt(self, agent: Agent, slug: str, function: str, source: str, keep: bool = True, prelude: str = "",
-                 quiet: int | None = None, comment: bool = False, config: tuple[str, ...] = ()) -> dict:
-        """`config`: files the caller changed for this try (its compiler's), kept or not with it."""
+                 quiet: int | None = None, comment: bool = False, config: tuple[str, ...] = (),
+                 own: bool = False) -> dict:
+        """`config`: files the caller changed for this try (its compiler's), kept or not with it. `own`: with the
+        project's own compiler only (prodg.either)."""
         proj, fp, cfg = self.work(slug)
         fn = self._fn(slug, function)
         meta = self._meta(fn)
@@ -3813,6 +3815,17 @@ class ForkEngine:
         symbol = meta.get("symbol") or fn["name"]
         if prodg.settings(fp.root) is not None and prodg.needs(fp, unit, symbol):
             return prodg.attempt(self, agent, proj, fp, fn, unit, symbol, source, quiet)
+        if not own and prodg.settings(fp.root) is not None and fn["status"] != "matched" and \
+                prodg.either(fp, unit, symbol):
+            sent = f"{prelude}\n{source}" if prelude else source  # (a file of its own: nothing else declares for it)
+            if (got := prodg.attempt(self, agent, proj, fp, fn, unit, symbol, sent, quiet, below=1)) is not None:
+                return got  # a match
+            res = self._attempt(agent, slug, function, source, keep, prelude, quiet, comment, config, own=True)
+            if res.get("matched"):
+                return res
+            better = prodg.attempt(self, agent, proj, fp, fn, unit, symbol, sent, quiet,
+                                   below=res["score"] if res.get("score") is not None else 1 << 60)
+            return better or res
         linked = unit.complete and fp.linkable()  # the game is built from this file: changes must keep it identical
         with self._tree(proj).exclusive() if linked else self._tree(proj).shared(), self._unit_lock(proj, unit.name), \
                 pending.guard(fp.root) as draft:

@@ -27,6 +27,9 @@ def unknown_compiler_message(toolchain: str) -> str:
             "Settings, then try again")
 
 
+CODE = "{code:"  # {code:<file of this package>} in a command: the file's text, for a step run with python -c
+
+
 def compiler_config(root: Path, cfg: dict) -> CompilerConfig:
     """Build the sandboxed compile command for a project.
 
@@ -81,6 +84,7 @@ def compiler_config(root: Path, cfg: dict) -> CompilerConfig:
         # Linux sandboxes and WSL use their own python3, not a host interpreter outside their mounts.
         python = sys.executable if sys.platform == "darwin" and not vm else "python3"
         cmd = [a.replace("{tc}", tc_dir).replace("{python}", python) for a in base]
+        cmd = [(Path(__file__).parent / a[len(CODE):-1]).read_text(encoding="utf-8") if a.startswith(CODE) else a for a in cmd]
         for dep, where in zip(tc.requires, where_tools[1:]):  # {tc:<id>} is another toolchain this one needs
             cmd = [a.replace(f"{{tc:{dep}}}", where) for a in cmd]
     else:

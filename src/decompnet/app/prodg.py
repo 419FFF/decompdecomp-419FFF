@@ -36,20 +36,37 @@ def kept(root: str | Path, symbol: str) -> bool:
 def wants(target_asm: list[str]) -> bool:
     """Whether the original was built with ProDG: it sets up a stack frame, and not the way the SDK's libraries
     (CodeWarrior 1.x) do, which save the link register before moving the stack pointer. A function without a frame
-    looks the same from both, and stays with the project's compiler."""
+    can be from either (either())."""
+    return _made_by(target_asm) == "prodg"
+
+
+def _made_by(target_asm: list[str]) -> str:
     lines = [" ".join(line.split()) for line in target_asm]
-    return any(_FRAME.match(x) for x in lines) and not any(x.startswith("stw r0, 0x4(r1)") for x in lines[:6])
+    if not any(_FRAME.match(x) for x in lines):
+        return "either"
+    return "project" if any(x.startswith("stw r0, 0x4(r1)") for x in lines[:6]) else "prodg"
 
 
-_NEEDS: dict[tuple[str, str], bool] = {}
+_MADE_BY: dict[tuple[str, str], str] = {}
+
+
+def _of(fp, unit, symbol: str) -> str:
+    """_made_by() of a function's original, looked up once: reading it from a large unit takes seconds."""
+    key = (str(fp.root), symbol)
+    if key not in _MADE_BY:
+        _MADE_BY[key] = _made_by(fp.diff(unit, symbol).target_asm().splitlines())
+    return _MADE_BY[key]
 
 
 def needs(fp, unit, symbol: str) -> bool:
-    """wants() of a function's original, looked up once: reading it from a large unit takes seconds."""
-    key = (str(fp.root), symbol)
-    if key not in _NEEDS:
-        _NEEDS[key] = wants(fp.diff(unit, symbol).target_asm().splitlines())
-    return _NEEDS[key]
+    return _of(fp, unit, symbol) == "prodg"
+
+
+def either(fp, unit, symbol: str) -> bool:
+    """Whether the original doesn't tell which compiler built it: it has no stack frame. Its C is tried with ProDG,
+    then with the project's own. (Judged by CodeWarrior alone, 124 of 394 such drafts of one game never matched,
+    though ProDG makes the original's very bytes of them.)"""
+    return _of(fp, unit, symbol) == "either"
 
 
 def build(root: Path, cfg: dict, name: str, source: str) -> tuple[Path | None, str]:
@@ -76,14 +93,18 @@ def build(root: Path, cfg: dict, name: str, source: str) -> tuple[Path | None, s
     return o, ""
 
 
-def attempt(forks, agent, proj, fp, fn, unit, symbol: str, source: str, quiet: int | None) -> dict:
-    """compile_and_diff for a ProDG function: nothing in the project's own files changes until it matches."""
+def attempt(forks, agent, proj, fp, fn, unit, symbol: str, source: str, quiet: int | None,
+            below: int | None = None) -> dict | None:
+    """compile_and_diff for a ProDG function: nothing in the project's own files changes until it matches. With `below`
+    (a function either compiler may have built), None and nothing recorded unless it scores under that."""
     from .forkengine import percent_text, scaled
 
     net, name = forks.net, fn["name"]
     with forks._build_locks[proj["id"]]:
         obj, log = build(fp.root, settings(fp.root), symbol, source)
         if obj is None:
+            if below is not None:
+                return None
             if quiet is None:
                 net._record(fn, agent, None, source, 0)
             return {"text": f"❌ BUILD ERROR (ProDG, a GCC for GameCube: write C that GCC 2.95 accepts)\n{log}",
@@ -91,9 +112,13 @@ def attempt(forks, agent, proj, fp, fn, unit, symbol: str, source: str, quiet: i
         try:
             d = fp.diff(dataclasses.replace(unit, base=obj, mappings=None), symbol)
         except (objdiff.ObjdiffError, ForkError) as e:
+            if below is not None:
+                return None
             return {"text": f"❌ objdiff couldn't compare: {e}", "score": None, "matched": False}
     pct = d.match_percent if d.match_percent is not None else 0.0
     score = max(1, len(d.literals)) if d.literals else scaled(pct, fn["n_insns"])
+    if below is not None and not (d.matched or score < below):
+        return None
     if quiet is None:
         net.keep_diff(agent.id, fn["id"], d.rows, objdiff.LEGEND)
     if fn["status"] == "matched" and not d.matched:

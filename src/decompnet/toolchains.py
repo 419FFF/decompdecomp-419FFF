@@ -31,7 +31,7 @@ import truststore
 
 from decompnet.hostenv import NO_WINDOW, find_uv
 
-from . import limits, linuxvm, wsl
+from . import limits, linuxvm, oldprograms, wsl
 
 MANIFEST = ".decompnet-toolchain.json"
 # in each version's folder of a pack with `headers`: the other Include folders its compiler searches, one per line,
@@ -745,6 +745,8 @@ def _install(tid: str, *, accept_license: bool, force: bool, log, linux: bool | 
                     wine.prepare(log=log)
                 except RuntimeError as error:  # (not "install wine" later: wine is here, its prefix failed)
                     raise ToolchainError(f"{tc.name} downloaded, but {error}") from None
+        if tc.kind == "compiler" and not linux:
+            oldprograms.add_manifests(dest)
     except BaseException:
         shutil.rmtree(dest, ignore_errors=True)
         raise
@@ -1091,6 +1093,12 @@ def _build_agbcc(archive: Path, dest: Path, part: dict, log) -> None:
         include = dest / "include"
         shutil.copytree(source / "libc" / "include", include, dirs_exist_ok=True)
         shutil.copytree(source / "ginclude", include, dirs_exist_ok=True)
+
+
+def settle_old_programs() -> int:
+    """The compilers installed before their installs added manifests (oldprograms) get them; how many."""
+    return sum(oldprograms.add_manifests(path(tid, linux=False)) for tid, tc in registry().items()
+               if tc.kind == "compiler" and not tc.local and path(tid, linux=False).is_dir())
 
 
 def venv_bin(venv: Path, name: str) -> Path:
