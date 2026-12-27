@@ -1381,8 +1381,9 @@ def test_the_autosave_reads_every_file_only_of_projects_in_use_and_the_rest_in_t
     signature = Progress._signature
 
     def counted(folder, *, deep_read=True, **kwargs):
-        if kwargs.get("deep", deep_read):
-            deep.append(folders.get(folder))
+        # (only this test's: an app that another test file built still saves by itself, in a thread of its own)
+        if kwargs.get("deep", deep_read) and folder in folders:
+            deep.append(folders[folder])
         return signature(folder, **kwargs)
     monkeypatch.setattr(Progress, "_signature", staticmethod(counted))
     monkeypatch.setattr(saves.Autosave, "DEEP_BUDGET_SECONDS", 0)  # one quiet project's deep read per pass
