@@ -761,6 +761,14 @@ def test_multiple_model_mode_requires_a_selection(tmp_path):
     assert response.status_code == 400 and response.json()["error"] == "choose at least one model"
 
 
+def test_an_endpoint_without_an_address_is_refused_with_the_reason(app):
+    """Start on a half-filled form said "request failed (500)"."""
+    client, _, _ = app
+    res = client.post("/api/settings", json={"endpoint": {"provider": "custom", "base_url": "", "model": "testmodel"}},
+                      headers={"X-Decomp": "1"})
+    assert res.status_code == 400 and "API address and model" in res.json()["error"]
+
+
 def test_settings_never_echo_the_api_key(app):
     client, _, _ = app
     out = client.post("/api/settings", json={"api": {"provider": "deepseek", "api_key": "sk-abcdef123456"}},

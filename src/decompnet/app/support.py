@@ -338,7 +338,7 @@ def spread_sessions(settings: Settings, manager, picked: list[str], count: int, 
     eps = [settings.endpoint(e) for e in picked]
     if any(e is None for e in eps):
         raise ValueError("an endpoint you picked isn't saved any more: pick again")
-    busy = {e["id"]: sum(1 for x in manager.sessions.values() if x.options.get("endpoint") == e["id"]
+    busy = {e["id"]: sum(1 for x in list(manager.sessions.values()) if x.options.get("endpoint") == e["id"]
                          and x.state in ("starting", "working", "waiting") and not x.stop.is_set()) for e in eps}
     plan = {e["id"]: 0 for e in eps}
     for _ in range(count):

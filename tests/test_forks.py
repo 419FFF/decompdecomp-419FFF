@@ -718,20 +718,207 @@ def test_code_that_isnt_in_the_file_after_its_build_is_refused(tripled, monkeypa
     assert not commits and not _attempts(net) and not fn["readable"] and "value" not in (fn["matched_source"] or "")
 
 
-def test_a_match_of_a_definition_the_build_leaves_out_is_refused(tripled):
+def test_a_match_of_a_definition_the_build_leaves_out_is_refused(tripled, monkeypatch):
     """`#ifdef _WIN32` may or may not be taken, as far as the app can tell: a rewrite went into the first branch, the
     build compiled the `#else`, and it "still matched". The build itself says which one it reads."""
     net, agent, path, commits = tripled
     both = "#ifdef _WIN32\n" + TRIPLE.replace("3", "4") + "#else\n" + TRIPLE + "#endif\n"
     path.write_text(both)
+    built, build = [], net.forks._build_unit
+    monkeypatch.setattr(net.forks, "_build_unit", lambda *args: built.append(path.read_text()) or build(*args))
     res = net.attempt(agent, "triple", TIDIER, "p")
     assert not res["matched"] and "NOT COMPILED" in res["text"], res["text"]
+    assert "#error" in built[-2] and built[-1] == both  # (undone at once, not built with the refused code again)
     assert path.read_text() == both and not commits
     # the same doubt about code the build does read: kept, with no trace of the question
     path.write_text("#ifndef _WIN32\n" + TRIPLE + "#endif\n")
     res = net.attempt(agent, "triple", TIDIER, "p")
     assert res["matched"] and commits, res["text"]
     assert path.read_text() == "#ifndef _WIN32\n" + TIDIER + "#endif\n"
+
+
+@pytest.mark.parametrize("during", ["the question", "the build after it"])
+def test_an_editors_save_while_the_build_is_asked_what_it_reads_is_kept(tripled, monkeypatch, during):
+    """The `#error` question is a build too: the file was written back after it, over what an editor saved meanwhile.
+    So is the one that builds the code again without the question."""
+    net, agent, path, commits = tripled
+    path.write_text("#ifndef _WIN32\n" + TRIPLE + "#endif\n")
+    theirs, build, asked = TRIPLE + "/* typed in an editor */\n", net.forks._build_unit, []
+
+    def saved_meanwhile(*args):
+        question = "#error" in path.read_text()
+        built = build(*args)
+        if question if during == "the question" else asked == [True]:
+            path.write_text(theirs)
+        if question or asked:
+            asked.append(question)
+        return built
+
+    monkeypatch.setattr(net.forks, "_build_unit", saved_meanwhile)
+    with pytest.raises(NetworkError, match="a.c doesn't have"):
+        net.attempt(agent, "triple", TIDIER, "p")
+    assert path.read_text() == theirs and not commits and not _attempts(net)
+
+
+def test_a_header_edit_put_back_after_measuring_is_checked_too(tripled, monkeypatch):
+    """An edit that seems to break a match is undone to measure the tree without it, and written again when the match was
+    lost before. That second write was committed whatever the file held after its build."""
+    from decompnet.app import forkengine
+    from decompnet.forks.project import ForkProject
+
+    net, agent, path, commits = tripled
+    header, theirs = path.parent.parent / "include" / "a.h", "int typed_in_an_editor;\n"
+    monkeypatch.setattr(ForkProject, "report", lambda self: {"units": [{"name": "a", "functions": [
+        {"name": "triple", "size": "8", "fuzzy_match_percent": 50.0}]}]})
+    write, edits = forkengine._rewrite, []
+
+    def saved_over(p, text):
+        edits.append("int b" in text)
+        write(p, theirs if edits == [True, False, True] else text)
+
+    monkeypatch.setattr(forkengine, "_rewrite", saved_over)
+    with pytest.raises(NetworkError, match="a.h doesn't have"):
+        net.forks.edit_file(agent, "p", "include/a.h", "int a", "int b")
+    assert edits == [True, False, True] and header.read_text() == theirs and not commits
+
+
+@pytest.mark.parametrize("during", ["the build without it", "the measuring without it", "the measuring with it"])
+def test_an_editors_save_while_a_header_edit_is_measured_is_kept(tripled, monkeypatch, during):
+    """The edit is written, undone and written again: each write went over what an editor saved since the last one."""
+    from decompnet.forks.project import ForkProject
+
+    net, agent, path, commits = tripled
+    header, theirs = path.parent.parent / "include" / "a.h", "int typed_in_an_editor;\n"
+    build, builds, reports = net.forks._build_all, [], []
+
+    def built(*args, **kwargs):
+        res = build(*args, **kwargs)
+        builds.append(1)
+        if during == "the build without it" and len(builds) == 3:  # (before the edit, with it, without it)
+            header.write_text(theirs)
+        return res
+
+    def report(self):
+        reports.append(1)
+        if len(reports) == {"the measuring with it": 1, "the measuring without it": 2}.get(during):
+            header.write_text(theirs)
+        return {"units": [{"name": "a", "functions": [{"name": "triple", "size": "8", "fuzzy_match_percent": 50.0}]}]}
+
+    monkeypatch.setattr(net.forks, "_build_all", built)
+    monkeypatch.setattr(ForkProject, "report", report)
+    with pytest.raises(NetworkError, match="a.h doesn't have"):
+        net.forks.edit_file(agent, "p", "include/a.h", "int a", "int b")
+    assert header.read_text() == theirs and not commits
+
+
+@pytest.mark.parametrize("ends", ["\n", "\r\n"])
+@pytest.mark.parametrize("how", ["compile", "source", "header"])
+def test_an_editors_save_while_the_file_is_built_as_it_was_is_kept(tripled, monkeypatch, how, ends):
+    """The file is read, built as it is, then written: a save during that build was written over. One with Windows line
+    ends and no save is changed as before."""
+    net, agent, path, commits = tripled
+    if how == "header":
+        path = path.parent.parent / "include" / "a.h"
+    path.write_bytes(path.read_text().replace("\n", ends).encode())
+    theirs, method = path.read_text() + "/* typed in an editor */\n", "_build_all" if how == "header" else "_build_unit"
+    build, builds = getattr(net.forks, method), []
+
+    def send():
+        if how == "compile":
+            return net.attempt(agent, "triple", TIDIER, "p")
+        return net.forks.edit_file(agent, "p", *(("src/a.c", "int x", "int y") if how == "source" else
+                                                ("include/a.h", "int a", "int b")))
+
+    def saved_meanwhile(*args, **kwargs):
+        res = build(*args, **kwargs)
+        builds.append(1)
+        if len(builds) == 1:
+            path.write_text(theirs)
+        return res
+
+    with monkeypatch.context() as m:
+        m.setattr(net.forks, method, saved_meanwhile)
+        with pytest.raises(NetworkError, match=path.name + " doesn't have"):
+            send()
+    assert path.read_text() == theirs and not commits and not _attempts(net)
+    path.write_bytes(path.read_text().replace("\n", ends).encode())
+    send()
+    assert commits
+
+
+@pytest.mark.parametrize("during", [1, 2])
+def test_an_editors_save_while_a_function_is_unmatched_is_kept(tripled, monkeypatch, during):
+    """A save while the file was built as it was (1) was written over, one while it was built without the function (2)
+    was committed as the user's Unmatch."""
+    net, agent, path, commits = tripled
+    theirs, build, builds = TRIPLE + "/* typed in an editor */\n", net.forks._build_unit, []
+
+    def saved_meanwhile(*args):
+        res = build(*args)
+        builds.append(1)
+        if len(builds) == during:
+            path.write_text(theirs)
+        return res
+
+    net.forks._scores.clear()
+    monkeypatch.setattr(net.forks, "_build_unit", saved_meanwhile)
+    with pytest.raises(NetworkError, match="a.c doesn't have"):
+        net.forks.unmatch("p", "triple")
+    assert path.read_text() == theirs and not commits and net._function("triple", "p")["status"] == "matched"
+
+
+def test_an_editors_save_while_the_best_attempt_is_shown_is_kept(tripled, monkeypatch):
+    """The page's diff of the best attempt writes it in the file, builds it and puts the file back: over what an editor
+    saved meanwhile, only for a look."""
+    net, agent, path, commits = tripled
+    with net.store.tx() as db:
+        db.execute("UPDATE functions SET status='open', best_source=? WHERE name='triple'", (TIDIER,))
+    before, theirs, build = path.read_text(), TRIPLE + "/* typed in an editor */\n", net.forks._build_unit
+
+    def saved_meanwhile(*args):
+        res = build(*args)
+        if path.read_text() not in (before, theirs):
+            path.write_text(theirs)
+        return res
+
+    with monkeypatch.context() as m:
+        m.setattr(net.forks, "_build_unit", saved_meanwhile)
+        assert "a.c doesn't have" in net.forks.function_diff("p", "triple", "best")["error"]
+    assert path.read_text() == theirs
+    assert "error" not in net.forks.function_diff("p", "triple", "best")  # (the refusal isn't kept as its diff)
+    assert path.read_text() == theirs
+
+
+@pytest.mark.parametrize("identical", [True, False])
+@pytest.mark.parametrize("how", ["compile", "source", "header"])
+def test_an_editors_save_while_the_whole_game_is_checked_is_kept(tripled, monkeypatch, how, identical):
+    """A linked file's change is checked with a build of the whole game. A save meanwhile was committed as the agent's
+    when the game came out identical, and written over when it didn't."""
+    from decompnet.forks.project import ForkProject
+
+    net, agent, path, commits = tripled
+    net.forks.get("p")[1].unit("a").complete = True
+    if how == "header":
+        path = path.parent.parent / "include" / "a.h"
+    theirs, checks = path.read_text() + "/* typed in an editor */\n", []
+
+    def verify(self, *args, **kwargs):
+        checks.append(1)
+        if how == "header" and len(checks) == 1:  # (the game before the edit)
+            return True, ""
+        path.write_text(theirs)
+        return identical, "checksum"
+
+    monkeypatch.setattr(ForkProject, "linkable", lambda self: True)
+    monkeypatch.setattr(ForkProject, "verify", verify)
+    with pytest.raises(NetworkError, match=path.name + " doesn't have"):
+        if how == "compile":
+            net.attempt(agent, "triple", TIDIER, "p")
+        elif how == "source":
+            net.forks.edit_file(agent, "p", "src/a.c", "int x", "int y")
+        else:
+            net.forks.edit_file(agent, "p", "include/a.h", "int a", "int b")
+    assert path.read_text() == theirs and not commits and not _attempts(net)
 
 
 @pytest.mark.parametrize("sent", ["// Three times value.\n\n" + TIDIER, "// Three times value.\nextern int b;\n" + TIDIER,
@@ -2045,6 +2232,30 @@ def test_a_failed_import_keeps_what_its_analysis_wrote_and_says_where(tmp_path):
     assert files() == ["GABC01/rels/m2/splits.txt", "GABC01/symbols.txt"]
     assert (kept / "GABC01" / "symbols.txt").read_text() == "try 2"
     assert net.store.all("SELECT slug FROM projects") == []
+
+
+def test_the_last_failed_imports_files_stay_when_the_next_ones_cant_be_copied(tmp_path, monkeypatch):
+    from decompnet.app import forkengine
+
+    _, run = _failing_import(tmp_path)
+    kept = tmp_path / "ws" / ".decomp" / "failed-import" / "a-game"
+    run()
+    copyfile, copied = shutil.copyfile, []
+
+    def full(src, dst):
+        if copied:
+            raise OSError(28, "No space left on device")
+        copied.append(copyfile(src, dst))
+
+    with monkeypatch.context() as m:
+        m.setattr(forkengine.shutil, "copyfile", full)
+        assert run() == "the first build failed"
+    assert copied and (kept / "GABC01" / "symbols.txt").read_text() == "try 1"
+    assert [p.name for p in kept.parent.iterdir()] == ["a-game"]  # (nothing left of the half copy)
+    assert (kept / "GABC01" / "rels" / "m1" / "splits.txt").exists()
+    run()
+    assert (kept / "GABC01" / "symbols.txt").read_text() == "try 3"
+    assert [p.name for p in kept.parent.iterdir()] == ["a-game"]
 
 
 def test_a_failed_import_whose_files_cant_be_kept_still_says_why_it_failed(tmp_path):

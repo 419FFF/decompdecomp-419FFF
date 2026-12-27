@@ -10,6 +10,7 @@ import json
 import re
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -149,3 +150,109 @@ def test_autopilot_matches_from_machine_drafts(gc):
     if tried:  # a draft that didn't match is the function's best attempt, for the agents that come after
         row = net.store.one("SELECT best_agent_id, status FROM functions WHERE id=?", tried[0])
         assert row["status"] == "open" and row["best_agent_id"] == agent.id
+
+
+@pytest.fixture(scope="module")
+def linked(gc, tmp_path_factory):
+    """A project of its own, with checksum_save matched in a file of its own that's linked into the game (the
+    linker drops a function nothing calls, so not clamp_s32)."""
+    work = tmp_path_factory.mktemp("linked")
+    net = RomNetwork(work / "app.db", work)
+    slug = net.import_rom(DOL, confirmed=True, log=lambda *_: None)
+    syms = sorted((s["st_value"], s.name) for s in ELFFile(open(ELF, "rb")).get_section_by_name(".symtab").iter_symbols()
+                  if s["st_info"]["type"] == "STT_FUNC")
+    at = next(a for a, name in syms if name == "checksum_save")
+    agent, _ = net.local_agent("gc-saver")
+    for start in (min(a for a, _ in syms if a > at), at):  # (what follows it first: then it's alone in its file)
+        old = net.forks.file_status(slug, f"fn_{start:08X}").splitlines()[0][3:]
+        assert net.forks.split_file(agent, slug, old, f"0x{start:X}").startswith("✅")
+    name = f"fn_{at:08X}"
+    code = csource.get(GAME.read_text(), "checksum_save").replace("checksum_save(", name + "(", 1)
+    assert net.attempt(agent, name, code, slug)["matched"]
+    net.forks.link(slug, log=lambda *_: None)
+    fp = net.forks.get(slug)[1]
+    path = fp.root / f"src/auto/text_{at:08X}.c"
+    assert fp.unit(net._function(name, slug)["unit"]).complete and fp.verify()[0]
+    return net, slug, agent, fp, path, name, code
+
+
+def _saves_during(monkeypatch, owner, method, path, text, when=lambda n: n == 1, delay=0.02):
+    """An editor's save of `path` while the `when`th real run of `method` is under way."""
+    real, runs, saved = getattr(owner, method), [], []
+
+    def run(*args, **kwargs):
+        runs.append(1)
+        if not when(len(runs)):
+            return real(*args, **kwargs)
+        editor = threading.Timer(delay, lambda: saved.append(path.write_text(text)))
+        editor.start()
+        try:
+            return real(*args, **kwargs)
+        finally:
+            editor.join()
+
+    monkeypatch.setattr(owner, method, run)
+    return saved
+
+
+@pytest.mark.parametrize("during", ["baseline", "compile", "question", "rebuild", "game", "edit", "header baseline", "header build", "header game",
+                                    "header report", "header undone", "header again"])
+def test_an_editors_save_during_a_real_build_is_kept(linked, monkeypatch, during):
+    """CodeWarrior, the project's ninja, its checksum and objdiff, with a save in the middle of each of their runs."""
+    from decompnet.forks.project import ForkProject
+    from decompnet.network import NetworkError
+
+    net, slug, agent, fp, path, name, code = linked
+    header = fp.root / "include" / "common.h"
+    target = header if during.startswith("header") else path
+    before, head = path.read_text(), fp.git("rev-parse", "HEAD")[1]
+    other, other_status = net.store.one("SELECT id, status FROM functions WHERE status='open' LIMIT 1"), "open"
+    try:
+        if during in ("question", "rebuild"):  # (the build has to be asked whether it reads this branch)
+            at = before.index("u32 fn_")
+            path.write_text(f"{before[:at]}#ifndef _WIN32\n{before[at:]}#endif\n")
+            assert "_WIN32" in path.read_text()
+        net.forks._scores.clear()  # (so the file is built as it is first)
+        theirs = target.read_text() + "\n/* typed in an editor */\n"
+        if during in ("header undone", "header again"):  # the database has a match the tree doesn't: measured without it
+            net.store.conn.execute("UPDATE functions SET status='matched' WHERE id=?", (other["id"],))
+        owner, method, nth = {"baseline": (net.forks, "_build_unit", 1), "compile": (net.forks, "_build_unit", 2),
+                              "question": (net.forks, "_build_unit", 3), "rebuild": (net.forks, "_build_unit", 4), "game": (ForkProject, "verify", 1),
+                              "edit": (ForkProject, "verify", 1), "header baseline": (net.forks, "_build_all", 1),
+                              "header build": (net.forks, "_build_all", 2),
+                              "header game": (ForkProject, "verify", 2), "header report": (ForkProject, "report", 1),
+                              "header undone": (net.forks, "_build_all", 3),
+                              "header again": (net.forks, "_build_all", 4)}[during]
+        saved = _saves_during(monkeypatch, owner, method, target, theirs, lambda n: n == nth)
+        with pytest.raises(NetworkError, match=target.name + " doesn't have"):
+            if during.startswith("header"):
+                net.forks.edit_file(agent, slug, "include/common.h", "", "#define NOT_THEIRS 1")
+            elif during == "edit":
+                net.forks.edit_file(agent, slug, path.relative_to(fp.root).as_posix(), "", "/* the agent's */")
+            else:
+                net.attempt(agent, name, code.replace("{", "{ /* tidier */", 1), slug)
+        assert saved and target.read_text() == theirs
+        assert fp.git("rev-parse", "HEAD")[1] == head  # nothing was committed as the agent's
+    finally:
+        monkeypatch.undo()
+        net.store.conn.execute("UPDATE functions SET status=? WHERE id=?", (other_status, other["id"]))
+        fp.git("checkout", "--", "src", "include")
+        assert path.read_text() == before and fp.verify()[0]
+
+
+def test_an_editors_save_while_the_best_attempt_is_really_built_is_kept(linked, monkeypatch):
+    net, slug, _, fp, path, name, code = linked
+    before, theirs = path.read_text(), path.read_text() + "\n/* typed in an editor */\n"
+    try:
+        with net.store.tx() as db:
+            db.execute("UPDATE functions SET status='open', best_source=? WHERE name=?",
+                       (code.replace("{", "{ /* tidier */", 1), name))
+        saved = _saves_during(monkeypatch, net.forks, "_build_unit", path, theirs)
+        assert "doesn't have" in net.forks.function_diff(slug, name, "best")["error"]
+        assert saved and path.read_text() == theirs
+    finally:
+        monkeypatch.undo()
+        with net.store.tx() as db:
+            db.execute("UPDATE functions SET status='matched' WHERE name=?", (name,))
+        path.write_text(before)
+        assert fp.verify()[0]
