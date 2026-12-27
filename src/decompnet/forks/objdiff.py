@@ -18,6 +18,7 @@ from decompnet.hostenv import NO_WINDOW
 
 from .. import toolchains
 from ..network import NetworkError
+from . import coffrefs
 
 KIND_MARK = {None: " ", "DIFF_NONE": " ", "DIFF_REPLACE": "|", "DIFF_DELETE": "<", "DIFF_INSERT": ">",
              "DIFF_OP_MISMATCH": "|", "DIFF_ARG_MISMATCH": "i"}
@@ -105,6 +106,8 @@ class FunctionDiff:
 
     def why_not(self) -> str:
         """Why a function every instruction of which matches isn't a match, in a few words."""
+        if any(isinstance(m, AddressConflict) for m in self.literals):
+            return "every instruction matches, but it holds a plain number where the original holds an address"
         if self.literals and all(isinstance(m, MappingConflict) for m in self.literals):
             return "every instruction matches, but it refers to other globals or callees than the original"
         return "every instruction matches, but loaded constants differ"
@@ -112,6 +115,11 @@ class FunctionDiff:
     def literals_note(self) -> str:
         if not self.literals:
             return ""
+        if held := [m for m in self.literals if isinstance(m, AddressConflict)]:
+            listing = "\n".join(f"- {m.describe()}" for m in held[:6])
+            return (f"NOT A MATCH YET: {self.why_not()}:\n{listing}\n"
+                    "Store the address of that function (a callback) or variable, by name: `hook = func_...;`, "
+                    "`pointer = &D_...;`.")
         if all(isinstance(m, MappingConflict) for m in self.literals):  # an LTCG unit's address and data checks
             listing = "\n".join(f"- {m.describe()}" for m in self.literals[:6])
             kinds = []
@@ -210,6 +218,18 @@ class DataConflict(MappingConflict):
     check): two globals used once each and swapped keep the mapping one to one, and only this sees them."""
 
 
+@dataclass
+class AddressConflict(MappingConflict):
+    """A 100% function that holds a plain number where the original holds an address (forks/coffrefs.py)."""
+
+
+def address_conflicts(target: Path | None, base: Path | None, symbol: str) -> list[AddressConflict]:
+    """Where a function that matches holds a plain number and the original an address (32-bit x86 only)."""
+    found = coffrefs.plain_numbers(coffrefs.functions(target).get(symbol), coffrefs.functions(base).get(symbol))
+    return [AddressConflict(f"+0x{off:X}: the original holds the address of {name}, yours a plain number")
+            for off, name in found]
+
+
 def _sidecar(base: Path) -> dict:
     try:
         return json.loads(base.with_suffix(".ltcg.json").read_text(encoding="utf-8")).get("functions", {}) or {}
@@ -239,24 +259,29 @@ def mapping_conflicts(base: Path | None, symbol: str | None) -> list[MappingConf
 
 
 def subtract_conflicts(project: Path, rep: dict) -> dict:
-    """The progress report with LTCG functions that fail the mapping or data check counted as not matched:
-    `report generate` counts objdiff's 100% alone. Each such function's match drops just below 100%, and the
+    """The progress report with the functions that hold a plain number for an address (forks/coffrefs.py), and the
+    LTCG functions that fail the mapping or data check, counted as not matched: `report generate` counts objdiff's
+    100% alone. Each such function's match drops just below 100%, and the
     unit's and the report's matched counts and code lose it."""
     try:
         cfg = json.loads((project / "objdiff.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return rep
     bases = {u.get("name"): project / u["base_path"] for u in cfg.get("units", []) if u.get("base_path")}
+    targets = {u.get("name"): project / u["target_path"] for u in cfg.get("units", []) if u.get("target_path")}
     lost_fns, lost_code = 0, 0
     for unit in rep.get("units", []):
-        base = bases.get(unit.get("name"))
-        if base is None or not base.with_suffix(".ltcg.json").is_file():
+        base, target = bases.get(unit.get("name")), targets.get(unit.get("name"))
+        if base is None:
             continue
-        side = _sidecar(base)
+        side = _sidecar(base) if base.with_suffix(".ltcg.json").is_file() else {}
+        if not side and not coffrefs.functions(target):
+            continue
         u_fns, u_code = 0, 0
         for f in unit.get("functions", []):
             bad = side.get(f.get("name")) or {}
-            if (bad.get("conflicts") or bad.get("data")) and float(f.get("fuzzy_match_percent") or 0) >= 100.0:
+            if float(f.get("fuzzy_match_percent") or 0) >= 100.0 and (
+                    bad.get("conflicts") or bad.get("data") or address_conflicts(target, base, f.get("name"))):
                 f["fuzzy_match_percent"] = 99.99
                 u_fns, u_code = u_fns + 1, u_code + int(f.get("size") or 0)
         if u_fns:
@@ -313,6 +338,19 @@ def _fmt(row: dict) -> str:
     if bias is not None and str(rel.get("addend")) == str(bias):
         text = text.removesuffix(f"-0x{-bias:x}")
     return text
+
+
+def _held(rows: list[dict], fn: coffrefs.Function | None) -> dict[int, list[str]]:
+    """The addresses each row's instruction holds, by row."""
+    if fn is None or not fn.addresses:
+        return {}
+    out, at = {}, 0
+    for k, row in enumerate(rows):
+        size = int((row.get("instruction") or {}).get("size") or 0)
+        if size and (held := fn.within(at, size)):
+            out[k] = held
+        at += size
+    return out
 
 
 def _option(value) -> str:
@@ -426,11 +464,21 @@ def _diff(target: Path | None, base: Path | None, symbol: str | None, cwd: Path,
     lrows = left.get("instructions", [])
     rrows = right.get("instructions", []) if right else []
     rows = []
+    # what each instruction holds, which objdiff tells of one address only
+    lheld = _held(lrows, coffrefs.functions(target).get(symbol))
+    rheld = _held(rrows, coffrefs.functions(base).get(symbol))
+    second: list[tuple[str, str | None]] = []  # (the original's second address, yours)
     for k in range(max(len(lrows), len(rrows))):
         lr = lrows[k] if k < len(lrows) else {}
         rr = rrows[k] if k < len(rrows) else {}
         kind = lr.get("diff_kind") or rr.get("diff_kind")
-        rows.append((KIND_MARK.get(kind, "|"), _fmt(lr), _fmt(rr)))
+        a, b = lheld.get(k, []), rheld.get(k, [])
+        mark = KIND_MARK.get(kind, "|")
+        if len(a) > 1:
+            second.append((a[1].split("+")[0], b[1].split("+")[0] if len(b) > 1 and mark in " i" else None))
+            if mark == " " and right is not None and len(b) < 2:
+                mark = "i"
+        rows.append((mark, coffrefs.show(_fmt(lr), a), coffrefs.show(_fmt(rr), b)))
     pct = right.get("match_percent", left.get("match_percent")) if right else None
     if symbol is None:
         right = None
@@ -444,10 +492,15 @@ def _diff(target: Path | None, base: Path | None, symbol: str | None, cwd: Path,
              if s.get("kind") == "SYMBOL_FUNCTION" and s.get("instructions")]
     scores = {s["name"]: (float(s["match_percent"]) if s.get("match_percent") is not None and s["name"] in built else None)
               for s in funcs}
+    for name, score in scores.items():  # (as the report counts them)
+        if score is not None and score >= 100.0 and address_conflicts(target, base, name):
+            scores[name] = 99.99
     order = [s["name"] for s in sorted(funcs, key=lambda s: int(s.get("address") or 0))]
     ops = {s["name"]: [r["instruction"]["formatted"].split(None, 1)[0] for r in s.get("instructions", [])
                        if r.get("instruction") and r["instruction"].get("formatted")] for s in funcs}
     renamed = _renamed(data.get("left"), data.get("right"), lrows, rrows) if right is not None else []
+    renamed += [(a, b) for a, b in dict.fromkeys(second) if b and a != b and (a, b) not in renamed
+                and not _GENERATED.match(a) and not _GENERATED.match(b)]
     wrong = []
     if (symbol is not None and pct is not None and float(pct) >= 100.0
             and target is not None and base is not None and base.exists()):
@@ -461,6 +514,8 @@ def _diff(target: Path | None, base: Path | None, symbol: str | None, cwd: Path,
             at += int(ins.get("size") or 4)
         wrong = literals.mismatches(target, base, symbol, insns)
         wrong += mapping_conflicts(base, symbol)  # (an LTCG unit's address and data checks, tools/dll2coff.py)
+        wrong += address_conflicts(target, base, symbol)
     refs = list(dict.fromkeys(n for lr in lrows if (n := _reloc_name(data.get("left"), lr))))
+    refs += [a for a, _ in dict.fromkeys(second) if a not in refs]
     return FunctionDiff(symbol, float(pct) if pct is not None else None, rows, int(left.get("size", 0)), scores, order, ops,
                         renamed, wrong, refs)
