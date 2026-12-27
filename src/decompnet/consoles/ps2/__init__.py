@@ -15,6 +15,7 @@ Its demo game is projects/demo-ps2 (the Demo Quest game built with EE-GCC 2.96, 
 
 from __future__ import annotations
 
+import struct
 from pathlib import Path
 
 from ...arch import mips
@@ -25,6 +26,25 @@ SMALL = 64 << 20  # programs are read whole; disc images are read from disk
 ELF_ENTRY = slice(24, 28)  # e_entry in a 32-bit ELF header
 SMALL_DATA_BYTES = 8  # globals this small sit in $gp-relative small data when a game uses $gp
 OBJECT_READING = 1  # how elf.object_compilers reads a program: a higher one reads every project's program again
+
+
+LUI, ADDIU = 0x0F, 0x09
+LOADS_STORES = frozenset(range(0x20, 0x30)) | {0x31, 0x36, 0x37, 0x39, 0x3E, 0x3F}
+FEW = 200  # one word in this many of its `lui`s: data that happens to read as code
+
+
+def uses_small_data(image: bytes) -> bool:
+    """Whether a program's code reads globals through $gp. The start-up code sets $gp in every game, used or not: a
+    whole game built with -G0 was compiled with -G8 here, so what its agents wrote right didn't match."""
+    through_gp = luis = 0
+    for word, in struct.iter_unpack("<I", image[:len(image) & ~3]):
+        op = word >> mips.OPCODE_SHIFT
+        if op == LUI:
+            luis += 1
+        elif ((op == ADDIU or op in LOADS_STORES) and word >> mips.RS_SHIFT & mips.REGISTER_BITS == mips.GP
+              and word >> mips.RT_SHIFT & mips.REGISTER_BITS != mips.GP):
+            through_gp += 1
+    return through_gp * FEW > luis
 
 
 class PlayStation2(Console):
@@ -128,7 +148,8 @@ class PlayStation2(Console):
         return add_to_config(config, workdir, image, picked.overlays, log) if picked.overlays else image
 
     def find_gp(self, image: bytes, program: bytes, segments: list) -> int:
-        return mips.gp_from_entry(image, int.from_bytes(program[ELF_ENTRY], "little"), segments)
+        gp = mips.gp_from_entry(image, int.from_bytes(program[ELF_ENTRY], "little"), segments)
+        return gp if gp and uses_small_data(image) else 0
 
     def debug_info(self, program: bytes, known: set[str]):
         from . import debuginfo
