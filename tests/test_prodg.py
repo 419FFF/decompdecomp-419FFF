@@ -105,6 +105,16 @@ def test_one_of_a_single_compilers_is_judged_with_that_alone(monkeypatch, tmp_pa
     assert got["by"] == "library" and [t[0] for t in tries] == ["library"]
 
 
+def test_a_tidier_version_goes_to_the_compiler_that_matched_it(monkeypatch, tmp_path):
+    """A matched function that doesn't show who built it went to the project's own compiler, which refused it."""
+    engine, tries = _engine(monkeypatch, tmp_path, 0, 50, makers=(("library", "prodg"), False))
+    engine._fn = lambda slug, name: {"name": "f", "status": "matched", "unit": "u", "meta": "{}"}
+    (tmp_path / "src" / "prodg").mkdir(parents=True)
+    (tmp_path / "src" / "prodg" / "f.c").write_text("int f;")
+    assert engine._attempt(SimpleNamespace(id=1, name="a"), "p", "f", "int f;")["by"] == "prodg"
+    assert [by for by, _ in tries] == ["prodg"]
+
+
 @pytest.mark.parametrize("refused", [False, True])
 def test_a_match_is_saved_before_it_is_recorded(monkeypatch, tmp_path, refused):
     """A save the project refuses (an editor changed the file meanwhile) must not leave a match without its file."""

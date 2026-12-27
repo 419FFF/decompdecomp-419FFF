@@ -34,7 +34,12 @@ def settings(root: Path) -> dict | None:
 
 def kept(root: str | Path, symbol: str) -> bool:
     """Whether the function's match is one of these, kept in the project's src/prodg or src/library."""
-    return bool(symbol) and any((Path(root) / "src" / by / f"{symbol}.c").is_file() for by in NAMES)
+    return keeper(root, symbol) is not None
+
+
+def keeper(root: str | Path, symbol: str) -> str | None:
+    """Which of these compilers the function's match is kept for."""
+    return next((by for by in NAMES if symbol and (Path(root) / "src" / by / f"{symbol}.c").is_file()), None)
 
 
 def wrong(root: Path, target: Path | None, symbol: str) -> list[str]:
