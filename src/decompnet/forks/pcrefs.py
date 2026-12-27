@@ -7,6 +7,9 @@ rebuild check (the project's tools/rebuild.py) fills relocations in and compares
 for a function that differs. So here each relocation of the compiled function is resolved as the rebuild does it, and
 compared with the address the program has in that place.
 
+The code's own bytes are compared too: objdiff compares instructions as it prints them, and passed a comparison with a
+register for one with the memory it points at.
+
 A name the project has no address for (the compiler's helpers, an import under another decoration) has no verdict.
 """
 
@@ -36,12 +39,21 @@ def _tool(name: str):
 
 @lru_cache(maxsize=4)
 def _program(config: str, _stamp: int, root: str):
-    """(the program, each function's size by name), for a project of one 32-bit program; None for any other."""
+    """(the program, each function's size by name, the functions that refer to each variable), for a project of one
+    32-bit program; None for any other."""
     info = json.loads(Path(config).read_text(encoding="utf-8"))
     if info.get("modules") or info.get("machine") == "x64" or not info.get("exe") or not info.get("units"):
         return None
-    made = _tool("rebuild").Program(info, (Path(root) / info["exe"]).read_bytes())
-    return None if made.x64 else (made, {f["name"]: f["size"] for fns in info["units"].values() for f in fns})
+    rebuild = _tool("rebuild")
+    made = rebuild.Program(info, (Path(root) / info["exe"]).read_bytes())
+    if made.x64:
+        return None
+    users: dict[int, set[str]] = {}  # a variable's address -> the functions that refer to it
+    for fn in (f for fns in info["units"].values() for f in fns):
+        for _, kind, name, addend in fn.get("relocs", ()):
+            if kind == rebuild.DIR32 and name and (m := _NAMED.fullmatch(name)):
+                users.setdefault(int(m.group(1), 16) + addend, set()).add(fn["name"])
+    return made, {f["name"]: f["size"] for fns in info["units"].values() for f in fns}, users
 
 
 def _of(root: Path):
@@ -73,7 +85,7 @@ def _conflicts(root: str, base: str, _stamps: tuple) -> dict[str, list[str]]:
     made = _of(Path(root))
     if made is None:
         return {}
-    game, sizes = made
+    game, sizes, users = made
     rebuild = _tool("rebuild")
     sections, symbols = rebuild.read_coff(Path(base).read_bytes())
     named = {addr: name for name, addr in game.where.items()}
@@ -86,13 +98,14 @@ def _conflicts(root: str, base: str, _stamps: tuple) -> dict[str, list[str]]:
             if name not in sizes or name in out:
                 continue
             end = starts[k + 1][0] if k + 1 < len(starts) else section["size"]
-            at, found = game.where[name], []
+            at, found, filled = game.where[name], [], set()
             code = game.read(at, end - start)
             for off, index, kind in section["relocs"]:
                 if not start <= off < end or kind not in game.kinds():
                     continue
                 symbol, value, where, _ = symbols[index]
                 here = off - start
+                filled.update(range(here, here + 4))
                 if here + 4 > min(sizes[name], len(code)):
                     continue
                 plus = game.inline(section["data"], off, kind)
@@ -106,6 +119,11 @@ def _conflicts(root: str, base: str, _stamps: tuple) -> dict[str, list[str]]:
                     mine = symbol + (f"+0x{plus:X}" if plus else "")
                 elif where == number and start <= value + plus < end:
                     yours, mine = at + value + plus - start, "another place in it"
+                elif where > 0 and sections[where - 1]["name"].startswith((".bss", ".data")):
+                    # a variable of its own (a static local): right only when no other code uses the game's
+                    if not users.get(wanted, set()) - {name}:
+                        continue
+                    yours, mine = None, "a variable of its own (static), which the other functions that use the game's don't see"
                 elif where > 0:
                     if rebuild._same_constant(game, sections[where - 1], symbols, where, value + plus, wanted):
                         continue
@@ -117,6 +135,13 @@ def _conflicts(root: str, base: str, _stamps: tuple) -> dict[str, list[str]]:
                     held = "" if wanted in named else game.read(wanted, 48) or b""
                     found.append(f"+0x{here:X}: the original refers to {theirs}"
                                  + (f", which holds {_shown(held)}" if held else "") + f"; yours to {mine}")
+            # the bytes themselves: objdiff takes `cmp edi, [ecx]` for `cmp edi, ecx`
+            yours = section["data"][start:end].rstrip(rebuild.PADDING)[:sizes[name]]
+            differ = next((k for k, (a, b) in enumerate(zip(yours, code)) if a != b and k not in filled), None)
+            if differ is not None:
+                found.append(f"+0x{differ:X}: the original's code is {code[differ:differ + 4].hex(' ')} there, yours "
+                             f"{bytes(yours[differ:differ + 4]).hex(' ')}: another instruction, or the same on another "
+                             "operand (a value for the address it is at)")
             out[name] = found
     return {name: found for name, found in out.items() if found}
 

@@ -271,19 +271,36 @@ def from_c(program: Program, obj: bytes, extents: dict[str, int]) -> dict[str, b
     return out
 
 
+def _constant_size(name: str, data: bytes) -> int:
+    """How much of `data`, a constant and what aligns the next one, is the constant: a float's or a double's bytes by
+    its name (__real@3f800000), a text with the zero that ends it, else up to its last byte that isn't zero, a whole
+    word at least. Cut at its last such byte alone, 0.0 was empty, and the same as anything; "idle" the same as "idle2"."""
+    if m := re.fullmatch(r"_*(?:real|xmm)@([0-9a-fA-F]+)", name):
+        return min(len(m.group(1)) // 2, len(data))
+    held = len(data.rstrip(b"\0"))
+    if name.startswith(("??_C@", "$SG")):
+        held += 1
+    return min(max(held, 4 if not name.startswith(("??_C@", "$SG")) else 1), len(data))
+
+
 def _same_constant(program: Program, sec: dict, symbols: list, number: int, start: int, addr: int) -> bool:
     """Whether a constant of the compiled object (in section `sec`, number `number`, from `start` to the next symbol
-    there) is the program's bytes at `addr`, its own relocations aside; uninitialised data can't say otherwise."""
-    if sec["data"] is None:
-        return True
+    there) is the program's bytes at `addr`, its own relocations aside. Uninitialised data is the same as what the
+    program's file has no bytes for, or zeros."""
     end = min([s[1] for s in symbols if s and s[2] == number and s[1] > start] + [sec["size"]])
+    if sec["data"] is None:
+        return not program.read(addr, min(end - start, 4)).strip(b"\0")
     data = bytearray(sec["data"][start:end])
-    game = bytearray(program.read(addr, len(data)).ljust(len(data), b"\0"))
+    name = next((s[0] for s in symbols if s and s[2] == number and s[1] == start and not s[0].startswith(".")), "")
+    size = _constant_size(name, bytes(data))
+    if len(game := bytearray(program.read(addr, size))) < size:  # (a variable the file has no bytes for: no constant)
+        return False
     for off, _, kind in sec["relocs"]:
         for b in range(max(off, start), min(off + (8 if program.x64 and kind == ADDR64 else 4), end)):
-            data[b - start] = game[b - start] = 0
-    data = data.rstrip(b"\0")  # (what aligns the next constant)
-    return bytes(game[:len(data)]) == bytes(data)
+            data[b - start] = 0
+            if b - start < size:
+                game[b - start] = 0
+    return bytes(game) == bytes(data[:size])
 
 
 def _delink():

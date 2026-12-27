@@ -15,7 +15,7 @@ import subprocess
 from pathlib import Path
 
 from .. import buildqueue
-from ..forks import objdiff
+from ..forks import objdiff, onefunction
 from ..forks.project import ForkError
 
 FLAGS = ["-O2", "-mcpu=750", "-meabi", "-mhard-float", "-msdata=eabi", "-G8"]
@@ -127,7 +127,8 @@ def attempt(forks, agent, proj, fp, fn, unit, symbol: str, source: str, quiet: i
             return {"text": f"❌ BUILD ERROR ({WRITE[by]})\n{log}",
                     "score": None, "matched": False}
         try:
-            d = fp.diff(dataclasses.replace(unit, base=obj, mappings=None), symbol)
+            theirs = onefunction.target(unit.target, symbol, fp.root / "build" / by / "target")
+            d = fp.diff(dataclasses.replace(unit, target=theirs, base=obj, mappings=None), symbol)
         except (objdiff.ObjdiffError, ForkError) as e:
             if below is not None:
                 return None

@@ -6,7 +6,7 @@ import pytest
 
 from decompnet import toolchains
 from decompnet.compiler import compile_source
-from decompnet.consoles.ps2 import uses_small_data
+from decompnet.consoles.ps2 import snas, uses_small_data
 from decompnet.consoles.ps2.snas import assembled_as_sn
 from decompnet.project import compiler_config
 
@@ -96,3 +96,42 @@ def test_the_compiler_gives_the_nops_c_and_cpp(tmp_path):
     assert done.ok and done.language == "c++", done.log
     bad = compile_source(cfg, "", "int f(void) { return x; }")
     assert not bad.ok and "x" in bad.log and "func.c" in bad.log
+
+
+@pytest.mark.parametrize("value, made", [  # (each as the game has it)
+    (0x3EE4F8B588E368F1, "ori fb93 dsll 16 ori e2d6 dsll 18 ori 8e36 dsll 12 ori 8f1"),  # the double 1e-5
+    (0x0000370019000000, "ori dc00 dsll 17 ori c800 dsll 13"),
+    (0x8080808080808080, "ori 8080 dsll 16 ori 8080 dsll 16 ori 8080 dsll 16 ori 8080"),
+    (0x0101010101010101, "ori 8080 dsll 16 ori 8080 dsll 16 ori 8080 dsll 9 ori 101"),
+    (0x0000000200000002, "ori 8000 dsll 18 ori 2"),
+    (0x1000000000008001, "ori 8000 dsll 45 ori 8001"),
+    (0xFFF8001FFFFFFFFF, "ori fff8 dsll 27 ori ffff dsll 16 ori ffff dsll 5 ori 1f"),
+    (0xFFFFFFFBFFFFFFFF, "lui bfff ori ffff dsll 4 ori f"),
+    (0x4049000000000000, "ori 8092 dsll 47"),  # 50.0
+])
+def test_a_64_bit_constant_is_put_together_from_pieces_without_leading_zeros(value, made):
+    shown = " ".join(f"{op} {n if op == 'dsll' else format(n, 'x')}" for op, n in snas.pieces(value))
+    assert shown == made
+
+
+@pytest.mark.parametrize("value", [0, 1, 0x7FFFFFFF, 0xFFFF, -1, -0x80000000, 0xFFFFFFFF00000000])
+def test_a_constant_gnu_as_makes_the_same_way_is_left_to_it(value):
+    assert snas.pieces(value) is None
+
+
+def test_the_pieces_give_the_constant():
+    for value in (0x3FE199999999999A, 0xBFF8000000000001, 0x7FFFFFFFFFFFFFFF, 0x123456789, 0xFFFFFFF000000001):
+        held = 0
+        for op, number in snas.pieces(value):
+            held = {"lui": (number << 16) - ((number & 0x8000) << 17), "ori": held | number, "dsll": held << number}[op] & snas.ALL
+        assert held == value
+
+
+def test_the_instructions_are_written_in_place_of_the_constant():
+    assert snas.assembled_as_sn("\tdli\t$4,0x200000002\t\t# 1.0e-300\n\tjal\tf\n").split("\n")[:4] == [
+        "\tori\t$4,$0,0x8000", "\tdsll\t$4,$4,0x12", "\tori\t$4,$4,0x2", "\tjal\tf"]
+
+
+def test_an_addition_to_a_constant_has_it_last():
+    assert "\taddu\t$4,$4,1" in snas.assembled_as_sn("\taddu\t$4,1,$4\n").split("\n")
+    assert "\taddu\t$4,$5,$4" in snas.assembled_as_sn("\taddu\t$4,$5,$4\n").split("\n")

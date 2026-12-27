@@ -425,6 +425,27 @@ def _in_helper(args: tuple) -> FunctionDiff | None:
     return answer
 
 
+# target object's stamp -> (order, ops) of its functions, held once for every remembered diff of that object
+_units: OrderedDict = OrderedDict()
+UNITS_KEPT = 8
+
+
+def _share(d: FunctionDiff, stamp: tuple) -> None:
+    """The unit's functions and their mnemonics are the target's, the same in each diff of it. A diff of a 5,600
+    function unit held 27 MB of them, and CACHE_KEPT such diffs 3.4 GB. (Under _cache_lock.)"""
+    order, ops = _units.get(stamp, (None, None))
+    if ops == d.ops:
+        d.ops = ops
+    if order == d.order:
+        d.order = order
+    if d.ops is not ops:
+        d.ops = {name: [sys.intern(op) for op in names] for name, names in d.ops.items()}
+    _units[stamp] = (d.order, d.ops)
+    _units.move_to_end(stamp)
+    while len(_units) > UNITS_KEPT:
+        _units.popitem(last=False)
+
+
 def diff(target: Path | None, base: Path | None, symbol: str | None, cwd: Path, options: dict | None = None,
          project: Path | None = None, unit: str | None = None) -> FunctionDiff:
     """_diff, remembered while the objects (and what else it reads) stay as they are. The caller gets its own copy of
@@ -444,6 +465,7 @@ def diff(target: Path | None, base: Path | None, symbol: str | None, cwd: Path, 
             kept = _diff(*args)
         if key:
             with _cache_lock:
+                _share(kept, stamps[0])
                 _cache[key] = kept
                 while len(_cache) > CACHE_KEPT:
                     _cache.popitem(last=False)

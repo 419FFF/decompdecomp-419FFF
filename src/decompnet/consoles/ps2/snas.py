@@ -9,7 +9,10 @@ The rules are one game's code, all 5,562 functions of it:
 - a loop is at least 6 instructions long: nops before its branch make it so. GNU as makes them 7 (all 326 short loops
   of the game have 6), but only sees a loop where the branch's label is known by then: it gets another name, given last;
 - a float division or square root is no nearer than the 4th instruction after a conditional branch, nor than the 3rd
-  after a label.
+  after a label;
+- a 64-bit constant (dli: any double but the roundest) is put together from 16-bit pieces, each without its leading
+  zeros (all 259 of the game's, none of which GNU as makes);
+- an addition to a constant (addu $4,1,$4) is an addiu whichever side the constant is on.
 """
 
 import re
@@ -23,6 +26,7 @@ READS_ALL = re.compile(r"(c\.\w+\.s|swc1|s\.s|mtc1|s[bhwdq]|s[wd][lr]|b.*|j.*)$"
 SHORTEST_LOOP, AFTER_BRANCH, AFTER_LABEL = 6, 3, 2
 PADDED_LOOP = 7  # GNU as's own shortest
 FAR = 99
+ALL = (1 << 64) - 1
 
 
 class Instruction:
@@ -68,6 +72,54 @@ class Instruction:
 
     def all(self) -> int:
         return self.before + self.size() + self.slot() + self.after
+
+
+def pieces(value: int) -> list[tuple[str, int]] | None:
+    """What a 64-bit constant is loaded with, as (instruction, number); None: the same as GNU as does it."""
+    value &= ALL
+    ones = 64 - (~value & ALL).bit_length()  # leading ones
+    if value < 0x10000 or ones >= 32 or value < 1 << 31:
+        return None
+    if ones > 16:  # a negative one of up to 47 bits: its upper 32 as li loads them
+        low = 33 - ones
+        first, rest = value >> low & 0xFFFFFFFF, value & (1 << low) - 1
+        found = [("lui", first >> 16), *([("ori", first & 0xFFFF)] if first & 0xFFFF else []), ("dsll", low)]
+        return found + ([("ori", rest)] if rest else [])
+    at = max(value.bit_length() - 16, 0)
+    found = [("ori", value >> at)]
+    rest = value & (1 << at) - 1
+    while at:
+        low = max(rest.bit_length() - 16, 0) if rest else 0
+        found.append(("dsll", at - low))
+        if rest:
+            found.append(("ori", rest >> low))
+        rest &= (1 << low) - 1
+        at = low
+    return found
+
+
+def written_out(lines: list[str]) -> list[str]:
+    """The instructions SN's assembler makes another way than GNU as, as it does."""
+    out, filled = [], False
+    for line in lines:
+        text = re.sub(r"\s*#.*", "", line).strip()
+        if text.startswith(".set"):
+            filled = "noreorder" in text or filled and "reorder" not in text
+        if not filled and (m := re.match(r"dli\s+(\$\w+)\s*,\s*(-?\w+)$", text)):
+            try:
+                found = pieces(int(m.group(2), 0))
+            except ValueError:
+                found = None
+            if found:
+                to, held = m.group(1), "$0"
+                for op, number in found:
+                    out.append(f"\tlui\t{to},{number:#x}" if op == "lui" else f"\t{op}\t{to},{held},{number:#x}")
+                    held = to
+                continue
+        if m := re.match(r"(d?addu)\s+(\$\w+)\s*,\s*(-?\d+)\s*,\s*(\$\w+)$", text):
+            line = "\t{0}\t{1},{3},{2}".format(*m.groups())
+        out.append(line)
+    return out
 
 
 def read(lines: list[str]) -> tuple[list[Instruction], dict[str, int]]:
@@ -120,7 +172,7 @@ def distances(code: list[Instruction], labels: dict[str, int]) -> dict[str, str]
         if DIVIDES.match(this.op):
             this.before = max(this.before, AFTER_BRANCH - branch, AFTER_LABEL - label)
         start = labels.get(this.args[-1]) if this.branches() and this.args else None
-        if start is not None and start <= k and this.op != "b":
+        if start is not None and start <= k and (this.op != "b" or start == k):  # (a jump back, or an empty endless loop)
             loop = sum(i.all() for i in code[start:k + 1]) + this.filled
             if loop < SHORTEST_LOOP:
                 this.before += SHORTEST_LOOP - loop
@@ -134,7 +186,7 @@ def distances(code: list[Instruction], labels: dict[str, int]) -> dict[str, str]
 
 
 def assembled_as_sn(text: str) -> str:
-    lines = text.split("\n")
+    lines = written_out(text.split("\n"))
     code, labels = read(lines)
     hazards(code, labels)
     names = distances(code, labels)

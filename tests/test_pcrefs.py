@@ -117,3 +117,23 @@ def test_the_diff_and_the_progress_report_dont_count_it(monkeypatch, project):
     rep = {"measures": dict(measures), "units": [{"name": "u", "measures": dict(measures), "functions": [
         {"name": "_func_00401000", "size": "16", "fuzzy_match_percent": 100.0}]}]}
     assert objdiff.subtract_conflicts(project, rep)["measures"]["matched_functions"] == 0
+
+
+def test_zero_is_not_the_same_as_any_number(project):
+    found = _found(project, [D_TEXT, ("__real@00000000", 2), CALLEE], bytes(4))
+    assert len(found) == 1 and "0.25" in found[0]
+    assert _found(project, [D_TEXT, ("__real@3e800000", 2), CALLEE], struct.pack("<f", 0.25)) == []
+
+
+def test_the_start_of_a_text_is_not_the_text(project):
+    assert len(_found(project, [("??_C@_02ABC@bw?$AA@", 2), D_NUMBER, CALLEE], b"bw\0")) == 1
+    assert _found(project, [("??_C@_04ABC@bwav?$AA@", 2), D_NUMBER, CALLEE], b"bwav\0\0\0\0") == []
+
+
+def test_code_that_only_reads_the_same_is_told_apart(project):
+    base = project / "base.obj"
+    made = bytearray(_object([D_TEXT, D_NUMBER, CALLEE]))
+    made[made.index(RET, 100 + 15)] = 0xCB  # retf
+    base.write_bytes(made)
+    found = pcrefs.conflicts(project, base, "_func_00401000")
+    assert len(found) == 1 and found[0].startswith("+0xF: the original's code is c3")

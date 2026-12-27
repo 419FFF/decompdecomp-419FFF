@@ -3819,7 +3819,9 @@ class ForkEngine:
 
             def tried(maker: str, below: int | None = None) -> dict | None:
                 return prodg.attempt(self, agent, proj, fp, fn, unit, symbol, sent, quiet, below=below, by=maker)
-            if sure:
+            if sure or len(by) == 1 and fn["status"] != "matched":
+                # (one that doesn't say who built it, between two functions of one compiler: that one's too. The best
+                # of both showed the project's own whenever its wrong code scored closer, and agents gave up on it)
                 return tried(by[0])
             if by and fn["status"] != "matched":  # any of them, or the project's own: the best of what they make
                 for maker in by:

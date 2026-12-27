@@ -84,18 +84,19 @@ def _engine(monkeypatch, tmp_path, prodg_score, own_score, makers=(("prodg",), F
 
 @pytest.mark.parametrize("prodg_score, own_score, by, made", [
     (0, 50, "prodg", ["prodg"]),
-    (40, 0, "own", ["prodg", "own"]),
-    (40, 50, "prodg", ["prodg", "own", "prodg"]),
-    (60, 50, "own", ["prodg", "own", "prodg"]),
+    (40, 0, "own", ["prodg", "library", "own"]),
+    (40, 50, "prodg", ["prodg", "library", "own", "prodg", "library"]),
+    (60, 50, "own", ["prodg", "library", "own", "prodg", "library"]),
 ])
-def test_a_function_without_a_frame_gets_the_better_of_both_compilers(monkeypatch, tmp_path, prodg_score, own_score, by, made):
-    engine, tries = _engine(monkeypatch, tmp_path, prodg_score, own_score)
+def test_one_between_two_compilers_functions_gets_the_best_of_them_all(monkeypatch, tmp_path, prodg_score, own_score, by, made):
+    engine, tries = _engine(monkeypatch, tmp_path, prodg_score, own_score, makers=(("prodg", "library"), False))
     got = engine._attempt(None, "game", "f", "int f(void) { return 1; }", True, "extern int D;")
     assert got["by"] == by and [t[0] for t in tries] == made
     assert tries[0][1].startswith("extern int D;")
 
 
-def test_one_that_tells_is_judged_with_that_compiler_alone(monkeypatch, tmp_path):
-    engine, tries = _engine(monkeypatch, tmp_path, 40, 0, makers=(("library",), True))
+@pytest.mark.parametrize("sure", [True, False])  # it tells, or both its neighbours do
+def test_one_of_a_single_compilers_is_judged_with_that_alone(monkeypatch, tmp_path, sure):
+    engine, tries = _engine(monkeypatch, tmp_path, 40, 0, makers=(("library",), sure))
     got = engine._attempt(None, "game", "f", "int f(void) { return 1; }")
     assert got["by"] == "library" and [t[0] for t in tries] == ["library"]
