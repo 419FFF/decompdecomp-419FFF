@@ -3785,7 +3785,7 @@ class ForkEngine:
                  quiet: int | None = None, comment: bool = False, config: tuple[str, ...] = (),
                  own: bool = False) -> dict:
         """`config`: files the caller changed for this try (its compiler's), kept or not with it. `own`: with the
-        project's own compiler only (prodg.either)."""
+        project's own compiler only (prodg.makers)."""
         proj, fp, cfg = self.work(slug)
         fn = self._fn(slug, function)
         meta = self._meta(fn)
@@ -3813,19 +3813,22 @@ class ForkEngine:
         if not unit.source:
             raise NetworkError(f"unit {unit.name} has no source file, so there's nowhere to write it")
         symbol = meta.get("symbol") or fn["name"]
-        if prodg.settings(fp.root) is not None and prodg.needs(fp, unit, symbol):
-            return prodg.attempt(self, agent, proj, fp, fn, unit, symbol, source, quiet)
-        if not own and prodg.settings(fp.root) is not None and fn["status"] != "matched" and \
-                prodg.either(fp, unit, symbol):
+        if not own and prodg.settings(fp.root) is not None:
+            by, sure = prodg.makers(fp, unit, symbol)
             sent = f"{prelude}\n{source}" if prelude else source  # (a file of its own: nothing else declares for it)
-            if (got := prodg.attempt(self, agent, proj, fp, fn, unit, symbol, sent, quiet, below=1)) is not None:
-                return got  # a match
-            res = self._attempt(agent, slug, function, source, keep, prelude, quiet, comment, config, own=True)
-            if res.get("matched"):
+
+            def tried(maker: str, below: int | None = None) -> dict | None:
+                return prodg.attempt(self, agent, proj, fp, fn, unit, symbol, sent, quiet, below=below, by=maker)
+            if sure:
+                return tried(by[0])
+            if by and fn["status"] != "matched":  # any of them, or the project's own: the best of what they make
+                for maker in by:
+                    if (got := tried(maker, below=1)) is not None:
+                        return got  # a match
+                res = self._attempt(agent, slug, function, source, keep, prelude, quiet, comment, config, own=True)
+                for maker in by if not res.get("matched") else ():
+                    res = tried(maker, below=res["score"] if res.get("score") is not None else 1 << 60) or res
                 return res
-            better = prodg.attempt(self, agent, proj, fp, fn, unit, symbol, sent, quiet,
-                                   below=res["score"] if res.get("score") is not None else 1 << 60)
-            return better or res
         linked = unit.complete and fp.linkable()  # the game is built from this file: changes must keep it identical
         with self._tree(proj).exclusive() if linked else self._tree(proj).shared(), self._unit_lock(proj, unit.name), \
                 pending.guard(fp.root) as draft:

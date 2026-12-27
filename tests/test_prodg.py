@@ -7,19 +7,52 @@ import pytest
 from decompnet.app import prodg
 from decompnet.app.forkengine import ForkEngine
 
-LEAF = ["lwz r3, 0x4(r3)", "blr"]
-GCC = ["stwu r1, -0x10(r1)", "mflr r0", "stw r0, 0x14(r1)", "blr"]
-SDK = ["mflr r0", "stw r0, 0x4(r1)", "stwu r1, -0x8(r1)", "blr"]
+LEAF, GCC = ["lwz", "blr"], ["stwu", "mflr", "stw", "bl", "blr"]
+SDK, FRAME = ["mflr", "stw", "stwu", "bl", "blr"], ["stwu", "stw", "blr"]
 
 
-@pytest.mark.parametrize("asm, needs, either", [(LEAF, False, True), (GCC, True, False), (SDK, False, False)])
-def test_the_stack_frame_tells_the_compiler_and_none_tells_nothing(asm, needs, either, tmp_path):
-    fp = SimpleNamespace(root=tmp_path, diff=lambda unit, symbol: SimpleNamespace(target_asm=lambda: "\n".join(asm)))
-    assert (prodg.needs(fp, None, "f"), prodg.either(fp, None, "f")) == (needs, either)
-    assert prodg.wants(asm) == needs
+def test_the_start_of_a_function_tells_who_built_it():
+    assert [prodg.tells(ops) for ops in (GCC, SDK, LEAF, FRAME, [])] == ["prodg", "library", None, None, None]
 
 
-def _engine(monkeypatch, tmp_path, prodg_score, own_score):
+def test_one_that_doesnt_tell_is_from_who_built_its_neighbours():
+    code = {"a": LEAF, "b": GCC, "c": LEAF, "d": GCC, "e": FRAME, "f": SDK, "g": LEAF, "h": SDK, "i": LEAF}
+    assert prodg.areas(list(code), code) == {
+        "a": ("prodg",), "b": ("prodg",), "c": ("prodg",), "d": ("prodg",), "e": ("prodg", "library"),
+        "f": ("library",), "g": ("library",), "h": ("library",), "i": ("library",)}
+    assert prodg.areas(["a"], {"a": LEAF}) == {"a": ()}
+
+
+@pytest.mark.parametrize("has, symbol, wanted", [
+    ({"compiler": "p", "library": "l"}, "sdk", (("library",), True)),
+    ({"compiler": "p", "library": "l"}, "leaf", (("prodg", "library"), False)),
+    ({"compiler": "p"}, "sdk", ((), False)),  # not set up: the project's own
+    ({"compiler": "p"}, "leaf", (("prodg",), False)),
+])
+def test_only_the_compilers_the_project_has_judge(monkeypatch, tmp_path, has, symbol, wanted):
+    d = SimpleNamespace(order=["gcc", "leaf", "sdk"], ops={"gcc": GCC, "leaf": LEAF, "sdk": SDK})
+    monkeypatch.setattr(prodg, "settings", lambda root: has)
+    fp = SimpleNamespace(root=tmp_path, diff=lambda unit, name: d)
+    assert prodg.makers(fp, SimpleNamespace(name="u"), symbol) == wanted
+
+
+def test_the_library_compiler_gets_the_projects_flags(monkeypatch, tmp_path):
+    ran = []
+
+    def run(command, **kwargs):
+        ran.append(command)
+        (tmp_path / "build" / "library" / "f.o").write_bytes(b"object")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+    monkeypatch.setattr(prodg.subprocess, "run", run)
+    made, log = prodg.build(tmp_path, {"library": "old/mwcceppc.exe", "library_flags": ["-O4,p"]}, "f", "int f;", "library")
+    assert made == tmp_path / "build" / "library" / "f.o" and not log
+    assert ran[0][:3] == ["old/mwcceppc.exe", "-O4,p", "-c"] and len(ran) == 1
+    (tmp_path / "src" / "library").mkdir(parents=True)
+    (tmp_path / "src" / "library" / "f.c").write_text("")
+    assert prodg.kept(tmp_path, "f") and not prodg.kept(tmp_path, "g")
+
+
+def _engine(monkeypatch, tmp_path, prodg_score, own_score, makers=(("prodg",), False)):
     """A project with a leaf function open; what each compiler's try scores, and which tries were made."""
     tries = []
     fp = SimpleNamespace(root=tmp_path, unit=lambda name: SimpleNamespace(name="u", source="u.c"), manifest={})
@@ -30,12 +63,11 @@ def _engine(monkeypatch, tmp_path, prodg_score, own_score):
     engine._names = lambda meta, fn: ["f"]
     engine._find = lambda source, names: ("f", (0, len(source)))
     monkeypatch.setattr(prodg, "settings", lambda root: {})
-    monkeypatch.setattr(prodg, "needs", lambda *a: False)
-    monkeypatch.setattr(prodg, "either", lambda *a: True)
+    monkeypatch.setattr(prodg, "makers", lambda *a: makers)
 
-    def with_prodg(forks, agent, proj, fp, fn, unit, symbol, source, quiet, below=None):
-        tries.append(("prodg", source))
-        return {"by": "prodg", "matched": prodg_score == 0, "score": prodg_score} if prodg_score < below else None
+    def with_prodg(forks, agent, proj, fp, fn, unit, symbol, source, quiet, below=None, by="prodg"):
+        tries.append((by, source))
+        return {"by": by, "matched": prodg_score == 0, "score": prodg_score} if below is None or prodg_score < below else None
 
     monkeypatch.setattr(prodg, "attempt", with_prodg)
     real = ForkEngine._attempt
@@ -61,3 +93,9 @@ def test_a_function_without_a_frame_gets_the_better_of_both_compilers(monkeypatc
     got = engine._attempt(None, "game", "f", "int f(void) { return 1; }", True, "extern int D;")
     assert got["by"] == by and [t[0] for t in tries] == made
     assert tries[0][1].startswith("extern int D;")
+
+
+def test_one_that_tells_is_judged_with_that_compiler_alone(monkeypatch, tmp_path):
+    engine, tries = _engine(monkeypatch, tmp_path, 40, 0, makers=(("library",), True))
+    got = engine._attempt(None, "game", "f", "int f(void) { return 1; }")
+    assert got["by"] == "library" and [t[0] for t in tries] == ["library"]
