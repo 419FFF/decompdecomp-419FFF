@@ -296,7 +296,7 @@ compilers run through WSL 2; run `wsl --install` in an administrator PowerShell,
 once before importing a game that needs one.
 
 **macOS (Intel and Apple Silicon).** Install the current source with
-`curl -fsSL https://decomp.ndelic.com/install.sh | bash -s -- --source branch:main` until a Mac-capable
+`curl -fsSL https://decompdecomp.xyz/install.sh | bash -s -- --source branch:main` until a Mac-capable
 release is tagged. The installer creates `~/Applications/decompdecomp.app`; the app uses a native Cocoa/WebKit
 window and Finder file dialogs. On Apple Silicon, the pinned Intel KMC compiler and binutils need Rosetta 2: run
 `softwareupdate --install-rosetta` and accept Apple's license if you agree. PS1/PS2 period compilers are Linux-only,
@@ -444,7 +444,7 @@ uv run pytest              # the tests
 | `src/decompnet/toolchains.py` | The pinned compilers and tools. |
 | `packaging/linux/` | `build.sh` makes the `.deb`, the `.rpm` and the AppImage; `.github/workflows/release.yml` runs it for each `v*` tag. |
 | `projects/demo-*/` | Homemade demo games for the tests. Each has its own `build.py`. |
-| `site/` | The website, published to GitHub Pages at decomp.ndelic.com. `public/` holds the installers. |
+| `site/` | Redirect for the legacy `decomp.ndelic.com` Pages address and `public/install.sh`. The main site lives at [decompdecomp.xyz](https://decompdecomp.xyz) (`decompteam/decompdecomp-site`). |
 
 The N64 demo game (`projects/demo-rom`) needs `ld.lld` and `llvm-objcopy` (Debian and Ubuntu: `apt install lld llvm`).
 

@@ -1,4 +1,6 @@
-/legal /privacy 301
-/legal.html /privacy 301
-/terms /privacy 301
-/terms.html /privacy 301
+/legal https://decompdecomp.xyz/privacy 301
+/legal.html https://decompdecomp.xyz/privacy 301
+/terms https://decompdecomp.xyz/privacy 301
+/terms.html https://decompdecomp.xyz/privacy 301
+/privacy.html https://decompdecomp.xyz/privacy 301
+/* https://decompdecomp.xyz/:splat 301
