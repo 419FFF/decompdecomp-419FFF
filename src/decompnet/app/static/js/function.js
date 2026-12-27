@@ -93,8 +93,8 @@ async function refreshFn(first) {
     $("fnUnmatch").onclick = async () => {
       $("fnActionsMenu").open = false;
       const where = S.ov.kind === "fork"
-        ? `This removes ${d.name}'s definition from its source file, commits the change, and reopens it (you can set it aside afterwards).`
-        : `This removes ${d.name}'s match and reopens it (you can set it aside afterwards).`;
+        ? `This removes ${d.name}'s definition from its source file, commits the change, and reopens it (you can set it aside afterwards). Its attempts are kept.`
+        : `This removes ${d.name}'s match and reopens it (you can set it aside afterwards). Its attempts are kept.`;
       if (!confirm(`Unmatch ${d.name}?\n\n${where}`)) return;
       try {
         await api("/api/unmatch", { method: "POST", body: { slug: S.slug, name: d.name } });

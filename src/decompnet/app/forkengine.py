@@ -3889,17 +3889,31 @@ class ForkEngine:
                 raise NetworkError(f"couldn't unmatch {fn['name']}: {unit.source} still matches it after removing its "
                                    "definition (change undone)")
             self._keep_scores(proj, unit, after, d.unit_scores)
-            self._commit(proj, fp, unit.source, f"Unmatch {meta.get('demangled') or symbol}\n\n"
-                                                "Unmatched by you with decompdecomp.")
-            new_meta = {k: v for k, v in meta.items() if k != "held"}
-            status = "asm" if new_meta.get("set_aside") else "open"
+            new_meta = {k: v for k, v in meta.items() if k not in ("held", "set_aside")
+                        and not (k == "asm_code" and meta.get("set_aside"))}
+            # the project's list as it is now, not as the last sync read it (sync decides the same way)
+            why = _set_aside(fp).get(symbol) if fp.scope == GAME and not meta.get("given_back") else None
+            if why is not None:
+                new_meta |= {"asm_code": why, "set_aside": True}
+            cleared = dict(status="open" if why is None else "asm", matched_source=None, matched_agent_id=None,
+                           matched_at=None, best_source=None, best_score=None, best_agent_id=None, readable=0,
+                           meta=json.dumps(new_meta))
+            update = f"UPDATE functions SET {', '.join(f'{k}=?' for k in cleared)} WHERE id=?"
+            # The database before git: when the app is stopped in between, the function is open and the next sync
+            # measures its file. The other way round it stayed matched, with no definition left to unmatch.
             with self.net.store.tx() as db:
                 db.execute("DELETE FROM claims WHERE function_id=?", (fn["id"],))
-                changed = db.execute(
-                    "UPDATE functions SET status=?, matched_source=NULL, matched_agent_id=NULL, matched_at=NULL, "
-                    "best_source=NULL, best_score=NULL, best_agent_id=NULL, readable=0, meta=? "
-                    "WHERE id=? AND status='matched'", (status, json.dumps(new_meta), fn["id"])).rowcount
+                changed = db.execute(update + " AND status='matched'", (*cleared.values(), fn["id"])).rowcount
+            try:
+                self._commit(proj, fp, unit.source, f"Unmatch {meta.get('demangled') or symbol}\n\n"
+                                                    "Unmatched by you with decompdecomp.")
+            except BaseException:
                 if changed:
+                    with self.net.store.tx() as db:
+                        db.execute(update, (*(fn[k] for k in cleared), fn["id"]))
+                raise
+            if changed:
+                with self.net.store.tx() as db:
                     self.net._event(db, proj["id"], None, "reopen", f"{fn['name']}: open again (you unmatched it)")
 
     def try_compiler(self, agent: Agent, slug: str, function: str, compiler: str, flags: str = "",

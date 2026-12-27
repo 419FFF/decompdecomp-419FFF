@@ -29,14 +29,13 @@ from pathlib import Path
 from .. import compiler, consoles, toolchains
 from ..forks.project import STATE
 from ..hostenv import NO_WINDOW, stop_process_tree
-from ..network import CLAIM_ORDERS, NetworkError
+from ..network import CLAIM_ORDERS, SET_ASIDE_META, NetworkError
 from ..scoring import percent_text
 from . import save_readme
 
 FORMAT = 1
 MANIFEST = "decompdecomp.json"
 SAVE_FOLDER = "progress"  # in the project's folder, unless the user picks another
-SET_ASIDE_META = ("asm_code", "not_c", "asm_twin")  # why an agent or user set a function aside
 SOURCE_COMPONENT_BYTES = 249  # leaves room for the publisher's .c.tmp suffix under common 255-byte limits
 SOURCE_PREFIX_BYTES = 80  # readable hint; the SHA-256 suffix distinguishes symbols with the same prefix
 GIT_TIMEOUT = 300
@@ -947,8 +946,10 @@ def _join_saved_layout(net, proj, layout: list[dict], report=None) -> None:
         if len(rows) < 2 or rows[0]["id"] != head["id"]:
             continue
         tails = rows[1:]
-        if any((tail["name"], tail["vram"]) in layout_keys for tail in tails):
-            continue  # the same layout still lists the split piece, so it isn't undoing that split
+        if listed := [tail["name"] for tail in tails if (tail["name"], tail["vram"]) in layout_keys]:
+            # the same layout still lists the split piece, so it isn't undoing that split
+            report(f"left {', '.join(listed)} apart from {head['name']}: the saved layout lists them too")
+            continue
         if any(tail["status"] == "matched" or tail["matched_source"] for tail in tails):
             raise NetworkError(
                 f"The saved layout would join a function that already matches at 0x{start:08X}. "
@@ -966,7 +967,7 @@ def _join_saved_layout(net, proj, layout: list[dict], report=None) -> None:
         net.store.save_tries()  # (the tails' tries move to the joined function, counts too: read here, not in the plan)
         for head, tails, joined, target in plans:
             db.execute("UPDATE functions SET size=?,n_insns=?,target=?,relocs=?,asm=?,seed=NULL,attempts=attempts+"
-                       f"(SELECT SUM(attempts) FROM functions WHERE id IN ({','.join('?' * len(tails))})) WHERE id=?",
+                       f"(SELECT COALESCE(SUM(attempts), 0) FROM functions WHERE id IN ({','.join('?' * len(tails))})) WHERE id=?",
                        (joined.size, console.function_insns(joined), target.code, json.dumps(target.to_json()),
                         console.function_asm(joined), *(tail["id"] for tail in tails), head["id"]))
             moved = 0

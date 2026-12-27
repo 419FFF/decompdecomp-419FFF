@@ -352,8 +352,8 @@ class WindowsPC(Console):
         if hashlib.sha1(game.read_bytes()).hexdigest() != manifest.get("game", {}).get("sha1", ""):
             raise NetworkError("that isn't this project's program (its SHA-1 differs): choose the same file, or start "
                                "a new project for another one")
-        if scratch.missing(fp.root, manifest["version"]):
-            raise NetworkError("the project is missing the game's DLLs it was made with (in orig/): put your copies "
+        if missing := scratch.missing(fp.root, manifest["version"]):
+            raise NetworkError(f"the project is missing files it was made with ({', '.join(missing)}): put your copies "
                                "there, then reimport")
         scratch.ensure_ghidra(log)  # (as the import does: a Mac's Ghidra without its decompiler is installed again)
         log(f"analysing {game.name} with Ghidra again (a big game takes a few minutes)")

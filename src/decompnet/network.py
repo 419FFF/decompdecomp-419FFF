@@ -60,6 +60,7 @@ GAME_CODE = "aside_mark IS NULL"
 # piece of a function, agents' verdict) or it isn't the game's own (GAME_CODE). Every count takes it off the total
 # and off what matched, so a matched library function doesn't count either.
 SET_ASIDE = f"(status = 'asm' OR NOT ({GAME_CODE}))"
+SET_ASIDE_META = ("asm_code", "not_c", "asm_twin")  # why an agent or user set a function aside (in its meta)
 # The counts a project's page and the project list show (functions, matched, bytes, set aside), as SQL columns
 PROGRESS_COLUMNS = (
     "COUNT(*) AS total, SUM(status='matched' AND NOT {a}) AS matched, SUM(size) AS bytes, "
@@ -1045,7 +1046,7 @@ class Network:
         meta = json.loads(fn["meta"] or "{}")
         if fn["status"] != "asm" or meta.get("set_aside"):
             return
-        meta = {k: v for k, v in meta.items() if k not in ("asm_code", "asm_twin", "not_c")}
+        meta = {k: v for k, v in meta.items() if k not in SET_ASIDE_META}
         with self.store.tx() as db:
             db.execute("UPDATE functions SET status='open', meta=? WHERE id=? AND status='asm'", (json.dumps(meta), fn["id"]))
             self._event(db, fn["project_id"], None, "reopen", f"{fn['name']}: open again (pieces were joined to it)")
@@ -1063,7 +1064,7 @@ class Network:
         code."""
         fn = self._function(function, project)
         was = json.loads(fn["meta"] or "{}")
-        meta = {k: v for k, v in was.items() if k not in ("not_c", "asm_code", "asm_twin", "set_aside")}
+        meta = {k: v for k, v in was.items() if k not in (*SET_ASIDE_META, "set_aside")}
         meta["reopened"] = True
         # (a project with a set-aside list says given_back always, False too: without it, the function was given back
         # by an older decompdecomp (ForkEngine.sync). True from an earlier give-back stands while agents set it aside

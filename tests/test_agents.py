@@ -1003,6 +1003,22 @@ def test_remove_paused_stops_and_deletes_only_paused_helpers_on_the_project(tmp_
     }
 
 
+def test_a_helper_whose_start_cannot_be_saved_is_paused_not_left_starting(tmp_path, quiet, monkeypatch):
+    """The first save was outside _launch's try: the database refusing it left the helper "starting", which counts as
+    live, so it could neither work nor be started again (review of #428)."""
+    net = _game(tmp_path)
+    m = agents.Manager(net, tmp_path, URL)
+    (sid,) = m.start("claude", "game", 1, {"model": "a"})
+    m.stop(sid)
+    save, refusals = m._save, [OSError("disk I/O error")]
+    monkeypatch.setattr(m, "_save", lambda s: (_ for _ in ()).throw(refusals.pop()) if refusals else save(s))
+    with pytest.raises(OSError, match="disk I/O error"):
+        m.restart(sid)
+    assert (m.sessions[sid].state, m.sessions[sid].why) == ("paused", "disk I/O error")
+    m.restart(sid)
+    assert m.sessions[sid].state == "starting"
+
+
 def test_an_api_helper_starts_again_with_its_endpoints_key(tmp_path, quiet):
     """An API helper's key is never in its record: started again by hand, it gets it from its saved endpoint, and one
     whose endpoint is gone says so."""

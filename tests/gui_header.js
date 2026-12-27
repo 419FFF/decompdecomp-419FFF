@@ -44,5 +44,10 @@ assert.match(get("phSub").textContent, /3 \/ 8 functions \(2 set aside\)/);
 show({ ...project("n64", "gcc-2.7.2-kmc", "KMC GCC 2.7.2"), kind: "rom", functions: 10, matched: 3, set_aside: 0,
   compiler: { name: "KMC GCC 2.7.2", flags: [] }, rom: { game_code: "TEST", region: "US" } });
 assert.doesNotMatch(get("phSub").textContent, /set aside/);
+// library code is part of the set_aside count, but nobody set it aside as not C: the Functions tab says it apart
+show({ ...project("pc", "MSVC/6.0", "Visual C++ 6.0"), functions: 10, matched: 3, set_aside: 5, left_out: 4 });
+assert.match(get("phSub").textContent, /3 \/ 5 functions \(1 set aside\)/);
+show({ ...project("pc", "MSVC/6.0", "Visual C++ 6.0"), functions: 10, matched: 3, set_aside: 4, left_out: 4 });
+assert.doesNotMatch(get("phSub").textContent, /set aside/);
 // the GUI's scripts name no compiler of their own: the header shows what the server says
 for (const file of ["project", "steering"]) assert.doesNotMatch(read(file), /CodeWarrior/, file);

@@ -2,9 +2,11 @@
 Windows user's whose name has one: what puts their paths in a command line unquoted gets them by a path without one.
 The compilers here are empty files; the real ones run in tests/test_gc.py and tests/test_ps2.py."""
 
+import ctypes
 import os
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -75,6 +77,15 @@ def test_windows_gives_a_folder_by_its_short_name(tmp_path):
     if short == folder:
         pytest.skip("this drive keeps no short names")
     assert " " not in str(short)
+
+
+@pytest.mark.parametrize("answer", [0, 40000])
+def test_windows_short_name_that_failed_or_did_not_fit_is_not_used(tmp_path, monkeypatch, answer):
+    """GetShortPathNameW gives 0 when it fails, and the room it needs, with nothing written, when it has too little."""
+    kernel32 = SimpleNamespace(GetShortPathNameW=lambda *_: answer)
+    monkeypatch.setattr(ctypes, "windll", SimpleNamespace(kernel32=kernel32), raising=False)
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert toolchains.spaceless(tmp_path / "tool chains") == tmp_path / "tool chains"
 
 
 def test_a_compiler_in_wsl_keeps_its_linux_path(tmp_path, monkeypatch):

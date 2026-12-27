@@ -204,7 +204,7 @@ def test_reimport_keeps_set_aside_reasons_and_reports_set_aside_count(tmp_path, 
             "INSERT INTO functions(project_id,name,size,n_insns,target,relocs,status,meta,vram) "
             "VALUES(?,?,?,?,?,?,?,?,?)",
             (pid, "func_80000000", 4, 1, bytes.fromhex("24020001"), "[]", "asm",
-             json.dumps({"not_c": not_c, "asm_code": "hand-written"}), 0x80000000),
+             json.dumps({"not_c": not_c, "asm_code": "hand-written", "asm_twin": "memcpy"}), 0x80000000),
         ).lastrowid
         db.execute(
             "INSERT INTO functions(project_id,name,size,n_insns,target,relocs,status,matched_source,vram) "
@@ -260,7 +260,7 @@ def test_reimport_keeps_set_aside_reasons_and_reports_set_aside_count(tmp_path, 
     assert messages[-1] == "Reimport complete: 2 functions (1 set aside); 1 still match."
     row = net.store.one("SELECT status, meta FROM functions WHERE id=?", asm_id)
     assert row["status"] == "asm"
-    assert json.loads(row["meta"]) == {"not_c": not_c, "asm_code": "hand-written"}
+    assert json.loads(row["meta"]) == {"not_c": not_c, "asm_code": "hand-written", "asm_twin": "memcpy"}
     ov = net.overview("game")
     assert ov["functions"] == 2 and ov["set_aside"] == 1 and ov["matched"] == 1
     fmap = net.function_map("game")

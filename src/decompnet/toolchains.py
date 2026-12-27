@@ -238,7 +238,8 @@ def spaceless(folder: Path) -> Path:
         import ctypes
 
         short = ctypes.create_unicode_buffer(32768)  # (the longest path Windows has)
-        return Path(short.value) if ctypes.windll.kernel32.GetShortPathNameW(str(folder), short, len(short)) else folder
+        length = ctypes.windll.kernel32.GetShortPathNameW(str(folder), short, len(short))
+        return Path(short.value) if 0 < length < len(short) else folder  # (0: it failed; more: the room it needs)
     if sys.platform != "darwin":
         return folder
     target = folder.absolute()

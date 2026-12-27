@@ -12,7 +12,7 @@ import pytest
 
 from decompnet.app import saves
 from decompnet.app.engine import RomNetwork
-from decompnet.app.progress import Progress, _manifest, _read, _repair
+from decompnet.app.progress import Progress, _initial_merge, _manifest, _read, _repair
 from decompnet.network import Network, NetworkError
 from decompnet.rom import split
 
@@ -1161,6 +1161,15 @@ def test_an_overlay_split_landing_on_another_overlays_address_survives_first_syn
         "ovl_b_func": (0x0FF0, 12, "ovl_b", "open"),
         "ovl_b_tail": (0x1000, 16, "ovl_b", "matched" if kind == "matched" else "open"),
     }
+
+
+def test_a_first_sync_sees_a_rename_when_the_old_name_is_another_functions_now():
+    """The folder's `spot` is the database's `moved`, renamed since; the database's own `spot` is at another address.
+    Told by its name alone, the row looked unrenamed, and the address got a second entry (review of #427)."""
+    entry = lambda name, vram: {"name": name, "vram": vram, "size": 8, "status": "open"}  # noqa: E731
+    local = {"layout": [entry("moved", 0x1000), entry("spot", 0x2000)]}
+    merged, _ = _initial_merge({"layout": [entry("spot", 0x1000)]}, {saves.MANIFEST: json.dumps(local)}, {})
+    assert [f["vram"] for f in merged["layout"]].count(0x1000) == 1
 
 
 @pytest.mark.parametrize("kind", ["best", "matched"])

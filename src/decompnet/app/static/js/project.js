@@ -112,8 +112,11 @@ async function refreshMap(force = true) {
   baseDirty = true;
   renderMapView();
   $("fnTabCount").textContent = S.map.length.toLocaleString();
+  const library = S.ov?.left_out || 0;  // (part of set_aside)
   $("fnTabCount").title = S.ov && S.ov.set_aside
-    ? `${S.map.length.toLocaleString()} total (${cFunctions(S.ov).toLocaleString()} C, ${S.ov.set_aside.toLocaleString()} set aside)` : "";
+    ? `${S.map.length.toLocaleString()} total (${[`${cFunctions(S.ov).toLocaleString()} C`,
+      S.ov.set_aside > library && `${(S.ov.set_aside - library).toLocaleString()} set aside`,
+      library && `${library.toLocaleString()} library code`].filter(Boolean).join(", ")})` : "";
   if (S.tab === "overview") layoutMap(); else applyClaims(false);
   renderList();
   renderProgress();
@@ -233,8 +236,9 @@ function renderHeader(ov) {
   const pct = codePct(ov);
   $("phPct").textContent = pctNum(pct);
   $("phBar").style.width = pct + "%";
+  const aside = (ov.set_aside || 0) - (ov.left_out || 0);  // (library code is counted apart: the Functions tab says it)
   $("phSub").textContent = fork && !ov.ready ? "set up the project to start"
-    : `${ov.matched.toLocaleString()} / ${cFunctions(ov).toLocaleString()} functions${ov.set_aside ? ` (${ov.set_aside.toLocaleString()} set aside)` : ""}${ov.readable ? ` · ${ov.readable.toLocaleString()} readable` : ""}${linkedText(ov)} · ${plural(ov.attempts || 0, "compile")}${S.today ? ` · ${S.today} matched today` : ""}`;
+    : `${ov.matched.toLocaleString()} / ${cFunctions(ov).toLocaleString()} functions${aside ? ` (${aside.toLocaleString()} set aside)` : ""}${ov.readable ? ` · ${ov.readable.toLocaleString()} readable` : ""}${linkedText(ov)} · ${plural(ov.attempts || 0, "compile")}${S.today ? ` · ${S.today} matched today` : ""}`;
   $("phSub").title = ov.readable ? "Readable: matched functions renamed, typed and commented by agents, and still matching byte for byte" : "";
   const w = workingAgents();
   $("phWorking").hidden = !w.n;

@@ -598,6 +598,26 @@ def test_a_saved_symbol_may_leave_out_its_size_and_kind(tmp_path, monkeypatch):
     assert tuple(row) == (header.BASE + 0x180, 0, "data")
 
 
+def test_joining_a_tail_that_went_meanwhile_keeps_the_heads_compile_count(built, tmp_path, monkeypatch):  # noqa: F811
+    """The tails are read before the write: with none left SUM is NULL, which the head's count can't be, and the whole
+    layout failed (review of #442)."""
+    net = RomNetwork(tmp_path / "app.db", tmp_path)
+    pid = net._project(net.import_rom(built, confirmed=True, log=lambda *_: None))["id"]
+    head, tail = net.store.all("SELECT * FROM functions WHERE project_id=? ORDER BY vram LIMIT 2", pid)
+    with net.store.tx() as db:
+        db.execute("UPDATE functions SET attempts=3, status='open', matched_source=NULL WHERE id=?", (head["id"],))
+
+    def gone():
+        net.store.conn.execute("DELETE FROM functions WHERE id=?", (tail["id"],))
+
+    monkeypatch.setattr(net.store, "save_tries", gone)
+    size = tail["vram"] + tail["size"] - head["vram"]
+    saves._join_saved_layout(net, net.project_row(net.store.one("SELECT slug FROM projects")["slug"]),
+                             [{"name": head["name"], "vram": head["vram"], "size": size, "status": "open"}])
+    row = net.store.one("SELECT size, attempts FROM functions WHERE id=?", head["id"])
+    assert tuple(row) == (size, 3)
+
+
 def test_join_saved_layout_skips_when_the_same_layout_lists_the_split_tail(tmp_path):
     """#169: a stale parent entry whose extent covers a split tail that the same layout still lists must not try to
     rejoin that tail across a gap or destroy a matched tail; removing the tail from the layout still refuses it."""
@@ -623,10 +643,12 @@ def test_join_saved_layout_skips_when_the_same_layout_lists_the_split_tail(tmp_p
                        (pid, name, address, size, status, net._asm_source(fn), matched))
     net.reader = lambda proj: lambda address, n: b"\0\0\0\1"
     before = [dict(r) for r in net.store.all("SELECT name,vram,size,status FROM functions ORDER BY name")]
+    said = []
     saves._join_saved_layout(net, net._project("game"), [
         {"name": "ovl_b_func", "vram": 0x0FF0, "size": 32, "status": "open"},
         {"name": "ovl_b_tail", "vram": 0x1000, "size": 16, "status": "open"},
-    ])
+    ], said.append)
+    assert said == ["left ovl_b_tail apart from ovl_b_func: the saved layout lists them too"]
     assert [dict(r) for r in net.store.all("SELECT name,vram,size,status FROM functions ORDER BY name")] == before
     with pytest.raises(NetworkError, match="already matches"):
         saves._join_saved_layout(net, net._project("game"), [

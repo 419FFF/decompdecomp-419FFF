@@ -77,7 +77,7 @@ of them instead (`Console.shared_inputs`):
 |---|---|---|
 | PC, Xbox | `functions.json` | this unit's functions, the names given to what they refer to and to those its source spells, and what is neither a function nor a name |
 | PC, Xbox | `file_flags.json`, other units' `.cpp` files in `harness/` | this file's flags |
-| PC, Xbox, DS | `file_compilers.json`, and `build.ninja` and `objdiff.json`, which are written from these files | this file's compiler |
+| PC, Xbox, and a DS project that has `file_compilers.json` | `file_compilers.json`, and `build.ninja` and `objdiff.json`, which are written from these files | this file's compiler |
 | GameCube, Wii | `symbols.txt`, `splits.txt`; `configure.py` | the target object; this file's compiler |
 | DS | `symbols.txt`, `delinks.txt` | the target object |
 | PS4 | `functions.json` | this unit's functions and what they refer to |
@@ -85,7 +85,8 @@ of them instead (`Console.shared_inputs`):
 So a split of this file, a `try_compiler` or `search_flags` switch of it, or a new name
 for something its original code refers to still makes the brief stale. A rename also
 rewrites the sources and headers that use the name, and headers are hashed. Every other file
-in `config/` is hashed whole, and so are these when one of them doesn't parse.
+in `config/` is hashed whole, and so are these when one of the JSON ones doesn't parse
+(the `.txt` ones are left out unread).
 
 Python caches and ignored
 build/original directories are excluded. Symlinked headers/tools are skipped: their

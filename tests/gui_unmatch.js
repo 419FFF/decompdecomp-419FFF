@@ -89,12 +89,12 @@ async function run() {
   assert.equal(ctx.S.ftab, null);
   assert.equal(ctx.S.diffKey, null);
   assert.equal(refreshedMap, 1);
-  assert.match(confirms[1], /removes bad's match/);
+  assert.match(confirms[1], /removes bad's match.* attempts are kept/);
 
   // Fork mode confirmation mentions removing from source file and committing
   ctx.S.ov.kind = "fork";
   await get("fnUnmatch").onclick();
-  assert.match(confirms[2], /source file, commits the change/);
+  assert.match(confirms[2], /source file, commits the change.* attempts are kept/);
 
   // Open function: Set aside visible, Unmatch hidden
   detail = { ...detail, status: "open" };

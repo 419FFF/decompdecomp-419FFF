@@ -5669,6 +5669,8 @@ def test_a_dll_is_told_by_its_header_and_its_folder_named_by_its_file(tmp_path):
 
 
 def test_a_project_of_a_dll_rebuilds_it_and_reads_a_new_analysis_into_its_folder(tmp_path):
+    from types import SimpleNamespace
+
     dll = _tiny_program(DLL_CODE, 0x10000000, relocs=DLL_RELOCS)
     rows = [_row(0x10001000, 0x10001006), _row(0x10001010, 0x10001016)]
     root = _project(tmp_path, b"", rows[:1], exe=dll, module="engine")
@@ -5683,6 +5685,12 @@ def test_a_project_of_a_dll_rebuilds_it_and_reads_a_new_analysis_into_its_folder
     assert units and all(unit.startswith("engine/") for unit in units)
     (root / "orig" / "game.dll").unlink()
     assert scratch_pe.missing(root, "game") == ["orig/game.dll"]
+    # the program itself is what's missing, not "the game's DLLs" (review of #454)
+    (tmp_path / "game.dll").write_bytes(dll)
+    manifest = {"version": "game", "game": {"sha1": hashlib.sha1(dll).hexdigest()}}
+    net = SimpleNamespace(forks=SimpleNamespace(get=lambda _: (None, SimpleNamespace(root=root, manifest=manifest), {})))
+    with pytest.raises(NetworkError, match=r"missing files it was made with \(orig/game\.dll\)"):
+        consoles.get("pc").reimport(net, "game", tmp_path / "game.dll")
     # a project made before, or from an .exe, says no "module": its program is the one with no folder
     assert _template_tool("delink").programs({"exe": "orig/game.exe", "sha1": "x"}) == {"": ("orig/game.exe", "x", None)}
 

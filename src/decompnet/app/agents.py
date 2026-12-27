@@ -705,9 +705,9 @@ class Manager:
         s.state, s.why, s.todo, s.until, s.stopped_by, s.error = "starting", "", "", None, "", ""
         s.signed_out = s.throttled = s.limited = s.auth_failed = False
         s.started_at = time.time()
-        self._save(s)
         s.thread = threading.Thread(target=self._run, args=(s,), daemon=True, name=f"agent-{s.agent_name}")
         try:
+            self._save(s)
             s.thread.start()
         except Exception as e:
             # Never leave a helper stuck in "starting" (which counts as live and blocks restart).

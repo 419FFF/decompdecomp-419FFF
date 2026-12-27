@@ -161,7 +161,8 @@ class RoomMixin:
         pid = proj["id"]
         console = self.console(proj)
         symbols = [{"size": 0, "kind": "data", **sym} for sym in symbols]  # a save may leave them out (progress._manifest)
-        local = {r["id"]: r for r in self.store.all("SELECT * FROM functions WHERE project_id=?", pid)}
+        local = {r["id"]: r for r in self.store.all(
+            "SELECT * FROM functions WHERE project_id=? ORDER BY id", pid)}  # (so an address's overlay twins keep one order)
         by_vram: dict[int, list] = {}
         for row in local.values():
             by_vram.setdefault(row["vram"], []).append(row)

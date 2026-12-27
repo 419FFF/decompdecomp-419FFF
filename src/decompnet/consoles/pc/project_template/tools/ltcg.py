@@ -314,6 +314,8 @@ def main() -> None:
     k.add_argument("--wine", action="store_true")
     a = p.parse_args(argv[:end])
     if a.cmd == "link":
+        if not argv[end + 1:]:
+            k.error('the linker and its switches are missing: they come after "--"')
         sys.exit(link(a.out, a.log, argv[end + 1:], a.wrapper, a.wine))
     support(a.out, a.cl, a.lib, a.wrapper, a.wine, a.lib_wine)
 

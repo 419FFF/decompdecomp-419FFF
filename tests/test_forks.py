@@ -2142,6 +2142,61 @@ def test_fork_unmatch_removes_definition_commits_and_reopens(tmp_path, monkeypat
     assert net.store.one("SELECT status FROM functions WHERE name='bad'")["status"] == "asm"
 
 
+def _unmatchable(tmp_path, monkeypatch):
+    """_mini_git_fork whose `bad` can be unmatched: every build works, and it matches while its file defines it."""
+    from decompnet.forks import objdiff
+    from decompnet.forks import project as fork_project
+
+    net, slug, root, src, unit = _mini_git_fork(tmp_path, "int keep(void) { return 1; }\n\nint bad(void) { return 2; }\n")
+    monkeypatch.setattr(fork_project.ForkProject, "unit", lambda self, name: unit)
+    monkeypatch.setattr(fork_project.ForkProject, "linkable", lambda self: False)
+    monkeypatch.setattr(net.forks, "_build_unit", lambda proj, fp, u: (True, ""))
+
+    def diff(self, u, symbol):
+        percent = 100.0 if "int bad(" in src.read_text(encoding="utf-8") else None
+        return objdiff.FunctionDiff("bad", percent, [], 16, {"keep": 100.0, "bad": percent}, ["keep", "bad"], {})
+
+    monkeypatch.setattr(fork_project.ForkProject, "diff", diff)
+    return net, slug, root
+
+
+def test_fork_unmatch_reopens_before_it_commits_and_takes_it_back_when_the_commit_fails(tmp_path, monkeypatch):
+    """Committed first, an app stopped before the database's write left the function matched with no definition, which
+    Unmatch refuses (review of #430). A commit that fails still leaves the row as it was."""
+    net, slug, root = _unmatchable(tmp_path, monkeypatch)
+    row = lambda: dict(net.store.one("SELECT * FROM functions WHERE name='bad'"))  # noqa: E731
+    before, seen = row(), []
+
+    def refused(*_):
+        seen.append(row()["status"])
+        raise NetworkError("src/game.c was changed by an editor")
+
+    with monkeypatch.context() as m:
+        m.setattr(net.forks, "_commit", refused)
+        with pytest.raises(NetworkError, match="by an editor"):
+            net.unmatch("bad", slug)
+    assert seen == ["open"] and row() == before
+    assert net.store.one("SELECT COUNT(*) AS n FROM events WHERE kind='reopen'")["n"] == 0
+
+
+@pytest.mark.parametrize("was,listed,status", [(False, True, "asm"), (True, False, "open"), (True, True, "asm")])
+def test_fork_unmatch_reads_the_set_aside_list_as_it_is_now(tmp_path, monkeypatch, was, listed, status):
+    """The copy in the function's meta is the last sync's: a list edited since said something else (review of #430)."""
+    from decompnet.app import forkengine
+
+    net, slug, root = _unmatchable(tmp_path, monkeypatch)
+    if was:
+        with net.store.tx() as db:
+            db.execute("UPDATE functions SET meta=json_set(meta, '$.set_aside', json('true'), '$.asm_code', 'old') "
+                       "WHERE name='bad'")
+    monkeypatch.setattr(forkengine, "_set_aside", lambda fp: {"bad": "library code"} if listed else {})
+    net.unmatch("bad", slug)
+    row = net.store.one("SELECT status, meta FROM functions WHERE name='bad'")
+    meta = json.loads(row["meta"])
+    assert row["status"] == status
+    assert (meta.get("set_aside"), meta.get("asm_code")) == ((True, "library code") if listed else (None, None))
+
+
 def test_fork_unmatch_rolls_back_on_build_error_regression_still_matched_or_linked(tmp_path, monkeypatch):
     """Any unsafe removal in fork mode rolls back the source file, leaves the DB matched, and makes no commit."""
     from decompnet.forks import objdiff

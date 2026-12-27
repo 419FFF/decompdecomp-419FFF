@@ -325,6 +325,12 @@ def _merge_manifest(old, new, current, key: str = ""):
     return new
 
 
+def _layout_files(manifest: dict) -> set[str]:
+    """The source files of the functions a manifest lists: no other function's C is put in its folder."""
+    return {saves._source_file(item["name"]) for item in manifest.get("layout") or []
+            if isinstance(item, dict) and isinstance(item.get("name"), str)}
+
+
 def _initial_merge(manifest: dict, projected: dict[str, str], disk: dict[str, str]) -> tuple[dict, dict[str, str]]:
     """A first sync has no deletion history, so keep database work while adding saved contributions."""
     local = json.loads(projected[saves.MANIFEST])
@@ -335,17 +341,17 @@ def _initial_merge(manifest: dict, projected: dict[str, str], disk: dict[str, st
     identities = {"layout": lambda item: item.get("name"), "symbols": lambda item: item.get("name"),
                   "notes": lambda item: (item.get("function"), item.get("text"), item.get("by", "")),
                   "knowledge": lambda item: item, "set_aside": lambda item: item.get("vram")}
-    local_layout_names = {row.get("name") for row in local.get("layout") or [] if isinstance(row, dict)}
+    local_layout = {(row.get("name"), row.get("vram")) for row in local.get("layout") or [] if isinstance(row, dict)}
     for key, identity in identities.items():
         current = manifest.get(key) or []
         known = {identity(item) for item in current}
         for item in local.get(key) or []:
             ident = identity(item)
             # Overlays share VRAM across units, so a same-VRAM row in the folder is only a rename when the database
-            # no longer has that row's name (#169).
+            # no longer has that row (#169): by name and address, as another function can have taken its name since.
             if ident not in known and (
                 key != "layout"
-                or not any(row.get("vram") == item.get("vram") and row.get("name") not in local_layout_names
+                or not any(row.get("vram") == item.get("vram") and (row.get("name"), row.get("vram")) not in local_layout
                            for row in current)
             ):
                 current.append(item)
@@ -361,8 +367,7 @@ def _initial_merge(manifest: dict, projected: dict[str, str], disk: dict[str, st
             if name in projected:
                 pending[name] = projected[name]
     manifest["headers"] = headers
-    layout_files = {saves._source_file(item["name"]) for item in manifest.get("layout") or []
-                    if isinstance(item, dict) and isinstance(item.get("name"), str)}
+    layout_files = _layout_files(manifest)
     for name, text in projected.items():
         if name.startswith(("src/", "best/")) and name not in disk and Path(name).name in layout_files:
             pending[name] = text
@@ -997,8 +1002,7 @@ class Progress:
                     manifest["saved_at"] = time.time()
                     manifest["revision"] = saves._next_revision(net, proj, folder)
                     pending[saves.MANIFEST] = json.dumps(manifest, indent=1) + "\n"
-                layout_files = {saves._source_file(item["name"]) for item in manifest.get("layout") or []
-                                if isinstance(item, dict) and isinstance(item.get("name"), str)}
+                layout_files = _layout_files(manifest)
                 for name in legacy_newer:
                     source = f"src/{saves._source_file(name)}"
                     if source in rendered and (before is not None or Path(source).name in layout_files):

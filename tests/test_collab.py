@@ -852,6 +852,22 @@ def test_a_name_the_host_gives_one_overlay_twin_reaches_the_same_twin(built, tmp
     assert g._function(other, gslug)["unit"] != named["unit"]
 
 
+def test_an_addresss_overlay_twins_are_read_in_one_order_whatever_sqlite_picks(built, tmp_path, monkeypatch):  # noqa: F811
+    """The first twin's name is the one stale data at the address takes. With no ORDER BY, SQLite may give the rows in
+    any order: today's index gives them by id, and this pragma, made to find such reads, turns them round (review of
+    #448)."""
+    net = RomNetwork(tmp_path / "d.db", tmp_path)
+    slug = net.import_rom(built, confirmed=True, log=lambda *_: None)
+    _add_overlay_twin(net, slug, 0x800007C4, "ovl_func_800007C4")
+    seen = []
+    monkeypatch.setattr(net, "_mirror_layout", lambda proj, console, functions, symbols, local, by_vram, *_: seen.extend(
+        r["name"] for r in by_vram[0x800007C4]))
+    monkeypatch.setattr(net, "_mirror_data_names", lambda *_: None)
+    net.store._reader().execute("PRAGMA reverse_unordered_selects=ON")
+    net.apply_remote_layout(slug, [], [])
+    assert seen == ["func_800007C4", "ovl_func_800007C4"]
+
+
 def test_an_older_hosts_name_for_an_overlay_address_is_left_alone(built, tmp_path):  # noqa: F811
     """A state without the unit can't say which twin it named: renaming the address would rename both."""
     net = RomNetwork(tmp_path / "d.db", tmp_path)

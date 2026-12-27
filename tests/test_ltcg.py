@@ -643,6 +643,14 @@ def test_each_packs_linker_makes_a_harness_dll_through_its_runner(tmp_path, monk
     assert "?missing@@YAHH@Z" in template_ltcg.unresolved(said)
 
 
+@pytest.mark.parametrize("rest", [[], ["--"]])
+def test_a_link_with_no_linker_says_how_it_is_used(monkeypatch, capsys, rest):
+    monkeypatch.setattr(sys, "argv", ["ltcg.py", "link", "out.dll", "out.txt", *rest])
+    with pytest.raises(SystemExit) as stopped:
+        template_ltcg.main()
+    assert stopped.value.code == 2 and 'they come after "--"' in capsys.readouterr().err
+
+
 def test_the_librarian_runs_through_what_runs_the_compiler_unless_told_wine(tmp_path, monkeypatch):
     """`ltcg.py support` run by hand with --wine alone started lib.exe with nothing to run it (review of #443)."""
     monkeypatch.chdir(tmp_path)
