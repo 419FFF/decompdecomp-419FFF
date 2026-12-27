@@ -463,13 +463,19 @@ def _cache_root(parent: str | None) -> Path:
     return root
 
 
-def project_work_dir(project: Path) -> Path:
+def project_work_dir(project: Path, make: bool = True) -> Path | None:
     """Where a project's working copy goes (ForkProject.working_copy): in this process's cache, so it's private to the
-    user and removed as the cache is, where compiles work (chosen_compile_dir)."""
+    user and removed as the cache is, where compiles work (chosen_compile_dir). Without `make`, only where it would
+    be: nothing is made, and it's None when there's no cache yet."""
     name = hashlib.sha256(str(project).encode()).hexdigest()[:8]  # (short: old compilers on Windows take 260 letters)
     with _CACHE_LOCK:
-        work = _cache_root(chosen_compile_dir()) / "projects" / name
-        work.mkdir(parents=True, exist_ok=True)
+        parent = chosen_compile_dir()
+        root = _cache_root(parent) if make else _CACHE_ROOTS.get(parent or "")
+        if root is None:
+            return None
+        work = root / "projects" / name
+        if make:
+            work.mkdir(parents=True, exist_ok=True)
     return work.resolve()  # (macOS's temp folder is itself behind a link: a file's path in it came out as outside it)
 
 
