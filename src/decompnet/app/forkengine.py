@@ -1538,7 +1538,7 @@ class ForkEngine:
                     meta["asm_code"] = aside[sym]
                     meta["set_aside"] = True  # and progress takes it off, as no C code is (network.SET_ASIDE)
                 if prodg.kept(fp.root, sym):  # its match is ProDG's, which the project's own build doesn't measure
-                    fuzzy = 100.0
+                    fuzzy = 99.99 if u and prodg.wrong(fp.home or fp.root, u.target, sym) else 100.0
                 status = "matched" if fuzzy is not None and fuzzy >= 100 else "open" if u and u.source else "nosource"
                 if status == "open" and any(meta.get(k) for k in _ASM_KEYS):
                     status = "asm"  # hand-written assembly (here or in its twin elsewhere): not for agents

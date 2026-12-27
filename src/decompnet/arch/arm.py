@@ -188,6 +188,7 @@ def jumps(code: bytes, thumb: bool, at: int) -> list[int]:
 # The relocation types a GBA candidate's object has. `match.py`'s MIPS judge reads a disassembler's relocations;
 # here the original bytes at each relocation say what the candidate must refer to (a Thumb `bl`'s destination, a
 # literal-pool word), so the target needs no relocation list of its own: only the function's bytes and its mode.
+_MEMORY = (2, 3, 8, 9)  # a GBA's work RAM and cartridge, by an address's top byte: not its registers and video memory
 R_ARM_PC24, R_ARM_ABS32, R_ARM_THM_CALL, R_ARM_CALL, R_ARM_JUMP24, R_ARM_V4BX = 1, 2, 10, 28, 29, 40
 
 
@@ -341,8 +342,11 @@ def link(obj: bytes, name: str, target: ArmTarget, symbols, read) -> LinkResult:
         placements.setdefault(elf.get_section(sec_idx).name, {})[offset] = original
     linked = bytes(code)
     exact = not problems and linked == tcode[:len(linked)] and len(linked) == len(tcode)
+    named = {r.offset for r in relocs}
+    numbers = [addr for off, kind, addr in target.relocs if kind == R_ARM_ABS32 and off not in named
+               and addr >> 24 in _MEMORY and symbols.resolve(symbols.label(addr)) is not None]
     return LinkResult(FunctionObj(name, "thumb" if target.thumb else "arm", False, linked, []), exact, problems,
-                      placements)
+                      placements, list(dict.fromkeys(numbers)))
 
 
 def _verify_own(elf: ELFFile, symtab, name: str, fn_shndx: int, fn_start: int, target: ArmTarget, symbols,

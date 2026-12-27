@@ -13,6 +13,7 @@ from pathlib import Path
 from ... import consoles, scoring
 from ...forks import csource
 from ...network import LIMIT_EXEMPT, MACHINE_AGENTS, WAITING, Agent, Network, NetworkError, compile_limit, stall_line
+from ...rom import shared
 from ...rom.symbols import SymbolTable
 from .common import _AUTO_TOKEN, BATCH_INSNS
 
@@ -44,7 +45,21 @@ class JudgeMixin:
             return super()._evaluate(fn, proj, obj)
         console = self.console(proj)
         res = console.link_function(obj, fn["name"], self._rom_target(fn), self.symbols(proj["id"]), self.reader(proj, fn))
+        if res.exact:
+            syms = self.symbols(proj["id"])
+            wrong = [f"0x{at:08X} is written as a number, and is where {syms.label(at)} is: declare that and use its "
+                     "name" for at in res.numbers]
+            wrong += shared.private(obj, res.placements, lambda at: self._users(proj, fn, at))
+            if wrong:
+                return res.candidate, False, [*res.problems, *wrong]
         return res.candidate, res.exact if res.candidate is not None else None, res.problems
+
+    def _users(self, proj, fn, address: int) -> tuple[str, list[str]]:
+        """(the variable at an address, the other functions of the game that refer to it)."""
+        syms = self.symbols(proj["id"])
+        name = syms.name_at(address)[0]
+        return name, [r["name"] for r in self.store.all("SELECT id, name, relocs FROM functions WHERE project_id=?", proj["id"])
+                      if r["id"] != fn["id"] and any(syms.name_at(x[2])[0] == name for x in json.loads(r["relocs"] or "[]"))]
 
     def rename_tokens(self, proj, text: str) -> str:
         """Show automatic names under their current names (func_80001234 -> deflate)."""

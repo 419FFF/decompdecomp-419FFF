@@ -18,7 +18,7 @@ from decompnet.hostenv import NO_WINDOW
 
 from .. import toolchains
 from ..network import NetworkError
-from . import coffrefs, pcrefs
+from . import coffrefs, elfrefs, pcrefs
 
 KIND_MARK = {None: " ", "DIFF_NONE": " ", "DIFF_REPLACE": "|", "DIFF_DELETE": "<", "DIFF_INSERT": ">",
              "DIFF_OP_MISMATCH": "|", "DIFF_ARG_MISMATCH": "i"}
@@ -230,11 +230,13 @@ class AddressConflict(MappingConflict):
 
 @dataclass
 class ReferenceConflict(DataConflict):
-    """A 100% function of a PC or Xbox game that refers to something else than the original (forks/pcrefs.py)."""
+    """A 100% function that refers to something else than the original (forks/pcrefs.py: a PC or Xbox game's,
+    forks/elfrefs.py: a GameCube, Wii or DS game's)."""
 
 
-def reference_conflicts(root: Path, base: Path | None, symbol: str) -> list[ReferenceConflict]:
-    return [ReferenceConflict(c) for c in pcrefs.conflicts(root, base, symbol)]
+def reference_conflicts(root: Path, target: Path | None, base: Path | None, symbol: str) -> list[ReferenceConflict]:
+    return [ReferenceConflict(c) for c in (*pcrefs.conflicts(root, base, symbol),
+                                           *elfrefs.conflicts(root, target, base, symbol))]
 
 
 def address_conflicts(target: Path | None, base: Path | None, symbol: str) -> list[AddressConflict]:
@@ -289,14 +291,14 @@ def subtract_conflicts(project: Path, rep: dict) -> dict:
         if base is None:
             continue
         side = _sidecar(base) if base.with_suffix(".ltcg.json").is_file() else {}
-        if not side and not coffrefs.functions(target):
+        if not side and not coffrefs.functions(target) and elfrefs.read(target) is None:
             continue
         u_fns, u_code = 0, 0
         for f in unit.get("functions", []):
             bad = side.get(f.get("name")) or {}
             if float(f.get("fuzzy_match_percent") or 0) >= 100.0 and (
                     bad.get("conflicts") or bad.get("data") or address_conflicts(target, base, f.get("name"))
-                    or (not side and reference_conflicts(project, base, f.get("name")))):
+                    or (not side and reference_conflicts(project, target, base, f.get("name")))):
                 f["fuzzy_match_percent"] = 99.99
                 u_fns, u_code = u_fns + 1, u_code + int(f.get("size") or 0)
         if u_fns:
@@ -532,7 +534,7 @@ def _diff(target: Path | None, base: Path | None, symbol: str | None, cwd: Path,
     ltcg = base is not None and base.with_suffix(".ltcg.json").is_file()  # (dll2coff checked its references itself)
     for name, score in scores.items():  # (as the report counts them)
         if score is not None and score >= 100.0 and (address_conflicts(target, base, name)
-                                                     or not ltcg and reference_conflicts(cwd, base, name)):
+                                                     or not ltcg and reference_conflicts(cwd, target, base, name)):
             scores[name] = 99.99
     order = [s["name"] for s in sorted(funcs, key=lambda s: int(s.get("address") or 0))]
     ops = {s["name"]: [r["instruction"]["formatted"].split(None, 1)[0] for r in s.get("instructions", [])
@@ -554,7 +556,7 @@ def _diff(target: Path | None, base: Path | None, symbol: str | None, cwd: Path,
         wrong = literals.mismatches(target, base, symbol, insns)
         wrong += mapping_conflicts(base, symbol)  # (an LTCG unit's address and data checks, tools/dll2coff.py)
         wrong += address_conflicts(target, base, symbol)
-        wrong += [] if ltcg else reference_conflicts(cwd, base, symbol)
+        wrong += [] if ltcg else reference_conflicts(cwd, target, base, symbol)
     refs = list(dict.fromkeys(n for lr in lrows if (n := _reloc_name(data.get("left"), lr))))
     refs += [a for a, _ in dict.fromkeys(second) if a not in refs]
     return FunctionDiff(symbol, float(pct) if pct is not None else None, rows, int(left.get("size", 0)), scores, order, ops,

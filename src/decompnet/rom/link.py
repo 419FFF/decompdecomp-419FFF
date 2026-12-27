@@ -18,6 +18,8 @@ class LinkResult:
     problems: list[str] = field(default_factory=list)
     # data the candidate defines itself, as placed at the game's copy: section name -> {offset: address}
     placements: dict[str, dict[int, int]] = field(default_factory=dict)
+    # addresses the candidate writes as plain numbers: the same bytes at the game's own place, and nowhere else
+    numbers: list[int] = field(default_factory=list)
 
 
 def _text(data: bytes) -> bool:

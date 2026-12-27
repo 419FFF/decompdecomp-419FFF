@@ -7,6 +7,7 @@ import pytest
 from decompnet.app.engine.core import Core
 from decompnet.app.engine.judging import JudgeMixin
 from decompnet.network import NetworkError
+from decompnet.rom.link import LinkResult
 from decompnet.rom.split import Segment
 
 
@@ -73,7 +74,7 @@ def test_judge_passes_caller_context_and_does_not_accept_foreign_helper(helper):
     net = engine()
     def link(obj, name, target, symbols, read):
         exact = obj == read(0x1000, 4)
-        return SimpleNamespace(candidate=obj, exact=exact, problems=[] if exact else ["helper differs"])
+        return LinkResult(obj, exact, [] if exact else ["helper differs"])
     net.is_rom = lambda proj: True
     net.console = lambda proj: SimpleNamespace(link_function=link)
     net._rom_target = lambda fn: None

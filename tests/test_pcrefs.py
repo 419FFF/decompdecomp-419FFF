@@ -137,3 +137,40 @@ def test_code_that_only_reads_the_same_is_told_apart(project):
     base.write_bytes(made)
     found = pcrefs.conflicts(project, base, "_func_00401000")
     assert len(found) == 1 and found[0].startswith("+0xF: the original's code is c3")
+
+
+def test_a_made_up_name_for_the_games_own_function(project):
+    refs = [D_TEXT, D_NUMBER, ("?get_count@@YAHPAI@Z", 0)]
+    assert _found(project, refs) == [
+        "+0xB: the original refers to _func_00401040; yours to ?get_count@@YAHPAI@Z, a name nothing defines"]
+    (project / "config" / "v" / "set_aside.json").write_text('{"_func_00401040": "library code"}')
+    pcrefs._program.cache_clear()
+    pcrefs._conflicts.cache_clear()
+    assert _found(project, refs) == []  # (the C library's, by the name it has there)
+
+
+def test_a_functions_address_written_as_a_number():
+    store = b"\x25" + struct.pack("<I", 0x8F620) + b"\xa3" + struct.pack("<I", 0x33116C) + RET  # and eax, n; mov [d], eax
+    assert pcrefs._numbers(store, {0x8F620}, set()) == [(1, 0x8F620)]
+    assert pcrefs._numbers(store, {0x8F620}, {1, 2, 3, 4}) == []  # (it has its relocation)
+    assert pcrefs._numbers(store, {0x33116C}, set()) == []  # (where it's stored, not what)
+    assert pcrefs._numbers(b"\x68" + struct.pack("<I", 0x110000), {0x110000}, set()) == []  # (as round as a constant)
+
+
+@pytest.mark.parametrize("calls, number, said", [
+    (["_func_00401040"], 4900.0, None), (["_func_00401040"], 150.0, "it has 150.0"),
+    (["_func_00401050"], 4900.0, "it leaves out _func_00401040"), ([], 4900.0, "it leaves out _func_00401040")])
+def test_a_files_own_copy_of_a_function_says_what_the_function_does(project, calls, number, said):
+    """A copy of _func_00401000 beside its caller, which a static's register arguments need."""
+    exe = project / "orig" / "game.exe"
+    exe.write_bytes(exe.read_bytes().replace(struct.pack("<f", 0.25), struct.pack("<f", 4900.0)))
+    pcrefs._program.cache_clear()
+    game, _, _, refs, units, aside = pcrefs._of(project)
+    refs = {**refs, "_func_00401000": {ONE, NUMBER}}
+    code = PUSH + bytes(4) + (CALL + bytes(4)) * len(calls) + RET
+    names = [("_func_00401000", 0, 1, 0x20), ("__real@", 0, 2, 0), *((c, 0, 0, 0x20) for c in calls)]
+    sections = [{"name": ".text", "size": len(code), "data": code,
+                 "relocs": [(1, 1, 6), *((6 + 5 * i, 2 + i, 20) for i in range(len(calls)))]},
+                {"name": ".rdata", "size": 4, "data": struct.pack("<f", number), "relocs": []}]
+    why = pcrefs._copy(game, pcrefs._tool("rebuild"), sections, names, "_func_00401000", refs, units, aside)
+    assert why is None if said is None else why.startswith(said)

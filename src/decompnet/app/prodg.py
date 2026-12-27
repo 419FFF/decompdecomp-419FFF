@@ -15,7 +15,7 @@ import subprocess
 from pathlib import Path
 
 from .. import buildqueue
-from ..forks import objdiff, onefunction
+from ..forks import elfrefs, objdiff, onefunction
 from ..forks.project import ForkError
 
 FLAGS = ["-O2", "-mcpu=750", "-meabi", "-mhard-float", "-msdata=eabi", "-G8"]
@@ -35,6 +35,23 @@ def settings(root: Path) -> dict | None:
 def kept(root: str | Path, symbol: str) -> bool:
     """Whether the function's match is one of these, kept in the project's src/prodg or src/library."""
     return bool(symbol) and any((Path(root) / "src" / by / f"{symbol}.c").is_file() for by in NAMES)
+
+
+def wrong(root: Path, target: Path | None, symbol: str) -> list[str]:
+    """What a match kept there refers to that the original doesn't (forks/elfrefs.py), by the object it was last
+    compiled to. Nothing when that isn't there, or is of other C than what's kept."""
+    for by in NAMES:
+        kept, made = root / "src" / by / f"{symbol}.c", root / "build" / by / f"{symbol}.c"
+        try:
+            if _body(kept) == _body(made):
+                return elfrefs.conflicts(root, target, made.with_suffix(".o"), symbol)
+        except OSError:
+            continue
+    return []
+
+
+def _body(path: Path) -> str:
+    return path.read_text(encoding="utf-8").replace('#include "common.h"', "", 1).strip()
 
 
 def tells(ops: list[str]) -> str | None:
