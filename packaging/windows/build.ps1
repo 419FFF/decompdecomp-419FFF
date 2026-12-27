@@ -50,7 +50,8 @@ try {
     Get-ChildItem -Path $packages -Filter 'direct_url.json' -File -Recurse | Remove-Item -Force
     $packageBin = Join-Path $packages 'bin'
     if (Test-Path -LiteralPath $packageBin) {
-        Get-ChildItem -LiteralPath $packageBin -Filter '*.exe' -File | Where-Object Name -ne 'ninja.exe' | Remove-Item -Force
+        # (the scripts without .exe too: their first line has the path, with the name of whoever built it)
+        Get-ChildItem -LiteralPath $packageBin -File | Where-Object Name -ne 'ninja.exe' | Remove-Item -Force
     }
     Copy-Item -LiteralPath (Get-Command uv).Source -Destination (Join-Path $app 'uv.exe') -Force
     Copy-Item -LiteralPath (Join-Path $repoRoot 'src/decompnet/app/static/favicon.ico') -Destination (Join-Path $app 'decompdecomp.ico') -Force
