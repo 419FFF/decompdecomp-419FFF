@@ -368,6 +368,48 @@ def _write_configure(root: Path, game_id: str, compiler: str, sources: list[str]
     p.write_text(s[:start] + _libs_block(compiler, sources, rels) + s[end:], encoding="utf-8")
 
 
+# ------------------------------------------------------------------ a program with several code sections (issue #377)
+
+CODE_SECTIONS = r'''
+# This game has more than one code section, and CodeWarrior puts a file's code in .text unless it's told another: tell
+# it, for each file whose code is elsewhere (its entry in splits.txt). By a flag, since a #pragma in the file does
+# nothing for a function whose prototype comes before it.
+import re
+
+code_section = {}
+for name, ranges in re.findall(r"^(\S.*):[ \t]*\n((?:[ \t].*\n?)*)",
+                               Path("config", config.version, "splits.txt").read_text(encoding="utf-8"), re.M):
+    sections = set(re.findall(r"^\s+(\.text\d*)\s+start:", ranges, re.M))
+    if len(sections) == 1 and ".text" not in sections:
+        code_section[name] = sections.pop()
+for lib in config.libs:
+    for obj in lib["objects"]:
+        if obj.name in code_section:
+            flag = f'-pragma "section code_type \\"{code_section[obj.name]}\\""'
+            obj.options["extra_cflags"] = [*obj.options["extra_cflags"], flag]
+'''
+
+
+def tell_code_sections(root: Path, version: str) -> list[str]:
+    """Have configure.py build each file into the code section its code is in, when the program has more than one
+    (_unique_in renames all but the last .text; a module can't, decomp-toolkit refuses it). Without it CodeWarrior
+    puts the code in .text: objdiff's report doesn't pair it with the game's, so the next measure reopened every
+    match, and a linked file landed in the wrong section (#377). configure.py reads splits.txt itself, so files added
+    or split later are covered. Returns those sections' names, [] when there are none or configure.py does it already."""
+    named = [name for name in _splits_sections(root / "config" / version / "splits.txt")[1]
+             if re.fullmatch(r"\.text\d+", name or "")]
+    if not named:
+        return []
+    text = _configure(root)
+    libs = dtksplits.libs(text)
+    if "code_section = {}" in text or not libs:
+        return []
+    end = text.index("]", libs[-1].end) + 1
+    newline = "\r\n" if "\r\n" in text else "\n"
+    _write(root / "configure.py", text[:end] + ("\n" + CODE_SECTIONS.rstrip("\n")).replace("\n", newline) + text[end:])
+    return named
+
+
 # ------------------------------------------------------------------ each source file's compiler (issue #26)
 
 # dtk-template builds every Object(...) with its library's mw_version ("mw_version": config.linker_version in what
@@ -1100,6 +1142,7 @@ write_asm: true
 
     sources = _create_code_sources(root, gid)
     _write_configure(root, gid, compiler, sources, rels=bool(modules))
+    tell_code_sections(root, gid)
     log(f"{len(sources)} source files for agents to write into")
     ok, tail = _build(fp, log)
     if not ok and (differing_files(root, gid, tail) is None or not diff):
@@ -1120,7 +1163,7 @@ write_asm: true
         # a project that doesn't rebuild identically yet builds what decompiling needs (not its checksum step)
         "setup": [["python", "configure.py", *tool_args()], ["ninja"] if ok else ["ninja", "all_source", f"build/{gid}/report.json"]],
         "rebuild": rebuild,
-        "analysis": 1,  # what on_start gives a project made before (GameCube.ANALYSIS): the library code set aside
+        "analysis": 2,  # what on_start gives a project made before (GameCube.ANALYSIS)
     }, indent=2), encoding="utf-8")
     (root / "README.example.md").unlink(missing_ok=True)
     with open(root / ".gitignore", "a", encoding="utf-8") as f:
