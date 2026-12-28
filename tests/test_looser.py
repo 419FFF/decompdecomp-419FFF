@@ -23,3 +23,13 @@ def test_the_ps2s_own_wide_numbers():
     assert looser.for_ee("s64 f(u64 x);") == "long f(unsigned long x);"
     assert looser.for_ee("s128 x;") == "typedef int s128 __attribute__((mode(TI)));\ns128 x;"
     assert looser.for_ee("s32 x;") == "s32 x;"
+
+
+def test_what_is_read_through_an_address_and_what_is_multiplied():
+    draft = ("void f(s32 arg0, s8 *arg1) {\n    s32 temp;\n    s8 *p;\n\n    temp = (u16) *(arg0 + 2);\n"
+             "    temp = arg0 * (temp + 1);\n    temp = temp * *(arg0 + 4);\n    *temp = 1;\n    *p = *(s16 *)(arg1 + 2);\n"
+             "    *(arg0 + *(temp + 4))(temp);\n}\n")
+    assert looser.loosen(draft, "f") == (
+        "void f(s32 arg0, s8 *arg1) {\n    s32 temp;\n    s8 *p;\n\n    temp = (u16) *(s32 *)(arg0 + 2);\n"
+        "    temp = arg0 * (temp + 1);\n    temp = temp * *(s32 *)(arg0 + 4);\n    *(s32 *)temp = 1;\n"
+        "    *p = *(s16 *)(arg1 + 2);\n    (*(s32 (**)())(arg0 + *(s32 *)(temp + 4)))(temp);\n}\n")

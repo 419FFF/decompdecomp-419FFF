@@ -9,7 +9,11 @@ import re
 
 _PROTO = re.compile(r"^(\s*(?:extern\s+)?)(\w[\w ]*?[ *]+)(\w+)\(([^()]*)\);(\s*(?:/\*.*\*/)?\s*)$", re.M)
 _CAST = re.compile(r"\s*(?:const\s+|volatile\s+)*(?:unsigned\s+|signed\s+)?\w+\s*\*+\s*\)")
-_DEREF = re.compile(r"((?:^|[=(,;{!&|<>+\-~?:]|return)\s*)\*\((?!\*)", re.M)
+# what comes before a `*` that reads through an address, not one that multiplies: an operator, or a cast
+_BEFORE = r"((?:^|[=(,;{!&|<>+\-~?:]|[*/%] |return|\((?:unsigned )?(?:[suf]\d+|long|M2C_UNK\d*)\))\s*)"
+_DEREF = re.compile(_BEFORE + r"\*\((?!\*)", re.M)
+_NUMBER = re.compile(r"^\s*(?:[su](?:8|16|32)|M2C_UNK) (\w+);", re.M)
+_PARAMETER = re.compile(r"\b[su](?:8|16|32) (\w+)")
 _STACK = re.compile(r"\b(sp[0-9A-F]+|unksp[0-9A-F]+|saved_reg_\w+)\b")
 _KEYWORDS = {"return", "typedef", "else", "goto"}
 _STATEMENT = ("", ";", "{", "}", ")", "/", ":")  # what comes before a call whose result nobody uses
@@ -23,6 +27,31 @@ def _arguments(code: str, start: int) -> int:
         commas += code[i] == "," and depth == 1
         i += 1
     return commas + 1 if code[start:i - 1].strip() else 0
+
+
+def _through_addresses(body: str, numbers: set[str]) -> str:
+    """Each address the code reads through without saying of what: of a number, or of a function where it's called."""
+    done, at = "", 0
+    while m := _DEREF.search(body, at):
+        start = m.end()
+        done += body[at:m.start()] + m.group(1)
+        at = m.start() + len(m.group(1))
+        if _CAST.match(body, start):
+            done, at = done + body[at:start], start
+            continue
+        depth, end = 1, start
+        while depth and end < len(body):
+            depth += (body[end] == "(") - (body[end] == ")")
+            end += 1
+        if body[end:end + 1] == "(":
+            done += f"(*(s32 (**)())({_through_addresses(body[start:end - 1], numbers)}))"
+            at = end
+        else:
+            done, at = done + "*(s32 *)(", start
+    body = done + body[at:]
+    if numbers:
+        body = re.sub(_BEFORE + rf"\*({'|'.join(map(re.escape, sorted(numbers)))})\b(?!\()", r"\1*(s32 *)\2", body, flags=re.M)
+    return body
 
 
 def loosen(draft: str, name: str) -> str:
@@ -46,7 +75,7 @@ def loosen(draft: str, name: str) -> str:
         out = out.replace(m.group(0), f"{pre}{kind}{called}({args});{tail}")
     at = head.search(out).end()
     body = out[at:].replace("*(void *)", "*(s32 *)")
-    body = _DEREF.sub(lambda m: m.group(0) if _CAST.match(m.string, m.end()) else f"{m.group(1)}*(s32 *)(", body)
+    body = _through_addresses(body, set(_NUMBER.findall(body)) | set(_PARAMETER.findall(head.search(out).group(0))))
     unknown = [v for v in dict.fromkeys(_STACK.findall(body))
                if not re.search(rf"^\s*[\w ]+[ *]+{v}\s*(?:\[[^\]]*\])?;", out, re.M)]
     if unknown:
