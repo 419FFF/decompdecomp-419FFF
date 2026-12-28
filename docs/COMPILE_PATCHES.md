@@ -44,6 +44,9 @@ and compare with the project's ordinary tools. Every previously matched neighbor
 and an already matching function itself, must remain matched. An exact candidate
 in a completed, linked unit must also pass whole-game verification.
 
+A batch builds the unit once as it is, once for each recipe up to the first exact
+match, and once at the end: 10 builds for eight recipes.
+
 A preview restores the original source bytes and rebuilds its output in `finally`,
 even for an exact match, failed compile or comparison exception. It does not update
 match status or the best attempt, commit or share a result with a room.
@@ -53,7 +56,7 @@ in the response; `last_diff` continues to describe the last ordinary compile.
 With `apply=true`, the strictly better winner is submitted again through the normal
 keeping attempt. An exact preview is therefore not an accepted match until this
 fresh attempt succeeds. Equal scores leave the source alone. Normal project-build
-memory/time limits apply to each build; a trial also rebuilds the original unit.
+memory/time limits apply to each build.
 
 Both tools are held to the claim's compile limit, as `compile_and_diff` is (#286):
 `compile_patch` is an ordinary compile, and past the limit neither tool builds

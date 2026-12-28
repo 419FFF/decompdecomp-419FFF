@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import struct
 import time
 from types import SimpleNamespace
 
@@ -71,7 +72,8 @@ def rig(tmp_path, monkeypatch):
         percent = 100 if '+ 2' in text else 80
         return SimpleNamespace(match_percent=percent, matched=percent == 100 and not state.literals,
             unit_scores={'work': percent, 'neighbor': 40 if state.broken and '+ 2' in text else 100},
-            literals=['different data'] if state.literals and '+ 2' in text else [], render=lambda: 'synthetic diff')
+            literals=['different data'] if state.literals and '+ 2' in text else [], rows=[],
+            render=lambda: 'synthetic diff')
 
     engine._build_unit = build
     engine._build_all = build
@@ -272,6 +274,46 @@ def test_every_call_rebuilds_an_unchanged_baseline(rig):
     assert rig.state.builds == 6 and rig.state.diffs == 4
 
 
+def test_a_previews_diff_has_the_value_of_the_constant_the_target_loads(rig, monkeypatch):
+    """As compile_and_diff's has (#393): the agent saw an address where the number to write goes."""
+    from decompnet import consoles
+
+    monkeypatch.setattr(type(consoles.get('pc')), 'data_bytes', lambda self, fp, addr, length: struct.pack('<f', 0.5))
+    monkeypatch.setattr(rig.fp, 'platform', 'pc')
+    real = rig.fp.diff
+
+    def diff(*args):
+        found = real(*args)
+        found.rows = [('i', 'fld dword ptr [D_00412340]', 'fld dword ptr [x]')]
+        found.render = lambda: str(found.rows)
+        return found
+
+    monkeypatch.setattr(rig.fp, 'diff', diff)
+    edits = [{'old': '+ 1', 'new': '+ 3'}]
+    batch = [{'name': 'three', 'edits': edits}]
+    result = compile_tools.try_recipes(rig.net, rig.agent, 'test', 'work', revision(rig), batch)
+    assert result.count("target's D_00412340 = 0.5f") == 2  # the baseline's and the recipe's
+
+
+def test_a_draft_parked_in_an_if_is_judged_where_the_build_sees_it(rig, monkeypatch):
+    """The file as it stands doesn't define the function, so judging that would refuse the whole batch."""
+    rig.path.write_text('#if 0\n' + SOURCE + '#endif\nint neighbor(void) { return 4; }\n')
+    real = rig.fp.diff
+
+    def diff(*args):
+        found = real(*args)
+        if '#if 0\nint work' in rig.base.read_text():
+            found.match_percent, found.matched = None, False
+        return found
+
+    monkeypatch.setattr(rig.fp, 'diff', diff)
+    before = rig.path.read_bytes()
+    result = compile_tools.try_recipes(rig.net, rig.agent, 'test', 'work', revision(rig), recipes())
+    assert result.startswith('Baseline: 80.0%') and 'Best: two' in result
+    assert rig.state.builds == 4  # the file as it is, the draft placed, the recipe, the file put back
+    assert rig.path.read_bytes() == before
+
+
 @pytest.mark.parametrize('alias', ['target', 'outside', 'symlink', 'hardlink'])
 def test_forced_build_never_removes_original_or_aliased_files(rig, alias, tmp_path):
     if alias == 'target':
@@ -296,12 +338,12 @@ def test_forced_build_never_removes_original_or_aliased_files(rig, alias, tmp_pa
 
 
 def test_project_changes_during_preview_prevent_applying_a_winner(rig, monkeypatch):
-    real = compile_tools.preview
-    def changed(*args):
-        result = real(*args)
+    real = compile_tools._evaluate_candidate
+    def changed(*args, **kwargs):
+        result = real(*args, **kwargs)
         (rig.root / 'layout.h').write_text('changed')
         return result
-    monkeypatch.setattr(compile_tools, 'preview', changed)
+    monkeypatch.setattr(compile_tools, '_evaluate_candidate', changed)
     with pytest.raises(NetworkError, match='inputs changed'):
         compile_tools.try_recipes(rig.net, rig.agent, 'test', 'work', revision(rig), recipes(), apply=True)
     assert not rig.state.placements
@@ -676,13 +718,13 @@ def test_a_change_to_what_this_file_is_built_from_makes_the_revision_stale(rig, 
 
 def test_a_batch_is_applied_although_another_function_was_renamed_while_it_ran(rig, monkeypatch):
     _made_project(rig, 'pc', PC_FILES)
-    real = compile_tools.preview
+    real = compile_tools._evaluate_candidate
 
-    def renamed(*args):
+    def renamed(*args, **kwargs):
         (rig.root / FUNCTIONS).write_text(json.dumps(_functions(names={'func_00401200': 'UpdateTown'})))
-        return real(*args)
+        return real(*args, **kwargs)
 
-    monkeypatch.setattr(compile_tools, 'preview', renamed)
+    monkeypatch.setattr(compile_tools, '_evaluate_candidate', renamed)
     result = compile_tools.try_recipes(rig.net, rig.agent, 'test', 'work', revision(rig), recipes(), apply=True)
     assert 'Applying two' in result and rig.state.placements == [SOURCE.replace('+ 1', '+ 2')]
 

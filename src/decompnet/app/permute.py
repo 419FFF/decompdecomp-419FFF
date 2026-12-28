@@ -43,6 +43,7 @@ from . import workers
 
 log = logging.getLogger("decompdecomp")
 NEAR = 0.06  # a near miss: at most this much of the function differs (best_score <= 6% of n_insns * 100)
+NEAR_FLOOR = 200  # small functions 1-2 instructions away (100 points each) still qualify above 6%
 SECONDS = 60  # per function per turn
 MAX_TURNS = 4  # turns per function before it's left to agents (counted in the database: functions.permuted)
 CANDIDATES = 20  # near misses looked up at a time, for the workers to share
@@ -220,9 +221,10 @@ class Permuter:
     def candidates(self, proj, limit: int = CANDIDATES) -> list:
         return self.net.store.all(
             "SELECT * FROM functions WHERE project_id=? AND status='open' AND best_source IS NOT NULL "
-            "AND best_score > 0 AND best_score <= n_insns * 100 * ? AND n_insns <= ? AND permuted < ? "
-            "AND id NOT IN (SELECT function_id FROM claims) ORDER BY CAST(best_score AS REAL) / (n_insns * 100) LIMIT ?",
-            proj["id"], NEAR, MAX_INSNS, MAX_TURNS, limit)
+            "AND best_score > 0 AND best_score <= MAX(n_insns * 100 * ?, ?) AND n_insns > 0 AND n_insns <= ? "
+            "AND permuted < ? AND id NOT IN (SELECT function_id FROM claims) "
+            "ORDER BY CAST(best_score AS REAL) / (n_insns * 100) LIMIT ?",
+            proj["id"], NEAR, NEAR_FLOOR, MAX_INSNS, MAX_TURNS, limit)
 
     def _loop(self, slug: str, st: State) -> None:
         agent, _ = self.net.local_agent("permuter")
@@ -373,22 +375,47 @@ class Permuter:
                 st.holding(fn["name"], False)
                 self._let_go(agent, fn)
 
+    def _compile_rom(self, proj, fn, source: str):
+        ctx = self.net._context(proj["id"], fn["unit"])
+        result = self.net._compile(proj, ctx["header"], source, fn)
+        if not result.ok:
+            return None, None
+        cand, verdict, _ = self.net._evaluate(fn, proj, result.obj)
+        if cand is None:
+            return None, None
+        d = scoring.diff(self.net._target_obj(fn, proj), cand)
+        if verdict is not None:
+            d = scoring.DiffResult(0 if verdict else max(1, d.score), d.max_score, d.rows, verdict)
+        return d, ctx["version"]
+
     def _score(self, agent, proj, fn, source: str, best: int, fork: str | None) -> int | None:
         """A variant's score; recorded (as the function's best attempt, or its match) only when it beats `best`."""
-        with self.net.progress.judging(proj["slug"]):
-            if fork:
-                res = self.net.forks.attempt(agent, fork, fn["name"], source, keep=False, quiet=best)
-                return res.get("score")
-            ctx = self.net._context(proj["id"], fn["unit"])
-            result = self.net._compile(proj, ctx["header"], source, fn)
-            if not result.ok:
-                return None
-            cand, verdict, _ = self.net._evaluate(fn, proj, result.obj)
-            if cand is None:
-                return None
-            d = scoring.diff(self.net._target_obj(fn, proj), cand)
-            if verdict is not None:
-                d = scoring.DiffResult(0 if verdict else max(1, d.score), d.max_score, d.rows, verdict)
-            if d.score < best:
-                self.net._record(fn, agent, d.score, source, ctx["version"], matched=d.bytes_match, via="permuter")
-            return 0 if d.bytes_match else max(1, d.score)
+        if fork:
+            res = self.net.forks.attempt(agent, fork, fn["name"], source, keep=False, quiet=best)
+            return res.get("score")
+        slug = proj["slug"]
+        revision = self.net.progress.revisions.get(slug, 0)
+        d, ctx_version = self._compile_rom(proj, fn, source)
+        if d is None:
+            return None
+        if d.score < best:
+            if not self.net.progress.applying and self.net.progress.revisions.get(slug, 0) != revision:
+                raise NetworkError("Progress changed while this attempt compiled. Read the function again and "
+                                   "retry with the updated project.")
+            # Only an improving variant writes to the database: skip judging()'s two forced folder walks on
+            # discarded variants. If syncing on entry to judging() pulls an earlier edit, re-compile and re-score
+            # this one variant against the updated project inside judging() instead of dropping a valid improvement.
+            with self.net.progress.judging(slug):
+                if not self.net.progress.applying and self.net.progress.revisions.get(slug, 0) != revision:
+                    proj = self.net.project_row(slug)
+                    fn = self.net.store.one("SELECT * FROM functions WHERE id=?", fn["id"])
+                    if fn is None or fn["status"] != "open":
+                        return None
+                    if fn["best_score"] is not None:
+                        best = min(best, fn["best_score"])
+                    d, ctx_version = self._compile_rom(proj, fn, source)
+                    if d is None:
+                        return None
+                if d.score < best:
+                    self.net._record(fn, agent, d.score, source, ctx_version, matched=d.bytes_match, via="permuter")
+        return 0 if d.bytes_match else max(1, d.score)

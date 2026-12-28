@@ -1434,7 +1434,8 @@ class Network:
                        "VALUES(?,?,?,?,?,?,?,?)", (fn["id"], agent.id, score, compiled, ctx_version, source, now, via))
             db.execute("UPDATE functions SET attempts=attempts+1,last_checked=? WHERE id=?", (now, fn["id"]))
             if score is not None and best:
-                db.execute("UPDATE functions SET best_score=?, best_source=?, best_agent_id=?, "
+                # A strictly better candidate is new C to permute, even if an earlier one spent its turns.
+                db.execute("UPDATE functions SET best_score=?, best_source=?, best_agent_id=?, permuted=0, "
                            "last_improved=CASE WHEN ? < COALESCE(n_insns,0)*100 THEN ? ELSE last_improved END "
                            "WHERE id=? AND status='open' AND (best_score IS NULL OR best_score > ?)",
                            (score, source, agent.id, score, now, fn["id"], score))
