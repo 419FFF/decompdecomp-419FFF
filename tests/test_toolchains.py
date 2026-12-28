@@ -23,6 +23,23 @@ def test_compiler_family_groups_registered_builds():
     for compiler in ('DS/9.0.0', 'GC/1.3.2', 'WII/1.5'):
         assert toolchains.compiler_family(compiler) == 'metrowerks'
 
+
+@pytest.mark.parametrize("host", ["macos-arm64", "macos-x86_64"])
+def test_every_psp_compiler_installs_on_a_mac_the_gccs_through_the_linux_vm(monkeypatch, host):
+    """All 14 were Linux only: the Windows programs run through wibo's Mac build, the two GCCs in the Linux VM."""
+    from decompnet import consoles, linuxvm
+
+    monkeypatch.setattr(toolchains, "current_platform", lambda: host)
+    monkeypatch.setattr(linuxvm, "wanted", lambda: True)
+    monkeypatch.setattr(toolchains.wsl, "wanted", lambda: False)
+    packs = [toolchains.get(c.id) for c in consoles.get("psp").fixed_compilers]  # (not your own copies)
+    assert len(packs) == 14 and all(tc.supported for tc in packs)
+    assert {tc.id for tc in packs if tc.via_vm} == {"psp-gcc-1.3.1", "psp-gcc-1.7.1"}
+    for tc in packs:
+        needs = [toolchains.get(t) for t in tc.requires]
+        assert all(t.via_vm for t in needs) if tc.via_vm else tc.requires == ["wibo"] and needs[0].parts_for(host)
+
+
 # Archives _extract opens with a third-party module rather than the standard library.
 _EXTERNAL_EXTRACTORS = {".zst": "zstandard"}
 

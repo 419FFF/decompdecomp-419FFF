@@ -150,6 +150,28 @@ def test_vm_config_uses_guest_dependency_paths(vm, monkeypatch):
     assert cfg.cmd[0] == '/tools/cache/0/bin/ee-gcc' and cfg.runtime32 is None
 
 
+def test_psp_gcc_and_the_demos_link_name_their_programs_inside_the_vm(vm, monkeypatch):
+    """The PSP demo linked with psp-ld by its path on the Mac, which the VM doesn't have. SDK 1.7.1's GCC, whose
+    archive has no assembler, finds 1.3.1's in the VM too."""
+    from importlib.util import module_from_spec, spec_from_file_location
+
+    monkeypatch.setattr(toolchains, 'current_platform', lambda: 'macos-arm64')
+    monkeypatch.setattr(toolchains, 'runtime_dirs', lambda tid: (vm / tid, *(vm / t for t in toolchains.get(tid).requires)))
+    monkeypatch.setattr(linuxvm, 'prepare_tools', lambda dirs: tuple(f'/tools/cache/{d.name}' for d in dirs))
+    cfg = compiler_config(vm, {'compiler': {'toolchain': 'psp-gcc-1.7.1'}})
+    assert cfg.linux_vm and '/tools/cache/psp-gcc-1.3.1/psp/bin/' in cfg.cmd
+    ran = []
+    def run(argv, cwd, timeout, **kwargs):
+        ran.append(argv)
+        return subprocess.CompletedProcess(argv, 0, '', '')
+    monkeypatch.setattr(linuxvm, 'run', run)
+    spec = spec_from_file_location('demo_psp_build', Path(__file__).parents[1] / 'projects/demo-psp/build.py')
+    demo = module_from_spec(spec)
+    spec.loader.exec_module(demo)
+    demo.link(vm, ['main.o'], 'demo.elf')
+    assert [argv[0] for argv in ran] == ['/tools/cache/psp-gcc-1.3.1/bin/psp-ld']
+
+
 def test_vm_transfers_headers_and_only_requested_outputs(vm, monkeypatch):
     (vm / 'header ü.h').write_text('#define VALUE 7')
     def invoke(argv, payload, timeout, name, check_cancel):

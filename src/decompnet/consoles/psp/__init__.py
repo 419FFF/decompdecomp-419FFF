@@ -73,8 +73,9 @@ class PlayStationPortable(Console):
     # modules, each laid out after the last (modules.py), up to the end of the 256 MB the main program's jumps reach
     ram = (0x08800000, 0x10000000)
     demo = "demo-psp"
-    # (1.7.1: the compiler a program without a note gets, as the demo is; binutils-mips: the export's)
-    demo_tools = ("psp-gcc-1.3.1", "psp-gcc-1.7.1", "binutils-mips")
+    # (1.7.1: the compiler a program without a note gets, as the demo is; binutils-mips: the export's;
+    # m2c: its drafts tell the import that 1.3.1 built the demo, not 1.7.1)
+    demo_tools = ("psp-gcc-1.3.1", "psp-gcc-1.7.1", "binutils-mips", "m2c")
     own_features = frozenset({EXPORT})
     splat_platform = "psp"
     as_flags = ("-EL", "-march=mips2", "-mabi=eabi")  # GNU as knows no Allegrex: its own instructions are words

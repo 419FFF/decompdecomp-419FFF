@@ -17,6 +17,7 @@ from elftools.elf.elffile import ELFFile
 
 from decompnet import toolchains
 from decompnet.app.engine import RomNetwork
+from decompnet.consoles.psp import PSP
 from decompnet.forks import csource
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -35,8 +36,8 @@ DEMOS = {
 
 def _ready(platform: str) -> bool:
     _, _, tc, _ = DEMOS[platform]
-    return (toolchains.installed(tc) is not None and toolchains.installed("binutils-mips") is not None
-            and shutil.which("ld.lld") is not None)
+    needs = PSP.demo_tools if platform == "psp" else (tc, "binutils-mips")
+    return all(toolchains.installed(t) is not None for t in needs) and shutil.which("ld.lld") is not None
 
 
 # the demo's C that doesn't match on a platform as it is: PSP GCC schedules entity_spawn's call of entity_default_hp
@@ -88,7 +89,7 @@ def matched(platform: str, skip: tuple[str, ...] = ()) -> list[str]:
 @pytest.mark.parametrize("platform", ["n64", "ps2", "psp"])
 def test_export_rebuilds_the_game(tmp_path, platform):
     if not _ready(platform):
-        pytest.skip(f"needs the {platform} toolchain and binutils-mips")
+        pytest.skip(f"needs the {platform} demo's tools and ld.lld")
     net, slug = _decompile(tmp_path, platform)
     out = net.export_rom(slug, log=lambda *_: None)
     assert out["identical"], out["log"]
@@ -123,7 +124,7 @@ def test_branches_into_another_function_and_data_named_by_its_address_link(tmp_p
     data by its address (D_088EA738) where the symbol has another name. Neither linked. On the PSP demo: a function
     split between a branch and its target, and a match that names g_entities by its address."""
     if not _ready("psp"):
-        pytest.skip("needs the psp toolchain and binutils-mips")
+        pytest.skip("needs the psp demo's tools and ld.lld")
     net, slug = _decompile(tmp_path, "psp", skip=("count_alive_entities",))
     agent, _ = net.local_agent("agent")
     pid = net.project_row(slug)["id"]

@@ -299,8 +299,9 @@ once before importing a game that needs one.
 `curl -fsSL https://decompdecomp.xyz/install.sh | bash -s -- --source branch:main` until a Mac-capable
 release is tagged. The installer creates `~/Applications/decompdecomp.app`; the app uses a native Cocoa/WebKit
 window and Finder file dialogs. On Apple Silicon, the pinned Intel KMC compiler and binutils need Rosetta 2: run
-`softwareupdate --install-rosetta` and accept Apple's license if you agree. PS1/PS2 period compilers are Linux-only,
-and there is no macOS menu bar tray icon yet. Running `decomp` reopens the window while helpers continue.
+`softwareupdate --install-rosetta` and accept Apple's license if you agree. Sony's PS2 and
+PSP GCCs run in an optional local Linux VM ([setup](linux-compiler-vm.md)); some PS1 compilers are Linux-only, and
+there is no macOS menu bar tray icon yet. Running `decomp` reopens the window while helpers continue.
 
 **Its window and the tray.** decompdecomp opens in a window of its own. Linux uses GTK and WebKitGTK from your
 system, macOS uses Cocoa and WebKit, and Windows uses WebView2. Only that window can open the app: its address
