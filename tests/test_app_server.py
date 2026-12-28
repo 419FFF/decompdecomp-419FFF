@@ -16,7 +16,7 @@ from starlette.testclient import TestClient
 from decompnet import agents as kinds
 from decompnet import toolchains
 from decompnet.agents import api
-from decompnet.app import agents, window
+from decompnet.app import agents, collab, window
 from decompnet.app.engine import RomNetwork
 from decompnet.app.server import build
 
@@ -183,6 +183,323 @@ def test_a_project_remembers_which_functions_helpers_take_first(app):
     assert cleared.status_code == 200 and cleared.json()["claim_order"] == ""
     assert net.claim_order(slug) == ""
     net.remove_project(slug)
+
+
+def test_the_server_answers_while_saved_helpers_wait_for_project_sync(tmp_path, monkeypatch):
+    entered, release, finished = threading.Event(), threading.Event(), threading.Event()
+    caller = threading.current_thread()
+
+    def resume(manager):
+        assert threading.current_thread() is not caller
+        entered.set()
+        try:
+            assert release.wait(10)
+        finally:
+            finished.set()
+
+    monkeypatch.setattr(agents.Manager, "resume", resume)
+    home = tmp_path / ".decomp"
+    home.mkdir()
+    net = RomNetwork(home / "decomp.db", tmp_path)
+    try:
+        mcp, _, security, _ = build(net, home, PORT, SECRET)
+        assert entered.wait(5)
+        client = TestClient(mcp.streamable_http_app(transport_security=security, host="127.0.0.1"),
+                            base_url=f"http://127.0.0.1:{PORT}", headers=WINDOW)
+        assert client.get("/health").status_code == 200
+        assert client.get("/").status_code == 200
+        assert not finished.is_set()
+    finally:
+        release.set()
+        assert finished.wait(5)
+
+
+def test_shutdown_prevents_background_startup_from_launching_helpers(tmp_path, monkeypatch):
+    net = RomNetwork(tmp_path / "decomp.db", tmp_path)
+    manager = agents.Manager(net, tmp_path, "http://127.0.0.1:6499/mcp")
+    manager.sessions["1"] = agents.Session("1", "api", "helper", "game", "helper", {},
+                                          state="stopped", stopped_by=agents.BY_QUIT)
+    monkeypatch.setattr(net, "project_row", lambda slug: None)
+    monkeypatch.setattr(manager, "_prepare", lambda slug: setattr(manager, "_down", True))
+    monkeypatch.setattr(manager, "_launch", lambda session: pytest.fail("shutdown helper was launched"))
+    assert manager.resume() == []
+
+
+def test_start_refuses_when_shutdown_begins_during_preparation(tmp_path, monkeypatch):
+    net = RomNetwork(tmp_path / "decomp.db", tmp_path)
+    manager = agents.Manager(net, tmp_path, "http://127.0.0.1:6499/mcp")
+    monkeypatch.setattr(manager, "_prepare", lambda slug: manager.shutdown())
+    with pytest.raises(ValueError, match="is quitting"):
+        manager.start("api", "game")
+    assert manager.sessions == {}
+
+
+def test_resume_skips_a_helper_whose_name_was_taken_while_waiting(tmp_path, monkeypatch):
+    """A helper waiting in resume() must not launch under a name another game's helper already took, or
+    local_agent() would replace the live helper's API token."""
+    from .test_loading import tiny_game
+
+    net = RomNetwork(tmp_path / "decomp.db", tmp_path)
+    tiny_game(net, "game-a")
+    tiny_game(net, "game-b")
+    manager = agents.Manager(net, tmp_path, "http://127.0.0.1:6499/mcp")
+    waiting = manager._record("game-a", "claude", "claude-opus-1", "claude-opus-1", {"model": "opus"})
+    waiting.state, waiting.stopped_by = "stopped", agents.BY_QUIT
+    manager._save(waiting)
+
+    entered, release, token_ready = threading.Event(), threading.Event(), threading.Event()
+    tokens: dict[str, str] = {}
+    real_project_row = net.project_row
+
+    def project_row(slug, *, sync=True):
+        if slug == "game-a" and threading.current_thread().name == "resume-race":
+            entered.set()
+            assert release.wait(5)
+        return real_project_row(slug, sync=sync)
+
+    def run_helper(session):
+        _, token = net.local_agent(session.agent_name)
+        tokens[session.id] = token
+        token_ready.set()
+        session.stop.wait(5)
+
+    monkeypatch.setattr(net, "project_row", project_row)
+    monkeypatch.setattr(manager, "_prepare", lambda slug: None)
+    monkeypatch.setattr(manager, "_run", run_helper)
+
+    resumed: list[str] = []
+    worker = threading.Thread(target=lambda: resumed.extend(manager.resume()), name="resume-race")
+    worker.start()
+    try:
+        assert entered.wait(5)
+        (live_id,) = manager.start("claude", "game-b", 1, {"model": "opus"})
+        live = manager.sessions[live_id]
+        assert live.agent_name == "claude-opus-1"
+        assert token_ready.wait(5)
+        release.set()
+        worker.join(5)
+        assert not worker.is_alive()
+        assert resumed == []
+        assert waiting.state == "stopped" and waiting.stopped_by == agents.BY_ITSELF
+        assert "claude-opus-1" in waiting.why and "another game" in waiting.why
+        row = net.store.one("SELECT state, stopped_by, why FROM helpers WHERE id=?", int(waiting.id))
+        assert row["state"] == "stopped" and row["stopped_by"] == agents.BY_ITSELF and row["why"] == waiting.why
+        assert live.state in agents.LIVE
+        assert net.authenticate(tokens[live_id]).name == "claude-opus-1"
+    finally:
+        release.set()
+        manager.shutdown()
+        worker.join(5)
+
+
+def test_resume_logs_unexpected_error_and_continues_to_healthy_projects(tmp_path, monkeypatch, caplog):
+    """An unexpected failure (such as a locked database) while resuming one project must be logged and must not
+    leave healthy projects' helpers stopped."""
+    import sqlite3
+
+    net = RomNetwork(tmp_path / "decomp.db", tmp_path)
+    manager = agents.Manager(net, tmp_path, "http://127.0.0.1:6499/mcp")
+    broken = agents.Session("1", "api", "broken-1", "locked-game", "broken-1", {},
+                            state="stopped", stopped_by=agents.BY_QUIT)
+    healthy = agents.Session("2", "api", "healthy-1", "healthy-game", "healthy-1", {},
+                             state="stopped", stopped_by=agents.BY_QUIT)
+    manager.sessions.update({broken.id: broken, healthy.id: healthy})
+    launched = []
+
+    def project_row(slug, *, sync=True):
+        if slug == "locked-game":
+            raise sqlite3.OperationalError("database is locked")
+
+    def launch(session):
+        session.state = "starting"
+        launched.append(session.id)
+
+    monkeypatch.setattr(net, "project_row", project_row)
+    monkeypatch.setattr(manager, "_prepare", lambda slug: None)
+    monkeypatch.setattr(manager, "_launch", launch)
+    with caplog.at_level(logging.ERROR, logger="decompdecomp"):
+        resumed = manager.resume()
+    assert resumed == ["2"] and launched == ["2"]
+    assert broken.state == "stopped" and broken.stopped_by == agents.BY_QUIT
+    assert any("broken-1" in r.message and "locked-game" in r.message for r in caplog.records)
+    assert any(r.exc_info and isinstance(r.exc_info[1], sqlite3.OperationalError) for r in caplog.records)
+
+
+def test_restore_links_links_rooms_without_folder_sync(tmp_path, monkeypatch):
+    """Restoring rooms at startup must not trigger progress-folder sync in link_project, Link.__init__, or
+    fork_slug."""
+    from .test_loading import tiny_game
+
+    net = RomNetwork(tmp_path / "decomp.db", tmp_path)
+    tiny_game(net, "room-rom")
+    for slug, kind in (("room-rom", "rom"), ("room-fork", "fork")):
+        root = tmp_path / slug
+        root.mkdir()
+        link = {"url": "http://room.test", "room": slug, "token": f"tok-{slug}", "member": "alex"}
+        if kind == "rom":
+            cfg = json.loads(net.store.one("SELECT config FROM projects WHERE slug=?", slug)["config"])
+            cfg["link"] = link
+            with net.store.tx() as db:
+                db.execute("UPDATE projects SET root=?, config=? WHERE slug=?", (str(root), json.dumps(cfg), slug))
+        else:
+            with net.store.tx() as db:
+                db.execute("INSERT INTO projects(slug, name, root, arch, config) VALUES(?,?,?,?,?)",
+                           (slug, slug, str(root), "ppc", json.dumps({"kind": "fork", "link": link})))
+    assert net.project_missing(net.store.one("SELECT * FROM projects WHERE slug='room-rom'")) is None
+
+    started = []
+    monkeypatch.setattr(collab.Link, "run", lambda self, every=2.0: started.append(self.slug))
+    monkeypatch.setattr(net.progress, "sync", lambda slug, **kw: pytest.fail(f"restore_links synced {slug}"))
+
+    net.restore_links()
+    assert set(net.links) == {"room-rom", "room-fork"}
+    assert started == ["room-rom", "room-fork"]
+    assert net.links["room-rom"].fork is False and net.links["room-fork"].fork is True
+
+
+def test_server_restores_room_links_before_answering_and_leaving_sticks(tmp_path, monkeypatch):
+    """Rooms are linked before the server answers without waiting on folder sync, so _link() works right away and
+    leaving a room notifies the host and is never undone."""
+    from .test_loading import tiny_game
+
+    home = tmp_path / ".decomp"
+    home.mkdir()
+    net = RomNetwork(home / "decomp.db", tmp_path)
+    for slug in ("room-a", "room-b"):
+        tiny_game(net, slug)
+        root = tmp_path / slug
+        root.mkdir()
+        cfg = json.loads(net.store.one("SELECT config FROM projects WHERE slug=?", slug)["config"])
+        cfg["link"] = {"url": "http://room.test", "room": slug, "token": f"tok-{slug}", "member": "alex"}
+        with net.store.tx() as db:
+            db.execute("UPDATE projects SET root=?, config=? WHERE slug=?", (str(root), json.dumps(cfg), slug))
+
+    caller = threading.current_thread()
+    main_syncs = []
+    real_sync = net.progress.sync
+
+    def spy_sync(slug, **kw):
+        if threading.current_thread() is caller:
+            main_syncs.append(slug)
+        return real_sync(slug, **kw)
+
+    entered, release, finished = threading.Event(), threading.Event(), threading.Event()
+
+    def resume(manager):
+        entered.set()
+        try:
+            assert release.wait(10)
+        finally:
+            finished.set()
+
+    monkeypatch.setattr(net.progress, "sync", spy_sync)
+    monkeypatch.setattr(collab.Link, "run", lambda self, every=2.0: None)
+    monkeypatch.setattr(agents.Manager, "resume", resume)
+
+    manager = None
+    try:
+        mcp, manager, security, _ = build(net, home, PORT, SECRET)
+        assert main_syncs == []
+        assert set(net.links) == {"room-a", "room-b"}
+        assert net._link("room-a") is net.links["room-a"]
+        assert entered.wait(5)
+
+        left = []
+        net.links["room-b"]._req = lambda method, path, data=None: left.append((method, path, data)) or {}
+        client = TestClient(mcp.streamable_http_app(transport_security=security, host="127.0.0.1"),
+                            base_url=f"http://127.0.0.1:{PORT}", headers=WINDOW)
+        response = client.post("/api/collab/leave", headers={"X-Decomp": "1"}, json={"slug": "room-b"})
+        assert response.status_code == 200, response.text
+        assert left == [("POST", "/collab/leave", {})]
+        assert "room-b" not in net.links
+        assert "link" not in json.loads(net.store.one("SELECT config FROM projects WHERE slug='room-b'")["config"])
+
+        release.set()
+        assert finished.wait(5)
+        assert "room-b" not in net.links
+        assert "link" not in json.loads(net.store.one("SELECT config FROM projects WHERE slug='room-b'")["config"])
+        assert "room-a" in net.links
+    finally:
+        release.set()
+        if manager is not None:
+            manager.shutdown()
+        finished.wait(5)
+
+
+def test_resume_does_project_sync_outside_manager_lock_and_launches_under_it(tmp_path, monkeypatch):
+    net = RomNetwork(tmp_path / "decomp.db", tmp_path)
+    manager = agents.Manager(net, tmp_path, "http://127.0.0.1:6499/mcp")
+    session = agents.Session("1", "api", "helper", "game", "helper", {},
+                             state="stopped", stopped_by=agents.BY_QUIT)
+    manager.sessions[session.id] = session
+    entered, release, launched = threading.Event(), threading.Event(), threading.Event()
+
+    def project_row(slug):
+        entered.set()
+        assert release.wait(5)
+
+    def launch(s):
+        acquired = threading.Event()
+
+        def probe_lock():
+            with manager._lock:
+                acquired.set()
+
+        probe = threading.Thread(target=probe_lock)
+        probe.start()
+        probe.join(0.1)
+        assert not acquired.is_set()
+        launched.set()
+
+    monkeypatch.setattr(net, "project_row", project_row)
+    monkeypatch.setattr(manager, "_prepare", lambda slug: None)
+    monkeypatch.setattr(manager, "_launch", launch)
+    worker = threading.Thread(target=manager.resume)
+    worker.start()
+    try:
+        assert entered.wait(5)
+        # A state request takes the same lock and must stay responsive during project synchronization.
+        state_ready = threading.Event()
+        state = threading.Thread(target=lambda: (manager.detected(), state_ready.set()))
+        state.start()
+        assert state_ready.wait(1)
+        state.join(1)
+    finally:
+        release.set()
+        worker.join(5)
+    assert not worker.is_alive()
+    assert launched.is_set()
+
+
+def test_stopping_project_cancels_helpers_waiting_to_resume(tmp_path, monkeypatch):
+    net = RomNetwork(tmp_path / "decomp.db", tmp_path)
+    manager = agents.Manager(net, tmp_path, "http://127.0.0.1:6499/mcp")
+    sessions = [agents.Session(str(i), "api", f"helper{i}", "game", f"helper{i}", {},
+                               state="stopped", stopped_by=agents.BY_QUIT) for i in (1, 2)]
+    manager.sessions.update({session.id: session for session in sessions})
+    entered, release = threading.Event(), threading.Event()
+    launched = []
+
+    def project_row(slug):
+        if threading.current_thread().name == "resume-test":
+            entered.set()
+            assert release.wait(5)
+
+    monkeypatch.setattr(net, "project_row", project_row)
+    monkeypatch.setattr(manager, "_prepare", lambda slug: None)
+    monkeypatch.setattr(manager, "_launch", lambda session: launched.append(session.id))
+    monkeypatch.setattr(manager, "options_now", lambda kind, options: options)
+    worker = threading.Thread(target=manager.resume, name="resume-test")
+    worker.start()
+    try:
+        assert entered.wait(5)
+        manager.stop_project("game")
+    finally:
+        release.set()
+        worker.join(5)
+    assert not worker.is_alive()
+    assert launched == []
+    assert all(session.stopped_by == agents.BY_YOU for session in sessions)
 
 
 def test_on_windows_it_stops_updating_and_shows_the_way_back_to_1_0_2(tmp_path, monkeypatch):

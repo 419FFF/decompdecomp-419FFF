@@ -685,6 +685,8 @@ class Manager:
         ids = []
         self._prepare(slug)
         with self._lock:
+            if self._down:
+                raise ValueError("decompdecomp is quitting")
             for _ in range(max(1, min(int(count), MAX_AT_ONCE))):
                 model = name_model
                 if options.get("effort") and "#" not in model:  # an effort is a record of its own, as with the others
@@ -718,6 +720,8 @@ class Manager:
     def restart(self, sid: str) -> None:
         """Start a stopped or paused helper again, by hand."""
         with self._lock:
+            if self._down:
+                raise ValueError("decompdecomp is quitting")
             s = self.sessions.get(sid)
             if s is None:
                 raise ValueError("no such helper")
@@ -738,22 +742,44 @@ class Manager:
         """Helpers the app stopped by quitting carry on, as their options are now (options_now)."""
         ids = []
         with self._lock:
-            for s in list(self.sessions.values()):
-                if s.state != "stopped" or s.stopped_by != BY_QUIT:
+            sessions = list(self.sessions.values())
+        for s in sessions:
+            with self._lock:
+                if self._down:
+                    break
+                if self.sessions.get(s.id) is not s or s.state != "stopped" or s.stopped_by != BY_QUIT:
                     continue
+            try:
                 try:
                     self.net.project_row(s.slug)
                 except NetworkError:
                     continue
                 options = self.options_now(s.kind, dict(s.options))
                 if options is None:
-                    s.stopped_by, s.why = BY_ITSELF, "its account or API endpoint was removed"
-                    self._save(s)
+                    with self._lock:
+                        if not self._down and self.sessions.get(s.id) is s \
+                                and s.state == "stopped" and s.stopped_by == BY_QUIT:
+                            s.stopped_by, s.why = BY_ITSELF, "its account or API endpoint was removed"
+                            self._save(s)
                     continue
-                s.options = options
                 self._prepare(s.slug)
-                self._launch(s)
-                ids.append(s.id)
+                with self._lock:
+                    # Project sync and preparation can take a while. stop(), restart(), start(), or shutdown may have
+                    # changed this session or taken its agent name while they ran; only launch one still eligible.
+                    if self._down:
+                        break
+                    if self.sessions.get(s.id) is not s or s.state != "stopped" or s.stopped_by != BY_QUIT:
+                        continue
+                    if s.agent_name in self._taken():
+                        s.stopped_by = BY_ITSELF
+                        s.why = f"{s.agent_name} works on another game right now: start a new helper instead"
+                        self._save(s)
+                        continue
+                    s.options = options
+                    self._launch(s)
+                    ids.append(s.id)
+            except Exception:  # one failing project must not keep the remaining helpers stopped
+                log.exception("could not resume helper %s (%s)", s.agent_name, s.slug)
         return ids
 
     def _prepare(self, slug: str) -> None:
@@ -799,6 +825,9 @@ class Manager:
         and they carry on when it starts again). Its function is free at once, not when its thread notices (an API
         helper waits on its model meanwhile, and its claim showed up as a "connected agent")."""
         by = BY_QUIT if sid is None else by
+        if sid is None:
+            with self._lock:
+                self._down = True
         for s in list(self.sessions.values()):
             if sid not in (None, s.id):
                 continue
@@ -811,12 +840,15 @@ class Manager:
                     s.state, s.stopped_by, s.until, s.todo = "stopped", by, None, ""
                     s.why = {BY_YOU: "stopped by you", BY_QUIT: "decompdecomp closed while it worked"}.get(by, s.why)
                     self._save(s)
+                elif sid is not None and s.state == "stopped" and s.stopped_by == BY_QUIT:
+                    s.stopped_by, s.why = by, "stopped by you"
+                    self._save(s)
             self._release(s)
 
     def stop_project(self, slug: str) -> None:
         """Stop every helper working on one project (by the user)."""
         for s in list(self.sessions.values()):
-            if s.slug == slug and s.state in LIVE:
+            if s.slug == slug and (s.state in LIVE or s.state == "stopped" and s.stopped_by == BY_QUIT):
                 self.stop(s.id)
 
     def remove(self, sid: str) -> None:
@@ -896,9 +928,10 @@ class Manager:
         """The app quits: every helper stops (they carry on when the app starts again), each with its whole process
         group, and so does anything a helper started that left its group (an `opencode serve` service): nothing the
         app started keeps running, or spending, after it. Waits up to STOP_GRACE seconds for them to end."""
-        if self._down:
-            return
-        self._down = True
+        with self._lock:
+            if self._down:
+                return
+            self._down = True
         processes = [s.proc for s in list(self.sessions.values())]  # retain Windows handles until _end_groups returns
         groups = {proc.pid for proc in processes if proc is not None and proc.poll() is None}
         self.stop()

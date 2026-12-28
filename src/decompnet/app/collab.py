@@ -648,10 +648,11 @@ def _queued_saved_progress(net, proj, info: dict, room: str, url: str) -> tuple[
 class Link:
     """The guest's connection to a host's room."""
 
-    def __init__(self, net, slug: str, url: str, room: str, token: str, member: str, client: httpx.Client | None = None):
+    def __init__(self, net, slug: str, url: str, room: str, token: str, member: str, client: httpx.Client | None = None,
+                 *, sync: bool = True):
         self.net, self.slug, self.url, self.room, self.token, self.member = net, slug, url.rstrip("/"), room, token, member
         self.client = client or httpx.Client(timeout=httpx.Timeout(60, connect=15))
-        proj = net.project_row(slug)
+        proj = net.project_row(slug) if sync else net.project_row(slug, sync=False)
         try:
             self.project_id = proj["id"]
         except (KeyError, IndexError, TypeError):
@@ -673,7 +674,7 @@ class Link:
         self._stop = threading.Event()
         self._lock = threading.Lock()
         self._saved_progress_lock = threading.RLock()
-        self.fork = bool(net.fork_slug(slug))  # a git source tree: follows the host's commits (forkroom.py)
+        self.fork = bool(net.fork_slug(slug) if sync else net.fork_slug(slug, sync=False))  # a git source tree: follows the host's commits (forkroom.py)
         self.head = info.get("head", "")
 
     # -- transport

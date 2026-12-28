@@ -144,8 +144,8 @@ class Core(Network):
         """The project's console (consoles/): what the engine asks, instead of comparing platform names."""
         return consoles.of(self.cfg(proj))
 
-    def project_row(self, slug: str):
-        return self._project(slug)
+    def project_row(self, slug: str, *, sync: bool = True):
+        return self._project(slug) if sync else self._project(slug, sync=False)
 
     def recheck(self, slug: str, log=print, only_if_updated: bool = False) -> str | None:
         """Look at a project again with what this version of decompdecomp knows: its console's work for projects made
@@ -175,10 +175,10 @@ class Core(Network):
             self._event(db, row["id"], None, "analysis", f"decompdecomp {__version__}: {said}")
         return said
 
-    def fork_slug(self, project: str | None) -> str | None:
+    def fork_slug(self, project: str | None, *, sync: bool = True) -> str | None:
         """The slug when `project` is a fork of a public decomp, else None."""
         try:
-            proj = self._project(project)
+            proj = self._project(project) if sync else self._project(project, sync=False)
         except NetworkError:
             return None
         return proj["slug"] if self.cfg(proj).get("kind") == "fork" else None

@@ -15,10 +15,10 @@ from ...rom.symbols import AUTO_NAME, Symbol
 
 
 class RoomMixin:
-    def link_project(self, slug: str, info: dict, client=None, start: bool = True):
+    def link_project(self, slug: str, info: dict, client=None, start: bool = True, *, sync: bool = True):
         from ..collab import Link
 
-        proj = self._project(slug)
+        proj = self._project(slug) if sync else self._project(slug, sync=False)
         cfg = json.loads(proj["config"])  # a copy of its own: changed below
         old_link = cfg.get("link") or {}
         same_room = old_link.get("room") == info.get("room") and (
@@ -31,7 +31,7 @@ class RoomMixin:
         cfg["link"] = info
         with self.store.tx() as db:
             db.execute("UPDATE projects SET config=? WHERE id=?", (json.dumps(cfg), proj["id"]))
-        link = Link(self, slug, info["url"], info["room"], info["token"], info["member"], client=client)
+        link = Link(self, slug, info["url"], info["room"], info["token"], info["member"], client=client, sync=sync)
         self.links[slug] = link
         if start:
             link.run()
@@ -41,7 +41,7 @@ class RoomMixin:
         for p in self.store.all("SELECT slug, config FROM projects"):
             info = json.loads(p["config"]).get("link")
             if info and p["slug"] not in self.links:
-                self.link_project(p["slug"], info)
+                self.link_project(p["slug"], info, sync=False)
 
     def unlink(self, slug: str) -> None:
         link = self.links.pop(slug, None)
