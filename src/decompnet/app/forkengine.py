@@ -4549,8 +4549,9 @@ class ForkEngine:
             current = (fp.root / unit.source).read_text(errors="replace", encoding="utf-8")
         except OSError:
             current = ""
-        made = drafts.self_contained(text, span, current)
-        if (fp.root / "prodg.json").exists():
+        alone = (fp.root / "prodg.json").exists()  # (app/prodg.py: compiled by itself, without what its file declares)
+        made = drafts.self_contained(text, span, "" if alone else current)
+        if alone:
             symbol = meta.get("symbol") or fn["name"]
             made = prodg.tell(made, symbol, prodg.far_data(fp.root))
             yield "", "/* machine draft (m2c), tried by autopilot */\n" + made

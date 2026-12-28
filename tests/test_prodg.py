@@ -213,3 +213,20 @@ def test_a_draft_that_would_not_compile_is_loosened():
         "    g(1);\n    k(2);\n    if (h(3) != 0) {\n        *(s32 *)(arg0 + 4) = 1;\n    }\n"
         "    *(s16 *)(arg0 + 8) = sp10;\n    return *(s32 *)0xCC006000;\n}\n")
     assert prodg.loosen("s32 other;\n", "f") == "s32 other;\n"
+
+
+@pytest.mark.parametrize("alone", [True, False])
+def test_a_draft_compiled_by_itself_brings_what_its_file_declares(monkeypatch, tmp_path, alone):
+    (tmp_path / "a.c").write_text("extern s32 count;\n")
+    if alone:
+        (tmp_path / "prodg.json").write_text("{}")
+    text = "extern s32 count;\n\nvoid f(void) {\n    count = 1;\n}\n"
+    monkeypatch.setattr("decompnet.app.forkengine.drafts.draft", lambda *a, **k: text)
+    monkeypatch.setattr("decompnet.app.forkengine.transfer.drafts", lambda *a: [])
+    monkeypatch.setattr("decompnet.app.forkengine.transfer.lookalikes", lambda *a: [])
+    engine = SimpleNamespace(_meta=lambda fn: {}, _names=lambda meta, fn: ["f"],
+                             _find=lambda code, names: ("f", (code.index("void f"), len(code))))
+    fp = SimpleNamespace(root=tmp_path, needs=lambda version: {})
+    unit = SimpleNamespace(scratch=None, name="a", source="a.c")
+    made = [code for _, code in ForkEngine._autopilot_drafts(engine, None, fp, {"platform": "gc"}, {"name": "f"}, unit)]
+    assert made and all(("extern s32 count;" in code) is alone for code in made)
