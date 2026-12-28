@@ -17,7 +17,7 @@ import re
 import subprocess
 from pathlib import Path
 
-from .. import buildqueue
+from .. import buildqueue, looser
 from ..forks import elfrefs, objdiff, onefunction
 from ..forks.project import ForkError
 
@@ -246,50 +246,8 @@ def tell(draft: str, name: str, far) -> str:
     return draft
 
 
-_PROTO = re.compile(r"^(\s*(?:extern\s+)?)(\w[\w ]*?[ *]+)(\w+)\(([^()]*)\);(\s*(?:/\*.*\*/)?\s*)$", re.M)
-_CAST = re.compile(r"\s*(?:const\s+|volatile\s+)*(?:unsigned\s+|signed\s+)?\w+\s*\*+\s*\)")
-_DEREF = re.compile(r"((?:^|[=(,;{!&|<>+\-~?:]|return)\s*)\*\((?!\*)", re.M)
-_STACK = re.compile(r"\b(sp[0-9A-F]+|unksp[0-9A-F]+|saved_reg_\w+)\b")
-_KEYWORDS = {"return", "typedef", "else", "goto"}
-_STATEMENT = ("", ";", "{", "}", ")", "/", ":")  # what comes before a call whose result nobody uses
-
-
-def _arguments(code: str, start: int) -> int:
-    """How many arguments a call has, from just after its opening bracket."""
-    depth, commas, i = 1, 0, start
-    while depth and i < len(code):
-        depth += (code[i] in "([{") - (code[i] in ")]}")
-        commas += code[i] == "," and depth == 1
-        i += 1
-    return commas + 1 if code[start:i - 1].strip() else 0
-
-
 def loosen(draft: str, name: str) -> str:
-    """A machine draft made to compile where m2c's own doesn't, for GCC and CodeWarrior alike: a function it calls with
-    another number of arguments than it declares takes any, one whose result it uses returns something, a number it
-    reads through is an address, the stack it names is declared, and pointers convert as freely as m2c thinks they do.
-    More than half the drafts that had never compiled do with this."""
-    head = re.compile(rf"\b{re.escape(name)}\s*\([^;{{]*\)\s*\{{")
-    if not head.search(draft):
-        return draft
-    out = draft
-    for m in _PROTO.finditer(draft):
-        pre, kind, called, args, tail = m.groups()
-        if called == name or kind.split()[0] in _KEYWORDS:
-            continue
-        rest = draft[:m.start()] + " " * (m.end() - m.start()) + draft[m.end():]
-        calls = list(re.finditer(rf"(\S?)\s*\b{called}\s*\(", rest))
-        declared = 0 if args.strip() in ("", "void") else args.count(",") + 1
-        if any(_arguments(rest, c.end()) != declared for c in calls):
-            args = ""
-        if kind.strip() == "void" and any(c.group(1) not in _STATEMENT for c in calls):
-            kind = "s32 "
-        out = out.replace(m.group(0), f"{pre}{kind}{called}({args});{tail}")
-    at = head.search(out).end()
-    body = out[at:].replace("*(void *)", "*(s32 *)")
-    body = _DEREF.sub(lambda m: m.group(0) if _CAST.match(m.string, m.end()) else f"{m.group(1)}*(s32 *)(", body)
-    unknown = [v for v in dict.fromkeys(_STACK.findall(body))
-               if not re.search(rf"^\s*[\w ]+[ *]+{v}\s*(?:\[[^\]]*\])?;", out, re.M)]
-    if unknown:
-        body = "\n" + "".join(f"    s32 {v};\n" for v in unknown) + body.lstrip("\n")
-    return "#pragma mpwc_relax on\n" + re.sub(r"\bvoid \*(?=\s*\w+\s*[;,)=(])", "s8 *", out[:at] + body)
+    """A machine draft made to compile where m2c's own doesn't (looser.py), for GCC and CodeWarrior alike: here
+    pointers convert as freely as m2c thinks they do. More than half the drafts that had never compiled do with this."""
+    loose = looser.loosen(draft, name)
+    return loose if loose == draft else "#pragma mpwc_relax on\n" + loose

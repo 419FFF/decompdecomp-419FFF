@@ -9,7 +9,7 @@ import logging
 import threading
 import time
 
-from ... import scoring, seeds, toolchains
+from ... import looser, scoring, seeds, toolchains
 from ...network import Agent, NetworkError
 from ...project import compiler_for, unknown_compiler_message
 
@@ -184,6 +184,25 @@ class AutopilotMixin:
             with self.store.tx() as db:
                 db.execute("DELETE FROM claims WHERE function_id=? AND agent_id=?", (fn["id"], agent.id))
 
+    def _judge_draft(self, agent, proj, fn, ctx, toolchain: str, own: dict, draft: str) -> str:
+        # (its compiler named in it: the same draft is worth judging again with another compiler)
+        source = (f"/* machine draft (m2c) for {toolchain} {' '.join(own.get('flags', []))}, tried by autopilot */\n"
+                  f"{seeds.M2C_MACROS}\n{draft}\n")
+        if self.store.one("SELECT 1 FROM attempts WHERE function_id=? AND agent_id=? AND context_version=? "
+                          "AND source=?", fn["id"], agent.id, ctx["version"], source):
+            return "skip"
+        result = self._compile(proj, ctx["header"], source, fn)
+        if not result.ok:
+            return "fail"
+        cand, verdict, _ = self._evaluate(fn, proj, result.obj)
+        if cand is None:
+            return "fail"
+        d = scoring.diff(self._target_obj(fn, proj), cand)
+        if verdict is not None:
+            d = scoring.DiffResult(0 if verdict else max(1, d.score), d.max_score, d.rows, verdict)
+        self._record(fn, agent, d.score, source, ctx["version"], matched=d.bytes_match)
+        return "match" if d.bytes_match else "near" if d.percent >= 90 else "far"
+
     def _autopilot_one(self, agent, proj, fid: int) -> str:
         """match | near | far | fail | skip, for one function's draft. A draft autopilot already judged with the same
         header is skipped: autopilot tries a function again when its draft changed (the background drafter asks it
@@ -206,23 +225,14 @@ class AutopilotMixin:
                                                 data_asm, valid=True)
                 if not draft:
                     return "fail"
-                # (its compiler named in it: the same draft is worth judging again with another compiler)
-                source = (f"/* machine draft (m2c) for {toolchain} {' '.join(own.get('flags', []))}, tried by autopilot */\n"
-                          f"{seeds.M2C_MACROS}\n{draft}\n")
-                if self.store.one("SELECT 1 FROM attempts WHERE function_id=? AND agent_id=? AND context_version=? "
-                                  "AND source=?", fid, agent.id, ctx["version"], source):
-                    return "skip"
-                result = self._compile(proj, ctx["header"], source, fn)
-                if not result.ok:
-                    return "fail"
-                cand, verdict, _ = self._evaluate(fn, proj, result.obj)
-                if cand is None:
-                    return "fail"
-                d = scoring.diff(self._target_obj(fn, proj), cand)
-                if verdict is not None:
-                    d = scoring.DiffResult(0 if verdict else max(1, d.score), d.max_score, d.rows, verdict)
-                self._record(fn, agent, d.score, source, ctx["version"], matched=d.bytes_match)
-                return "match" if d.bytes_match else "near" if d.percent >= 90 else "far"
+                asm = self._asm_text(fn, proj)
+                loose = looser.buffers(looser.loosen(draft, fn["name"]), fn["name"], asm)
+                if toolchain.startswith("ee-gcc"):
+                    loose = looser.for_ee(loose)
+                results = [self._judge_draft(agent, proj, fn, ctx, toolchain, own, draft)]
+                if results[0] != "match" and loose != draft:
+                    results.append(self._judge_draft(agent, proj, fn, ctx, toolchain, own, loose))
+                return min(results, key=("match", "near", "far", "skip", "fail").index)
         finally:
             with self.store.tx() as db:
                 db.execute("DELETE FROM claims WHERE function_id=? AND agent_id=?", (fid, agent.id))
