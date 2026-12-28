@@ -116,11 +116,47 @@ def rename(data: bytes, names: dict[bytes, bytes], real: dict[bytes, bytes] | No
     return data[:sym_at] + bytes(table) + bytes(strings)
 
 
-def main() -> None:
-    config, obj = Path(sys.argv[1]), Path(sys.argv[2])
+def map_path_for(config: Path) -> Path | None:
+    """Where configure.py writes the compact rename table for `config` (build/<version>/names_map.json, beside
+    configure.facts, for config/<version>/functions.json). None for a config outside that layout."""
+    if config.parent.parent.name == "config":
+        return config.parent.parent.parent / "build" / config.parent.name / "names_map.json"
+    resolved = config.resolve()
+    if resolved.parent.parent.name == "config":
+        return resolved.parent.parent.parent / "build" / resolved.parent.name / "names_map.json"
+    return None
+
+
+def load_tables(config: Path) -> tuple[dict[bytes, bytes], dict[bytes, bytes], bool]:
+    """(wanted, real_names, wide) for `config`: reads configure.py's compact build/<version>/names_map.json when its
+    recorded config mtime and size match `config`, avoiding re-parsing a multi-MB functions.json on every compile.
+    Falls back to `config` when the map is missing, stale, or unreadable."""
+    map_path = map_path_for(config)
+    if map_path is not None:
+        try:
+            cfg_stat = config.stat()
+            cached = json.loads(map_path.read_text(encoding="utf-8"))
+            if (isinstance(cached, dict) and isinstance(cached.get("wanted"), dict)
+                    and cached.get("config_mtime_ns") == cfg_stat.st_mtime_ns
+                    and cached.get("config_size") == cfg_stat.st_size):
+                table = {k.encode(): v.encode() for k, v in cached["wanted"].items()}
+                return table, real_names(cached), x64(cached)
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass  # missing, corrupt, or mid-write compact map: fall back to functions.json
     info = json.loads(config.read_text(encoding="utf-8"))
-    data = obj.read_bytes()
-    obj.write_bytes(rename(data, wanted(info), real_names(info), x64(info)))
+    return wanted(info), real_names(info), x64(info)
+
+
+def rename_object(config: str | Path, obj: str | Path) -> None:
+    """Rename the symbols of COFF object `obj` in place using `config` (or configure.py's compact names_map.json)."""
+    config_path, obj_path = Path(config), Path(obj)
+    table, real, wide = load_tables(config_path)
+    data = obj_path.read_bytes()
+    obj_path.write_bytes(rename(data, table, real, wide))
+
+
+def main() -> None:
+    rename_object(sys.argv[1], sys.argv[2])
 
 
 if __name__ == "__main__":

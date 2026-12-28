@@ -23,7 +23,10 @@ from __future__ import annotations
 import json
 import re
 import struct
+import threading
 from array import array
+from collections import OrderedDict
+from contextlib import contextmanager
 from pathlib import Path
 
 from ... import classes, structs
@@ -40,8 +43,11 @@ MAX_VPTR_OFFSET = 0x10000  # where a second base's vtable pointer can sit in an 
 MAX_SLOTS = 1024
 WORD = 4
 CONSTRUCTOR_STORE_BYTES = 32  # (x64) how far after taking a vtable's address a constructor stores it
-_FOUND: dict[tuple, tuple[classes.Classes, structs.Structs]] = {}  # the last project's, by what it was read from
-_FACTS: dict[tuple, dict[int, structs.Facts]] = {}  # what its functions do with pointers, by the program and them
+_CACHE_MAX = 8  # bounded LRU so concurrent PC/Xbox projects don't evict each other on every brief
+_FOUND: OrderedDict[tuple, tuple[classes.Classes, structs.Structs]] = OrderedDict()
+_FACTS: OrderedDict[tuple, dict[int, structs.Facts]] = OrderedDict()  # what functions do with pointers, kept across renames
+_CACHE_LOCK = threading.Lock()
+_PROJECT_LOCKS: dict[str, list] = {}  # exe path -> [threading.Lock, active waiters]
 STORED = "the vtables its constructors store"
 
 
@@ -332,6 +338,26 @@ def structs_for_project(root: Path, manifest: dict) -> structs.Structs | None:
     return read[1] if read else None
 
 
+@contextmanager
+def _project_lock(project_key: str):
+    """Per-project lock so concurrent startup briefs on the same game don't stampede _read() N times in parallel,
+    while other projects can still hit the cache or analyse concurrently."""
+    with _CACHE_LOCK:
+        entry = _PROJECT_LOCKS.get(project_key)
+        if entry is None:
+            entry = [threading.Lock(), 0]
+            _PROJECT_LOCKS[project_key] = entry
+        entry[1] += 1
+    try:
+        with entry[0]:
+            yield
+    finally:
+        with _CACHE_LOCK:
+            entry[1] -= 1
+            if entry[1] == 0:
+                _PROJECT_LOCKS.pop(project_key, None)
+
+
 def _read(root: Path, manifest: dict) -> tuple[classes.Classes, structs.Structs] | None:
     from .scratch import Programs, programs
 
@@ -341,7 +367,15 @@ def _read(root: Path, manifest: dict) -> tuple[classes.Classes, structs.Structs]
         key = (str(exe), exe.stat().st_mtime_ns, config.stat().st_mtime_ns)
     except (KeyError, OSError):
         return None
-    if key not in _FOUND:
+    with _CACHE_LOCK:
+        if (cached := _FOUND.get(key)) is not None:
+            _FOUND.move_to_end(key)
+            return cached
+    with _project_lock(key[0]):
+        with _CACHE_LOCK:
+            if (cached := _FOUND.get(key)) is not None:
+                _FOUND.move_to_end(key)
+                return cached
         info = json.loads(config.read_text(encoding="utf-8"))
         real = info.get("names") or {}
         functions = [fn for fns in info["units"].values() for fn in fns]
@@ -362,16 +396,33 @@ def _read(root: Path, manifest: dict) -> tuple[classes.Classes, structs.Structs]
             for addr, roles in one.roles.items():
                 found.roles[addr].extend(roles)
         code = key[:2] + (hash(tuple((fn["addr"], fn["size"], fn["name"]) for fn in functions)),)
-        if code not in _FACTS:  # (renames keep them: polishing renames a function at a time)
-            _FACTS.clear()
-            _FACTS[code] = {}
+        with _CACHE_LOCK:
+            facts = _FACTS.get(code)
+            if facts is not None:  # (renames keep them: polishing renames a function at a time)
+                _FACTS.move_to_end(code)
+        reused = facts is not None
+        if not reused:
+            facts = {}
         # the code of every program at once: a DLL's class can derive from one of the .exe's
-        layouts = read_code(Programs(pes.values()), functions, found, real, _FACTS[code])
+        layouts = read_code(Programs(pes.values()), functions, found, real, facts)
         for fn in functions:  # every way a function is spelled: the report's symbol, func_<address>, its real name
             for name in (fn["name"], f"func_{fn['addr']:08X}", labels[fn["addr"]]):
                 found.symbols[name] = fn["addr"]
-        data = {int(key[2:], 16): name for key, name in real.items() if key.startswith("D_")}
+        data = {int(k[2:], 16): name for k, name in real.items() if k.startswith("D_")}
         layouts.labels, layouts.symbols = {**data, **found.labels}, found.symbols
-        _FOUND.clear()
-        _FOUND[key] = (found, layouts)
-    return _FOUND[key]
+        result = (found, layouts)
+        with _CACHE_LOCK:
+            if not reused:
+                for old in [k for k in _FACTS if k[0] == code[0] and k != code]:
+                    del _FACTS[old]
+                _FACTS[code] = facts
+                _FACTS.move_to_end(code)
+                while len(_FACTS) > _CACHE_MAX:
+                    _FACTS.popitem(last=False)
+            for old in [k for k in _FOUND if k[0] == key[0] and k != key]:
+                del _FOUND[old]
+            _FOUND[key] = result
+            _FOUND.move_to_end(key)
+            while len(_FOUND) > _CACHE_MAX:
+                _FOUND.popitem(last=False)
+        return result

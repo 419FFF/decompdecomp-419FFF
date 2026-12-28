@@ -171,8 +171,10 @@ def main() -> int:
         return code
     if args.no_rename:
         return 0
-    return subprocess.run([sys.executable, str(Path(__file__).with_name("names.py")), args.config, args.output],
-                          timeout=COMPILE_SECONDS, creationflags=NO_WINDOW).returncode
+    import names  # (tools/names.py)
+
+    names.rename_object(args.config, args.output)
+    return 0
 
 
 if __name__ == "__main__":

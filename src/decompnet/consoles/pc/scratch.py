@@ -46,8 +46,9 @@ import shutil
 import struct
 import subprocess
 import sys
+import threading
 import time
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -2843,7 +2844,9 @@ def set_file_compiler(root: Path, version: str, source: str, compiler: str, defa
     _write_compilers(compilers_file(root, version), found)
 
 
-_RANGES: dict[Path, tuple] = {}  # functions.json -> (the files its ranges read, their stamps, the ranges), as _PROGRAMS
+_RANGES_MAX = 8
+_RANGES: OrderedDict[Path, tuple] = OrderedDict()  # functions.json -> (the files its ranges read, their stamps, the ranges), as _PROGRAMS
+_RANGES_LOCK = threading.Lock()
 
 
 def _stamps(paths: list[Path]) -> list[tuple[int, int]] | None:
@@ -2868,7 +2871,12 @@ def file_ranges(root: Path, version: str) -> dict[str, list[tuple[int, int]]]:
     code for its (a compiler set for an address range took them too, and the compiler map showed the file over
     them). Read again when functions.json or a program changes: the gaps between a file's functions are in its bytes."""
     path = root / "config" / version / "functions.json"
-    if (known := _RANGES.get(path)) is not None and _stamps(known[0]) == known[1]:
+    with _RANGES_LOCK:
+        known = _RANGES.get(path)
+    if known is not None and _stamps(known[0]) == known[1]:
+        with _RANGES_LOCK:
+            if _RANGES.get(path) is known:
+                _RANGES.move_to_end(path)
         return known[2]
     info = json.loads(path.read_text(encoding="utf-8"))
     programs_of = _delink_tool().programs(info) if info.get("exe") else {}  # (a file that names none: every gap ends a span)
@@ -2883,8 +2891,11 @@ def file_ranges(root: Path, version: str) -> dict[str, list[tuple[int, int]]]:
     out = {_source(root, u): spans[u] for u in files}
     read = [path, *(root / rel for rel, _, _ in programs_of.values())]
     if (stamps := _stamps(read)) is not None:
-        _RANGES.clear()
-        _RANGES[path] = (read, stamps, out)
+        with _RANGES_LOCK:
+            _RANGES[path] = (read, stamps, out)
+            _RANGES.move_to_end(path)
+            while len(_RANGES) > _RANGES_MAX:
+                _RANGES.popitem(last=False)
     return out
 
 
@@ -3343,7 +3354,9 @@ def _header_compiles(root: Path, version: str, unit: str, log, platform: str = "
     return ForkProject(root).run(["ninja", obj], log=log, timeout=TOOL_SECONDS, platform=platform)[0]
 
 
-_PROGRAMS: dict[tuple, list[PE]] = {}  # (each file's path and _stamp) -> the parsed programs, for data_bytes
+_PROGRAMS_MAX = 8  # bounded LRU so concurrent PC/Xbox projects don't evict each other
+_PROGRAMS: OrderedDict[tuple, list[PE]] = OrderedDict()  # (each file's path and _stamp) -> the parsed programs, for data_bytes
+_PROGRAMS_LOCK = threading.Lock()
 
 
 def _stamp(path: Path) -> tuple[str, tuple[int, int, int] | None]:
@@ -3368,23 +3381,32 @@ def _programs_of(root: Path, manifest: dict) -> list[PE]:
     says which DLLs there are: it's read when it changed, and until then they're the ones the key names."""
     exe, config = root / manifest["game"]["path"], root / "config" / manifest["version"] / "functions.json"
     head = (_stamp(exe), _stamp(config))
-    known = next(iter(_PROGRAMS.copy()), ())  # (its one entry's files: a copy, another agent's thread may replace it)
+    with _PROGRAMS_LOCK:
+        known = next((k for k in _PROGRAMS if k[:len(head)] == head), None)
     info = None
-    if known[:len(head)] == head:
+    if known is not None:
         dlls = [Path(path) for path, _ in known[len(head):]]
     else:
         info = _functions_json(config)
         named = _delink_tool().programs(info) if info.get("modules") else {}
         dlls = [root / path for name, (path, _, _) in named.items() if name]
     key = (*head, *(_stamp(path) for path in dlls))
-    found = _PROGRAMS.get(key)
-    if found is None:
-        if info is None:  # (a DLL changed under a functions.json that didn't)
-            info = _functions_json(config)
-        modules = programs(root, info) if info.get("modules") else {}
-        found = [read_pe(exe.read_bytes()), *(pe for name, pe in modules.items() if name)]
-        _PROGRAMS.clear()
+    with _PROGRAMS_LOCK:
+        found = _PROGRAMS.get(key)
+        if found is not None:
+            _PROGRAMS.move_to_end(key)
+            return found
+    if info is None:  # (a DLL changed under a functions.json that didn't)
+        info = _functions_json(config)
+    modules = programs(root, info) if info.get("modules") else {}
+    found = [read_pe(exe.read_bytes()), *(pe for name, pe in modules.items() if name)]
+    with _PROGRAMS_LOCK:
+        for old in [k for k in _PROGRAMS if k[0][0] == head[0][0] and k[1][0] == head[1][0] and k != key]:
+            del _PROGRAMS[old]
         _PROGRAMS[key] = found
+        _PROGRAMS.move_to_end(key)
+        while len(_PROGRAMS) > _PROGRAMS_MAX:
+            _PROGRAMS.popitem(last=False)
     return found
 
 

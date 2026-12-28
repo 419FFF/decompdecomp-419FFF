@@ -22,6 +22,7 @@ import json
 import re
 import struct
 import threading
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -110,21 +111,36 @@ def _rw(ins) -> tuple[set[str], set[str]]:
     return rd, wr
 
 
-def code_end(code: bytes, addr: int) -> int:
-    """Where a function's instructions end: its first jump table or byte table (MSVC puts them after the code)."""
+def _disasm_code(code: bytes, addr: int) -> tuple[list, int]:
+    """Disassemble a function's instructions in a single pass, stopping at its first jump table or byte table (MSVC
+    puts them after the code). Once an instruction reaches `end`, no later instruction can lower `end` (each table
+    reference satisfies ins.address < disp < end), so stopping there avoids disassembling trailing tables too."""
     end = addr + len(code)
+    out = []
     for ins in _md.disasm(code, addr):
+        if ins.address >= end:
+            break
         for op in ins.operands:
             if op.type == x86.X86_OP_MEM and ins.disp_size == 4:
                 disp = op.mem.disp & 0xFFFFFFFF
                 if ins.address < disp < end and ((op.mem.scale == 4 and ins.id == x86.X86_INS_JMP) or op.size == 1):
                     end = disp
-    return end
+        if ins.address + ins.size > end:
+            # Degenerate case where a table address lands inside this instruction's bytes: re-decode the truncated
+            # tail so output matches disassembling code[:end - addr] byte-for-byte.
+            out.extend(_md.disasm(code[ins.address - addr:end - addr], ins.address))
+            break
+        out.append(ins)
+    return out, end
+
+
+def code_end(code: bytes, addr: int) -> int:
+    """Where a function's instructions end: its first jump table or byte table (MSVC puts them after the code)."""
+    return _disasm_code(code, addr)[1]
 
 
 def instructions(code: bytes, addr: int) -> list:
-    stop = code_end(code, addr)
-    return list(_md.disasm(code[:stop - addr], addr))
+    return _disasm_code(code, addr)[0]
 
 
 def analyse(code: bytes, addr: int, callee=None) -> Convention:
@@ -291,7 +307,8 @@ class Program:
         return None
 
 
-_CACHE: dict[tuple, Program] = {}
+_CACHE_MAX = 8  # bounded LRU so concurrent PC/Xbox projects don't evict each other
+_CACHE: OrderedDict[tuple, Program] = OrderedDict()
 _ANALYSE_LOCK = threading.RLock()  # agents claim in parallel threads, and they share the cached program
 
 
@@ -302,11 +319,16 @@ def load(root: Path, manifest: dict) -> Program:
     key = (str(fj), fj.stat().st_mtime_ns, str(exe), exe.stat().st_mtime_ns)
     with _ANALYSE_LOCK:
         if key in _CACHE:
+            _CACHE.move_to_end(key)
             return _CACHE[key]
         info = json.loads(fj.read_text(encoding="utf-8"))
         pe = read_pe(exe.read_bytes())
-        _CACHE.clear()
+        for old in [k for k in _CACHE if k[0] == key[0] and k[2] == key[2] and k != key]:
+            del _CACHE[old]
         _CACHE[key] = index(pe, info)
+        _CACHE.move_to_end(key)
+        while len(_CACHE) > _CACHE_MAX:
+            _CACHE.popitem(last=False)
         return _CACHE[key]
 
 
