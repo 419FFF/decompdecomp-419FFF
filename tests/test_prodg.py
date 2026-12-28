@@ -168,3 +168,17 @@ class _Unit:
     target: str
     base: str
     mappings: dict | None = None
+
+
+@pytest.mark.parametrize("made, said, unsaid", [
+    ((("prodg",), True), ["its compiler: ProDG", "GCC 2.95", "every declaration"], "isn't certain"),
+    ((("own",), True), ["its compiler: the project's CodeWarrior, by itself", "every declaration"], "GCC"),
+    ((("prodg", "library"), False), ["isn't certain", "tries ProDG, the SDK libraries' older CodeWarrior and"], "which compile_and_diff"),
+    (((), False), ["the project's own CodeWarrior, in the source file's build"], "every declaration")])
+def test_the_brief_names_the_compiler_before_the_first_try(monkeypatch, tmp_path, made, said, unsaid):
+    monkeypatch.setattr(prodg, "settings", lambda root: {})
+    monkeypatch.setattr(prodg, "makers", lambda *a: made)
+    line, = prodg.brief(SimpleNamespace(root=tmp_path), None, "f")
+    assert all(part in line for part in said) and unsaid not in line
+    monkeypatch.setattr(prodg, "settings", lambda root: None)
+    assert prodg.brief(SimpleNamespace(root=tmp_path), None, "f") == []  # (a project of one compiler)

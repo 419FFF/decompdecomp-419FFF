@@ -3247,6 +3247,10 @@ class ForkEngine:
             if own := consoles.get(cfg.get("platform")).file_compiler(fp, unit.source):
                 lines.append(f"this file's compiler: {own} (try_compiler(\"{fn['name']}\", \"all\") tries the others)")
                 lines += self.net.filecompilers.brief(proj["slug"], fn, unit.source)
+            try:
+                lines += prodg.brief(fp, unit, meta.get("symbol") or fn["name"])
+            except (ObjdiffError, ForkError):
+                pass  # (said below, where the function is compared)
             p = fp.root / unit.source
             src_text = p.read_text(errors="replace", encoding="utf-8") if p.exists() else None
         else:

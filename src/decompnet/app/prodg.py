@@ -121,6 +121,23 @@ def makers(fp, unit, symbol: str) -> tuple[tuple[str, ...], bool]:
     return others, bool(others) and (sure or by == others and len(by) == 1)
 
 
+def brief(fp, unit, symbol: str) -> list[str]:
+    """What an agent is told of the compiler before its first try: it only read which one judged its C in the result,
+    and wrote CodeWarrior's C for GCC, or tried other compilers' flags on a function that has none of them."""
+    if settings(fp.root) is None:
+        return []
+    by, sure = makers(fp, unit, symbol)
+    alone = ("It's compiled by itself, after include/common.h: send the whole definition with every declaration, struct "
+             "and extern it needs. try_compiler and search_flags don't apply to it.")
+    gcc = " For ProDG write C that GCC 2.95 accepts: no CodeWarrior #pragmas or asm." if PRODG in by else ""
+    if sure:
+        return [f"its compiler: {NAMES[by[0]]}, which compile_and_diff uses for it. {alone}{gcc}"]
+    if by:
+        return [f"its compiler isn't certain: compile_and_diff tries {', '.join(NAMES[b] for b in by)} and the project's own "
+                f"build, and keeps the best. {alone}{gcc}"]
+    return ["its compiler: the project's own CodeWarrior, in the source file's build"]
+
+
 def build(root: Path, cfg: dict, name: str, source: str, by: str = PRODG) -> tuple[Path | None, str]:
     """Compile one function's C into build/<by>/<name>.o; (None, the compiler's messages) when it fails."""
     out = root / "build" / by
