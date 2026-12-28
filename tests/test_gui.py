@@ -508,3 +508,11 @@ def test_unmatch_button_is_human_only_and_guarded():
         pytest.skip("needs node to run the GUI's scripts")
     subprocess.run([NODE, str(Path(__file__).with_name("gui_unmatch.js"))], check=True,
                    capture_output=True, text=True, encoding="utf-8", timeout=GUI_TIMEOUT_SECONDS)
+
+
+def test_broken_baseline_shows_warning_banner_on_project_page():
+    """#457: overview.baseline_broken displays a notice bad banner on fork projects and hides when cleared."""
+    if NODE is None:
+        pytest.skip("needs node")
+    subprocess.run([NODE, str(Path(__file__).with_name("gui_baseline_broken.js"))], check=True,
+                   capture_output=True, text=True, encoding="utf-8", timeout=GUI_TIMEOUT_SECONDS)

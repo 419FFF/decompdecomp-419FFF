@@ -27,6 +27,8 @@ from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 
+from elftools.common.exceptions import ELFError
+
 from .. import arch, classes, coffobj, consoles, similarity, structs, toolchains
 from ..forks import (
     convention,
@@ -225,8 +227,8 @@ class _TreeLock:
                 self._cond.notify_all()
 
     def shared_here(self) -> bool:
-        """Whether this thread holds it, but not exclusively: it can't take it so then."""
-        return self._writer != threading.get_ident() and bool(getattr(self._mine, "depth", 0))
+        """Whether this thread holds a shared lock on the tree (including inside exclusive())."""
+        return bool(getattr(self._mine, "depth", 0))
 
     @contextmanager
     def exclusive(self):
@@ -643,6 +645,10 @@ class ForkEngine:
             return None  # not set up yet: Setup says so
         with self._preflight_locks[proj["id"]]:
             self._preflighted.add(proj["id"])
+            if fp.linkable() and self._link_trial_path(fp).is_file():
+                with self._tree(proj).exclusive(), self._build_locks[proj["id"]]:
+                    if self._restore_link_trial(fp):
+                        log(f"{slug}: restored configure.py from an interrupted link trial")
             why = fp.build_problem()
             if why is not None and (fp.root / "objdiff.json").exists():
                 log(f"{slug}: {why}; running its setup's configure step again")
@@ -806,9 +812,17 @@ class ForkEngine:
                 copy.copy_built()
         return proj, copy, cfg
 
-    def _save_cfg(self, proj, cfg: dict) -> None:
+    def _update_cfg(self, proj, change) -> dict:
+        """Change a project's config inside one transaction so concurrent updates (such as answering a suggestion
+        during a link round or sync) are never overwritten by a stale copy."""
         with self.net.store.tx() as db:
-            db.execute("UPDATE projects SET config=? WHERE id=?", (json.dumps(cfg), proj["id"]))
+            cfg = json.loads(db.execute("SELECT config FROM projects WHERE id=?", (proj["id"],)).fetchone()["config"])
+            before = json.dumps(cfg)
+            change(cfg)
+            after = json.dumps(cfg)
+            if after != before:
+                db.execute("UPDATE projects SET config=? WHERE id=?", (after, proj["id"]))
+        return cfg
 
     @staticmethod
     def _meta(fn) -> dict:
@@ -986,8 +1000,9 @@ class ForkEngine:
                 from .forkroom import game_identity
 
                 try:
-                    cfg["game_sha1"] = game_identity(Path(game))
-                    self._save_cfg(proj, cfg)
+                    game_sha1 = game_identity(Path(game))
+                    cfg["game_sha1"] = game_sha1
+                    self._update_cfg(proj, lambda c: c.__setitem__("game_sha1", game_sha1))
                 except (OSError, ForkError):
                     pass
             dest = fp.place_game(Path(game), filename or Path(game).name, cfg.get("version"), move=move)
@@ -1006,7 +1021,7 @@ class ForkEngine:
             if version != cfg.get("version"):
                 log(f"your ROM matches the project's {version} version")
                 cfg["version"] = version
-                self._save_cfg(proj, cfg)
+                self._update_cfg(proj, lambda c: c.__setitem__("version", version))
             return
         # A GameCube/Wii disc names its version (GP6E01, GP6P01...).
         if fp.kind() != "dtk":
@@ -1020,7 +1035,7 @@ class ForkEngine:
         if gid in versions:
             log(f"your disc is {gid}: using the project's {gid} version")
             cfg["version"] = gid
-            self._save_cfg(proj, cfg)
+            self._update_cfg(proj, lambda c: c.__setitem__("version", gid))
         elif all(re.fullmatch(r"[A-Z0-9]{6}", v) for v in versions):
             raise NetworkError(f"this disc is {gid}, but the project decompiles {', '.join(versions)}: "
                                "pick your copy of one of those versions")
@@ -1365,8 +1380,19 @@ class ForkEngine:
         if not (fp.root / "objdiff.json").exists():
             raise NetworkError("no objdiff.json yet. The project's build creates it (often `python configure.py` "
                                "or `make`); see its README")
+        def prepare_check(c: dict) -> None:
+            c["ready"] = True
+            # "Check again" retries files that failed to link for temporary reasons (e.g. full disk).
+            c.pop("link_failed", None)
+            c.pop("link_failed_keys", None)
+            c.pop("link_cursor", None)
+
         cfg["ready"] = True
-        self._save_cfg(proj, cfg)
+        self._update_cfg(proj, prepare_check)
+        if fp.linkable() and self._link_trial_path(fp).is_file():
+            with self._tree(proj).exclusive(), self._build_locks[proj["id"]]:
+                if self._restore_link_trial(fp):
+                    log("restored configure.py from an interrupted link trial")
         if build:
             log("building what changed since the last build")
             failed: list[str] = []
@@ -1532,13 +1558,18 @@ class ForkEngine:
             self.net._event(db, proj["id"], None, "sync", f"{float(m.get('matched_code_percent', 0)):.2f}% of code matches")
         log(f"{m.get('matched_functions', 0)}/{m.get('total_functions', 0)} functions match, "
             f"{float(m.get('matched_code_percent', 0)):.2f}% of code")
-        cfg["measures"] = m
-        cfg["uncovered"] = self._count_uncovered(rep)
+        uncovered = self._count_uncovered(rep)
         # what the project's set-aside list names, whatever its scope: the Settings panel's choice says how many
         mine = [uname for uname, f in rows if f["name"] in listed]
-        cfg["set_aside"] = {"functions": len(mine), "without_source": sum(
+        aside_info = {"functions": len(mine), "without_source": sum(
             1 for uname in mine if not (units.get(uname) and units[uname].source))} if mine else None
-        self._save_cfg(proj, cfg)
+
+        def update_sync(c: dict) -> None:
+            c["measures"] = m
+            c["uncovered"] = uncovered
+            c["set_aside"] = aside_info
+
+        self._update_cfg(proj, update_sync)
         if cfg.get("ready"):
             self.start_indexing(slug)
         return m
@@ -1548,11 +1579,171 @@ class ForkEngine:
     # built from its C and checked against its checksums. decompdecomp does that for every file the moment its code and
     # data match, and keeps it only when the whole game still builds byte for byte.
 
+    LINK_BATCH = 40  # max candidates tried one at a time per link round
+
     @staticmethod
     def _finished(unit: dict) -> bool:
         m = unit.get("measures") or {}
         tc, td = int(m.get("total_code") or 0), int(m.get("total_data") or 0)
         return bool(tc or td) and int(m.get("matched_code") or 0) == tc and int(m.get("matched_data") or 0) == td
+
+    @staticmethod
+    def _data_mismatch(unit) -> list[str]:
+        """Data section names that `unit.base` emits but `unit.target` does not have (unassigned non-padding data).
+        Returns [] when none exist, or when either file is missing or not an ELF (e.g. COFF).
+        Byte/padding/size differences in sections present in `unit.target` are left to `fp.verify()`."""
+        if unit.target is None or not unit.target.exists() or unit.base is None or not unit.base.exists():
+            return []
+        try:
+            sections = datadiff.compare(unit.target, unit.base)
+        except (ELFError, OSError):
+            return []
+        return [sec.name for sec in sections
+                if not sec.original and any(not datadiff._padding(i) for i in (sec.yours or ()))]
+
+    def _unit_data_mismatch(self, fp: ForkProject, name: str) -> list[str]:
+        try:
+            unit = fp.unit(name)
+        except (ForkError, KeyError, AttributeError):
+            return []
+        return self._data_mismatch(unit)
+
+    def _baseline_suspects(self, fp: ForkProject, limit: int = 5) -> list[str]:
+        """Linked (complete in the active version) source files whose compiled object has unassigned data."""
+        seen: set[str] = set()
+        out = []
+        for u in sorted(fp.units(), key=lambda u: u.source or u.name):
+            if not u.complete or not u.source or u.source in seen:
+                continue
+            if secs := self._data_mismatch(u):
+                seen.add(u.source)
+                out.append(f"{u.source} ({', '.join(secs)})")
+                if len(out) >= limit:
+                    break
+        return out
+
+    def _set_baseline_broken(self, proj, why: str | None) -> None:
+        def change(c: dict) -> None:
+            if why:
+                c["baseline_broken"] = why
+            else:
+                c.pop("baseline_broken", None)
+        self._update_cfg(proj, change)
+
+    def _broken_baseline_msg(self, fp: ForkProject, out: str) -> str:
+        suspects = self._baseline_suspects(fp)
+        hint = (f" Check linked unit(s) with unassigned data: {', '.join(suspects)}." if suspects else "")
+        return ("the project's checksum check fails before linking anything, so nothing was linked."
+                f"{hint}\n{_tail(out)}")
+
+    def _recheck_baseline(self, proj, fp: ForkProject) -> dict | None:
+        """Verify the untouched tree; clears baseline_broken on pass, or records it and returns an error result."""
+        ok, out = fp.verify()
+        if ok:
+            self._set_baseline_broken(proj, None)
+            return None
+        why = self._broken_baseline_msg(fp, out)
+        self._set_baseline_broken(proj, why)
+        return {"linked": [], "failed": {}, "error": why}
+
+    def _baseline_error(self, proj, fp: ForkProject, out: str) -> str:
+        suspects = self._baseline_suspects(fp)
+        hint = (f" Check linked unit(s) with unassigned data: {', '.join(suspects)}." if suspects else "")
+        self._set_baseline_broken(proj, f"the project does not build identically as it is.{hint}\n{_tail(out)}")
+        return f"the project does not build identically even without your change.{hint}\n{_tail(out)}"
+
+    @staticmethod
+    def _link_trial_path(fp: ForkProject) -> Path:
+        return fp.root / STATE / "configure.py.link-trial"
+
+    @staticmethod
+    def _write_preserving_mode(path: Path, data: bytes) -> None:
+        """Atomically replace `path` with `data` while keeping its permission bits (e.g. 0o755 on configure.py)."""
+        tmp = path.with_name(f".{path.name}.restore.tmp")
+        try:
+            tmp.write_bytes(data)
+            try:
+                shutil.copymode(path, tmp)
+            except OSError:
+                pass
+            os.replace(tmp, path)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+    @classmethod
+    def _restore_link_trial(cls, fp: ForkProject) -> bool:
+        """If an abrupt quit left a link trial's backup behind, undo only the trial's marks in configure.py
+        (files that were NonMatching in the backup and are linked now go back to NonMatching; everything else
+        stays so edits made after the quit are not lost), then remove the backup."""
+        backup = cls._link_trial_path(fp)
+        if not backup.is_file():
+            return False
+        conf = fp.root / "configure.py"
+        if not conf.is_file():
+            backup.unlink(missing_ok=True)
+            return False
+        backup_states = fp._states_in(backup.read_text(errors="replace", encoding="utf-8"))
+        current = conf.read_bytes().decode("utf-8", errors="replace")
+        cur_states = fp._states_in(current)
+        spans = sorted(
+            (start, end)
+            for src, (state, start, end) in cur_states.items()
+            if backup_states.get(src, ("",))[0] == "NonMatching"
+            and (state == "Matching" or state.startswith("MatchingFor("))
+        )
+        if not spans:
+            backup.unlink(missing_ok=True)
+            return False
+        restored = current
+        for start, end in reversed(spans):
+            restored = restored[:start] + "NonMatching" + restored[end:]
+        cls._write_preserving_mode(conf, restored.encode("utf-8"))
+        backup.unlink(missing_ok=True)
+        return True
+
+    @staticmethod
+    def _file_stamp(path: Path | None) -> tuple[int, int] | None:
+        if path is None:
+            return None
+        try:
+            st = path.stat()
+            return (st.st_mtime_ns, st.st_size)
+        except OSError:
+            return None
+
+    def _splits_entries(self, fp: ForkProject, cfg: dict) -> dict[str, list]:
+        """Source path -> its splits.txt entries across modules (best effort, for link failure fingerprints)."""
+        out: dict[str, list] = defaultdict(list)
+        try:
+            mods = self._modules(fp, cfg)
+            prefix = fp.src_dir()
+            for module, mod in sorted(mods.items()):
+                sp = dtksplits.Splits.parse(mod.splits.read_text(errors="replace", encoding="utf-8"))
+                for f in sp.files:
+                    out[f"{prefix}/{f.name}"].append([
+                        module,
+                        sorted((k, a, b) for k, (a, b) in f.sections.items()),
+                        sorted(f.extra.items()),
+                        f.attrs,
+                    ])
+        except (NetworkError, OSError, ValueError):
+            pass
+        return out
+
+    def _link_key(self, fp: ForkProject, src: str, splits_entries: dict[str, list],
+                  ready: list[str]) -> str:
+        """Fingerprint what decides whether `src` can link: source, unit objects, its splits entry, and the ready
+        list (so adding, linking, or dropping another ready file retries candidates that may pair with it)."""
+        parts = {
+            "src": self._file_stamp(fp.root / src),
+            "units": [
+                (u.name, self._file_stamp(u.base), self._file_stamp(u.target))
+                for u in sorted(fp.units_for(src), key=lambda u: u.name)
+            ],
+            "splits": splits_entries.get(src),
+            "ready": sorted(ready),
+        }
+        return hashlib.sha1(json.dumps(parts, sort_keys=True).encode("utf-8")).hexdigest()[:16]
 
     def link_candidates(self, proj, fp: ForkProject, rep: dict) -> list[str]:
         """Source files not linked yet whose every unit matches in code and data (and loads the original's constants)."""
@@ -1562,8 +1753,17 @@ class ForkEngine:
             src = (u.get("metadata") or {}).get("source_path")
             if src:
                 units[src].append(u)
-        return sorted(src for src, us in units.items() if states.get(src, ("",))[0] == "NonMatching"
-                      and all(self._finished(u) and not self._held(proj, u["name"]) for u in us))
+        out = []
+        for src, us in sorted(units.items()):
+            if states.get(src, ("",))[0] != "NonMatching":
+                continue
+            if not all(self._finished(u) and not self._held(proj, u["name"]) for u in us):
+                continue
+            # objdiff reports total_data == 0 when a unit's splits omit a data section that the compiled object emits.
+            if any(self._unit_data_mismatch(fp, u["name"]) for u in us):
+                continue
+            out.append(src)
+        return out
 
     def link(self, slug: str, log=print, agent: Agent | None = None) -> dict:
         """Link every finished file into the game, keeping only what the project's checksum check accepts."""
@@ -1571,47 +1771,102 @@ class ForkEngine:
         if not fp.linkable():
             return {"linked": [], "failed": {}, "note": "this project has no link step decompdecomp knows (dtk-template)"}
         with self._tree(proj).exclusive(), self._build_locks[proj["id"]]:
+            if self._restore_link_trial(fp):
+                log("restored configure.py from an interrupted link trial")
             fp.build_all()
             rep = fp.report()
-            todo = self.link_candidates(proj, fp, rep)
-            if not todo:
+            all_todo = self.link_candidates(proj, fp, rep)
+            states = fp.link_states()
+            cfg = self.get(slug)[2]
+            if not all_todo:
+                self._remember_link_failures(proj, [], {}, states=states)
+                if cfg.get("baseline_broken") and (err := self._recheck_baseline(proj, fp)):
+                    return err
                 return {"linked": [], "failed": {}}
+            splits_entries = self._splits_entries(fp, cfg)
+            keys = {src: self._link_key(fp, src, splits_entries, all_todo) for src in all_todo}
+            prev_keys = cfg.get("link_failed_keys") or {}
+            fresh = [src for src in all_todo if prev_keys.get(src) != keys[src]]
+            if not fresh:
+                self._remember_link_failures(proj, [], {}, states=states)
+                if cfg.get("baseline_broken") and (err := self._recheck_baseline(proj, fp)):
+                    return err
+                return {"linked": [], "failed": {}, "skipped": len(all_todo)}
+
             conf = fp.root / "configure.py"
-            original = conf.read_text(errors="replace", encoding="utf-8")
-            ok, out = fp.verify()
-            if not ok:
-                return {"linked": [], "failed": {}, "error": "the project's checksum check fails before linking "
-                        f"anything, so nothing was linked:\n{_tail(out)}"}
+            raw_original = conf.read_bytes()
+            original = raw_original.decode("utf-8", errors="replace")
+            if err := self._recheck_baseline(proj, fp):
+                return err
+
+            backup = self._link_trial_path(fp)
+            conf_dirty = False
+            committed = False
 
             def build_with(sources: list[str]) -> tuple[bool, str]:
-                conf.write_text(fp.marked_matching(original, sources, cfg.get("version")), encoding="utf-8")
+                nonlocal conf_dirty
+                if not conf_dirty:
+                    backup.parent.mkdir(parents=True, exist_ok=True)
+                    tmp = backup.with_name(f"{backup.name}.tmp")
+                    tmp.write_bytes(raw_original)
+                    os.replace(tmp, backup)
+                    conf_dirty = True
+                conf.write_bytes(fp.marked_matching(original, sources, cfg.get("version")).encode("utf-8"))
                 return fp.verify()
 
-            log(f"linking {len(todo)} finished file(s)")
+            log(f"linking {len(fresh)} finished file(s)")
             linked: list[str] = []
             failed: dict[str, str] = {}
-            ok, out = build_with(todo)
-            if ok:
-                linked = todo
-            else:  # one at a time, so one file that doesn't link keeps none of the others out
-                for src in todo[:40]:
-                    ok, out = build_with([*linked, src])
-                    if ok:
-                        linked.append(src)
+            next_cursor = ""
+            try:
+                # Always try all candidates together first (some files only link alongside another file).
+                ok, out = build_with(all_todo)
+                if ok:
+                    linked = all_todo
+                elif len(all_todo) == 1:
+                    failed[all_todo[0]] = _tail(out)
+                else:  # one at a time, so one file that doesn't link keeps none of the others out
+                    if len(fresh) > self.LINK_BATCH:
+                        cursor = cfg.get("link_cursor") or ""
+                        after = [s for s in fresh if s > cursor]
+                        ordered = after + [s for s in fresh if s <= cursor]
+                        batch = ordered[:self.LINK_BATCH]
+                        next_cursor = batch[-1]
                     else:
-                        failed[src] = _tail(out)
-                ok, out = build_with(linked)
-                if not ok:
-                    linked = []
-            self._remember_link_failures(proj, linked, failed)
-            if not linked:
-                conf.write_text(original, encoding="utf-8")
-                fp.verify()
-                return {"linked": [], "failed": failed}
-            names = ", ".join(Path(s).name for s in linked[:6]) + (f" and {len(linked) - 6} more" if len(linked) > 6 else "")
-            who = f"\n\nLinked by decompdecomp after {agent.name}'s match." if agent else "\n\nLinked by decompdecomp."
-            self._commit(proj, fp, "configure.py", f"Link {names}\n\nEvery function and all data match, and the game "
-                                                   f"still builds byte for byte from the C.{who}")
+                        batch = fresh
+                    for src in batch:
+                        ok, out = build_with([*linked, src])
+                        if ok:
+                            linked.append(src)
+                        else:
+                            failed[src] = _tail(out)
+                    if linked and len(batch) > 1:
+                        ok, out = build_with(linked)
+                        if not ok:
+                            linked = []
+                failed_keys = {src: keys[src] for src in failed}
+                if not linked:
+                    self._remember_link_failures(proj, [], failed, failed_keys=failed_keys,
+                                                 states=states, cursor=next_cursor)
+                    return {"linked": [], "failed": failed}
+                names = (", ".join(Path(s).name for s in linked[:6])
+                         + (f" and {len(linked) - 6} more" if len(linked) > 6 else ""))
+                who = f"\n\nLinked by decompdecomp after {agent.name}'s match." if agent else "\n\nLinked by decompdecomp."
+                self._commit(proj, fp, "configure.py", f"Link {names}\n\nEvery function and all data match, and the game "
+                                                       f"still builds byte for byte from the C.{who}")
+                committed = True
+                self._remember_link_failures(proj, linked, failed, failed_keys=failed_keys,
+                                             states=states, cursor=next_cursor)
+            finally:
+                if committed:
+                    backup.unlink(missing_ok=True)
+                elif conf_dirty:
+                    self._write_preserving_mode(conf, raw_original)
+                    backup.unlink(missing_ok=True)
+                    try:
+                        fp.verify()
+                    except Exception:
+                        pass
             with self.net.store.tx() as db:
                 for src in linked:
                     self.net._event(db, proj["id"], agent.id if agent else None, "link", src)
@@ -1690,14 +1945,41 @@ class ForkEngine:
             lines += ["", "The last try to link it failed (the game didn't build identically):", why]
         return "\n".join(lines)
 
-    def _remember_link_failures(self, proj, linked: list[str], failed: dict[str, str]) -> None:
-        cfg = json.loads(self.net.store.one("SELECT config FROM projects WHERE id=?", proj["id"])["config"])
-        known = cfg.get("link_failed") or {}
-        for src in linked:
-            known.pop(src, None)
-        known.update(failed)
-        cfg["link_failed"] = known
-        self._save_cfg(proj, cfg)
+    def _remember_link_failures(
+        self, proj, linked: list[str], failed: dict[str, str],
+        failed_keys: dict[str, str] | None = None,
+        states: dict | None = None,
+        cursor: str | None = None,
+    ) -> None:
+        def change(cfg: dict) -> None:
+            if linked:
+                # A newly linked file may unblock failures from earlier in this round or previous rounds;
+                # keep this round's error texts for file_status, and clear all skip fingerprints.
+                known = dict(failed)
+                known_keys: dict[str, str] = {}
+            else:
+                known = dict(cfg.get("link_failed") or {})
+                known_keys = dict(cfg.get("link_failed_keys") or {})
+                known.update(failed)
+                if failed_keys:
+                    known_keys.update(failed_keys)
+            if states is not None:
+                for src in list(known):
+                    if states.get(src, ("",))[0] != "NonMatching":
+                        known.pop(src, None)
+                        known_keys.pop(src, None)
+                for src in list(known_keys):
+                    if states.get(src, ("",))[0] != "NonMatching":
+                        known_keys.pop(src, None)
+            cfg["link_failed"] = known
+            cfg["link_failed_keys"] = known_keys
+            if cursor is not None:
+                if cursor:
+                    cfg["link_cursor"] = cursor
+                else:
+                    cfg.pop("link_cursor", None)
+
+        self._update_cfg(proj, change)
 
     def link_soon(self, slug: str, agent: Agent | None = None) -> None:
         """Link in the background (one run per project at a time; another request while it runs runs it again)."""
@@ -2001,10 +2283,14 @@ class ForkEngine:
                 for p_, old in saved.items():
                     p_.write_text(old, encoding="utf-8")
                 new_path.unlink(missing_ok=True)
-                fp.verify()
+                base_ok, base_out = fp.verify()
                 for u in fp.units_for(rel):
                     fp.build_unit(u)
+                if not base_ok:
+                    raise NetworkError(f"not split, nothing changed: {self._baseline_error(proj, fp, base_out)}") from None
+                self._set_baseline_broken(proj, None)
                 raise NetworkError(f"not split, nothing changed: {e}") from None
+            self._set_baseline_broken(proj, None)
             fp.build_all()
             rep = fp.report()
             self._commit_paths(proj, fp, [str(p_.relative_to(fp.root)) for p_ in saved] + [str(new_path.relative_to(fp.root))],
@@ -2211,6 +2497,11 @@ class ForkEngine:
                     p.write_text(t, encoding="utf-8")
                 for cmd in fp.setup_commands(version):
                     fp.run(cmd, log=lambda *_: None)
+                if fp.linkable():
+                    base_ok, base_out = fp.verify()
+                    if not base_ok:
+                        raise NetworkError(f"not renamed, nothing changed: {self._baseline_error(proj, fp, base_out)}") from None
+                    self._set_baseline_broken(proj, None)
                 raise NetworkError(f"not renamed, nothing changed: {e}") from None
             with self.net.store.tx() as db:  # the function keeps its row, its matches and notes, under its new name
                 if console.renames_in_report:  # (else sync gives it its real name, from the console's config)
@@ -3950,12 +4241,13 @@ class ForkEngine:
         source = source.strip() or self.net._source_of(fn) or ""
         if not source:
             raise NetworkError(f"{fn['name']} has no attempt yet: pass the C as source")
-        linked = unit.complete and fp.linkable()
         tried, kept, changed = [], None, False
         until = time.monotonic() + TRY_ALL_SECONDS
         held = self._hold_for_try(slug, function, agent)  # a function nobody holds is held only while it's tried
         try:
-            with self._tree(proj).exclusive() if linked else self._tree(proj).shared(), self._unit_lock(proj, unit.name):
+            # Always exclusive: set_file_compiler edits a shared project config file.
+            # Also hold shared() so work() called mid-try won't refresh the working copy.
+            with self._tree(proj).exclusive(), self._tree(proj).shared(), self._unit_lock(proj, unit.name):
                 try:
                     # what matches with the file's own compiler, measured before it changes: what every try must keep
                     self._baseline(proj, fp, unit, (fp.root / unit.source).read_text(errors="replace", encoding="utf-8"))
@@ -4024,12 +4316,13 @@ class ForkEngine:
         if not source:
             raise NetworkError(f"{fn['name']} has no attempt yet: pass the C as source")
         shown = lambda flags: " ".join(flags) or "(the project's flags only)"  # noqa: E731
-        linked = unit.complete and fp.linkable()
         results, kept, changed, done = [], None, False, 0
         until = time.monotonic() + TRY_ALL_SECONDS
         held = self._hold_for_try(slug, function, agent)
         try:
-            with self._tree(proj).exclusive() if linked else self._tree(proj).shared(), self._unit_lock(proj, unit.name):
+            # Always exclusive: set_file_flags edits a shared project config file.
+            # Also hold shared() so work() called mid-try won't refresh the working copy.
+            with self._tree(proj).exclusive(), self._tree(proj).shared(), self._unit_lock(proj, unit.name):
                 try:
                     self._baseline(proj, fp, unit, (fp.root / unit.source).read_text(errors="replace", encoding="utf-8"))
                     for variant in variants:
@@ -4803,7 +5096,7 @@ class ForkEngine:
                 "context_version": 0, "folder": proj["root"], "room": self.net._room_info(slug),
                 "measures": cfg.get("measures") or {}, "uncovered": None, "rebuild": None,
                 "reimports": cfg.get("origin") == "scratch" and consoles.get(cfg.get("platform")).reimports,
-                "build_problem": None, "missing": missing,
+                "build_problem": None, "baseline_broken": None, "missing": missing,
             }
         if cfg.get("ready"):
             self._preflight_once(slug)
@@ -4833,6 +5126,8 @@ class ForkEngine:
             **self._scope_facts(proj, fp, cfg),
             # why it doesn't build on this computer (preflight; checked once a run when its page first opens)
             "build_problem": cfg.get("build_problem") if cfg.get("ready") else None,
+            # why the untouched tree fails its checksum check (recorded by link/rename_symbol/split_file)
+            "baseline_broken": cfg.get("baseline_broken") if cfg.get("ready") else None,
         }
 
     @staticmethod
@@ -4984,9 +5279,9 @@ class ForkEngine:
                 log(f"{n} of {len(sources)} source files tried, {len(stayed)} kept their compiler")
         with self._tree(proj).exclusive(), self._build_locks[proj["id"]]:
             changed = console.set_own_compiler(fp, compiler, sources)
-        self.net.bump_generation(proj["id"])
-        self._commit_paths(proj, fp, changed, f"Build the game with {compiler}\n\nChosen in decompdecomp's project "
-                                              f"settings; {len(stayed)} source files keep the compiler they had.")
+            self.net.bump_generation(proj["id"])
+            self._commit_paths(proj, fp, changed, f"Build the game with {compiler}\n\nChosen in decompdecomp's project "
+                                                  f"settings; {len(stayed)} source files keep the compiler they had.")
         self.net._update_cfg(slug, lambda c: c.update(compiler=compiler))
         return {"switched": len(sources) - len(stayed), "stayed": stayed[:20]}
 

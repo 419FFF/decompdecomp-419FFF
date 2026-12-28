@@ -5131,8 +5131,8 @@ def test_a_pc_projects_header_names_its_visual_cpp_not_codewarrior(tmp_path, mon
     from decompnet.app.forkengine import ForkEngine
 
     net, root = _registered(tmp_path, monkeypatch, PROGRAM, ROWS)
-    proj, _, cfg = net.forks.get("p")
-    net.forks._save_cfg(proj, {**cfg, "compiler": "MSVC/14.16"})
+    proj, _, _ = net.forks.get("p")
+    net.forks._update_cfg(proj, lambda c: c.__setitem__("compiler", "MSVC/14.16"))
     ov = net.overview("p")  # (a project made before file_compilers.json: Settings has no compiler for it)
     assert (ov["compiler_name"], ov["compiler_label"]) == ("MSVC/14.16", "Visual C++ 2017 (14.16)")
     scratch_pe.compilers_file(root, "game").write_text("{}")  # its own is .decomp.wtf.json's, 6.0, changed since
@@ -5155,8 +5155,8 @@ def test_a_pc_projects_header_names_a_copy_of_the_users_own_by_its_visual_cpp_pr
     copy = make_vc(tmp_path / "vc", "14.0.50727.42")
     monkeypatch.setattr(kits, "folders", lambda kid: [copy] if kid == "visualcpp" else [])
     net, root = _registered(tmp_path, monkeypatch, PROGRAM, ROWS)
-    proj, _, cfg = net.forks.get("p")
-    net.forks._save_cfg(proj, {**cfg, "compiler": "MSVC/own-14.0.50727"})
+    proj, _, _ = net.forks.get("p")
+    net.forks._update_cfg(proj, lambda c: c.__setitem__("compiler", "MSVC/own-14.0.50727"))
     said = "your Visual C++ 2005 (14.0.50727.42)"
     ov = net.overview("p")  # (a project made before file_compilers.json: the one it was started with)
     assert (ov["compiler_name"], ov["compiler_label"]) == ("MSVC/own-14.0.50727", said)

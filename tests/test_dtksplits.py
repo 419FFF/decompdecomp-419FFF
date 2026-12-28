@@ -589,7 +589,7 @@ def test_forkengine_split_file_supports_renamed_text_sections(tmp_path):
         build_all=lambda: None,
         report=lambda: {"units": []},
     )
-    db = SimpleNamespace(execute=lambda *args: None)
+    db = SimpleNamespace(execute=lambda *args: SimpleNamespace(fetchone=lambda: {"config": "{}"}))
     net = SimpleNamespace(links={}, store=SimpleNamespace(all=lambda *args: rows, tx=lambda: nullcontext(db)),
                           _event=lambda *args: None)
     eng = ForkEngine.__new__(ForkEngine)

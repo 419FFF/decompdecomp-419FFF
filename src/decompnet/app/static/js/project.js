@@ -341,6 +341,13 @@ function renderStats(ov) {
 function renderCompilerNotice(ov) {
   const n = $("compilerNotice");
   if (n._working) return;
+  if (ov.kind === "fork" && ov.ready && ov.baseline_broken) {
+    n.hidden = false;
+    n.className = "notice bad";
+    const summary = String(ov.baseline_broken).split("\n")[0];
+    setHtml(n, `<span title="${esc(ov.baseline_broken)}"><b>This project's checksum check fails before any change.</b> ${esc(summary)}</span>`);
+    return;
+  }
   const unc = ov.kind === "fork" && ov.ready ? ov.uncovered : null;
   if (unc && unc.functions) {
     n.hidden = false;
