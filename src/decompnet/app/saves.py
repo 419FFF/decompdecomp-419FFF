@@ -600,6 +600,8 @@ def restore(net, source: str, game: Path, log=print) -> dict:
             log(f"the save is in its {SAVE_FOLDER} folder: {folder}")
         try:
             manifest = json.loads((folder / MANIFEST).read_text(encoding="utf-8"))
+            if not isinstance(manifest, dict):
+                raise ValueError("it isn't a JSON object")
         except FileNotFoundError:
             # (a project made from scratch has the first, a public decomp opened here only the second)
             if (folder / ".decomp.wtf.json").exists() or (folder / STATE).is_dir():

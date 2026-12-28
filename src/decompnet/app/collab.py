@@ -819,7 +819,7 @@ class Link:
             except progress.MALFORMED as e:
                 self.error = f"the host sent a function or symbol that can't be stored ({progress.why_malformed(e)})"
                 raise NetworkError(self.error) from None
-            net.apply_remote_layout(slug, functions, [{"size": 0, "kind": "data"} | s for s in symbols])
+            net.apply_remote_layout(slug, functions, symbols)
         if st.get("context"):
             net.apply_remote_context(slug, st["context"]["header"], st["context"]["version"])
             self.cursor["v"] = st["context"]["version"]

@@ -35,6 +35,7 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -714,7 +715,8 @@ class Manager:
         except Exception as e:
             # Never leave a helper stuck in "starting" (which counts as live and blocks restart).
             s.state, s.why, s.error, s.thread = "paused", str(e), str(e), None
-            self._save(s)
+            with suppress(Exception):  # (what stopped the first save can stop this one: the first says why)
+                self._save(s)
             raise
 
     def restart(self, sid: str) -> None:

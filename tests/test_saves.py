@@ -248,9 +248,10 @@ def test_a_save_opens_from_its_project_folder(worked, tmp_path):
     assert saves.restore(net, str(root), ROM, log=lambda *_: None)["slug"] == slug  # already open here: the same link
 
 
-def test_a_save_whose_manifest_cannot_be_read_says_so(tmp_path):
+@pytest.mark.parametrize("text", ["<<<<<<< HEAD\n{}", "[]"])
+def test_a_save_whose_manifest_cannot_be_read_says_so(tmp_path, text):
     (tmp_path / "progress").mkdir()
-    (tmp_path / "progress" / saves.MANIFEST).write_text("<<<<<<< HEAD\n{}")
+    (tmp_path / "progress" / saves.MANIFEST).write_text(text)
     for source in (tmp_path, tmp_path / "progress"):
         with pytest.raises(NetworkError, match="can't be read .*git merge"):
             saves.restore(None, str(source), ROM, log=lambda *_: None)

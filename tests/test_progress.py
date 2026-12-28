@@ -514,7 +514,9 @@ def test_unresolved_git_operations_do_not_overwrite_progress(project, bad):
     ("symbols", [{"name": "bad-name", "address": 4, "size": 1, "kind": "func"}]),
     ("symbols", [{"name": "ok", "address": True, "size": 1, "kind": "func"}]),
     ("layout", [{"name": "f", "vram": 4096, "size": True}]),
+    ("layout", [{"name": "f", "vram": 4096, "size": 4}, {"name": "g", "vram": 4100, "size": False}]),
     ("set_aside", [{"name": "f", "vram": True}]),
+    ("set_aside", [{"name": "f", "vram": 4096, "not_c": {"a": {"model": "m", "why": "w", "t": True}}}]),
     ("notes", [{"function": None, "text": 1, "by": "friend"}]),
     ("knowledge", [False]),
 ])

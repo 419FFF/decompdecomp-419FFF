@@ -444,7 +444,7 @@ async function pickFile(file, extras = []) {
     ? [["Game code", info.code || "—"], ["Region", info.region], ["Size", MB(info.size)], ["Format", info.order],
        ["Entry", hex8(info.entry)], ["Looks like", info.compiler === "IDO" ? "IDO" : "GCC (KMC)"]]
     : [["Platform", platformName(p)], ["Format", info.order], ["Size", MB(info.size)],
-       info.code ? ["Game ID", info.code] : ["Entry", info.entry != null ? hex8(info.entry) : p === "win32" ? "none" : "from the disc"],
+       info.code ? ["Game ID", info.code] : ["Entry", info.entry != null ? hex8(info.entry) : info.entry === null ? "none" : "from the disc"],
        ["Project", consoleOf(p)?.layout || ""], ...(picked.extras.length ? [["Function maps / debug symbols", picked.extras.map((f) => f.name).join(", ")]] : [])];
   $("romFacts").innerHTML = facts.map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join("");
   const level = platformStatus(p);

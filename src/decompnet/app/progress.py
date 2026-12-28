@@ -141,7 +141,7 @@ def _repair(net, pid: int, folder: Path, disk: dict[str, str], report) -> dict[s
         layout = {saves._source_file(entry["name"]) for entry in entries
                   if isinstance(entry, dict) and isinstance(entry.get("size"), int) and entry["size"] > 0}
         empty_files = {saves._source_file(entry["name"]) for entry in entries
-                       if isinstance(entry, dict) and entry.get("size") == 0 and isinstance(entry.get("name"), str)}
+                       if _no_bytes(entry) and isinstance(entry.get("name"), str)}
     except (ValueError, TypeError, KeyError, AttributeError):
         return disk
     if not isinstance(entries, list) or not entries:
@@ -172,6 +172,11 @@ def _repair(net, pid: int, folder: Path, disk: dict[str, str], report) -> dict[s
 
 # #158: spimdisasm names a piece that starts at a jump target by its label, `.L80129B10`, and the app saves it so.
 NAME = re.compile(r"[A-Za-z_]\w*|\.L[0-9A-F]+")
+
+
+def _no_bytes(entry) -> bool:
+    """Whether a layout entry's size is 0 (#297). JSON's false equals 0 too, but it's a mistake that check_layout refuses."""
+    return isinstance(entry, dict) and type(entry.get("size")) is int and entry["size"] == 0
 
 
 def check_layout(entries: list, *, room: bool = False) -> dict[str, dict]:
@@ -220,7 +225,7 @@ def _manifest(files: dict[str, str], cfg: dict, known_names=()) -> dict:
         # #297: an older split could save an entry with no bytes. A save writes none now, but a project already saved
         # with one must still open: leave it out here (and its source files below), and say which, instead of
         # refusing the whole folder.
-        empty = [f for f in entries if isinstance(f, dict) and f.get("size") == 0]
+        empty = [f for f in entries if _no_bytes(f)]
         if empty:
             shown = ", ".join(str(f.get("name")) for f in empty[:8]) + (", ..." if len(empty) > 8 else "")
             log.warning("progress layout: leaving out %d function(s) with no bytes (size 0): %s", len(empty), shown)
@@ -248,8 +253,8 @@ def _manifest(files: dict[str, str], cfg: dict, known_names=()) -> dict:
                     or any(key in item and not isinstance(item[key], str) for key in ("asm_code", "asm_twin"))
                     or "not_c" in item and (not isinstance(item["not_c"], dict)
                         or any(not isinstance(value, dict)
-                               or not all(isinstance(value.get(field), str if field != "t" else (int, float))
-                                          for field in ("model", "why", "t"))
+                               or not all(isinstance(value.get(field), str) for field in ("model", "why"))
+                               or type(value.get("t")) not in (int, float)
                                for value in item["not_c"].values()))):
                 raise ValueError(f"set_aside entry {item.get('name')!r} is malformed")
         if "" not in (manifest.get("headers") or {}):
@@ -955,7 +960,7 @@ class Progress:
                 raw_layout = json.loads(disk[saves.MANIFEST]).get("layout") or []
             except (ValueError, TypeError, AttributeError):
                 raw_layout = []  # _manifest below says what's wrong with it
-            had_empty = any(isinstance(entry, dict) and entry.get("size") == 0 for entry in raw_layout)
+            had_empty = any(map(_no_bytes, raw_layout))
             manifest = _manifest(disk, cfg, known_names)
             if had_empty:
                 # #297: the merge below starts from the folder's manifest; write the filtered one there too, or the

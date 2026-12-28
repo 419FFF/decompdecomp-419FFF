@@ -1003,14 +1003,16 @@ def test_remove_paused_stops_and_deletes_only_paused_helpers_on_the_project(tmp_
     }
 
 
-def test_a_helper_whose_start_cannot_be_saved_is_paused_not_left_starting(tmp_path, quiet, monkeypatch):
+@pytest.mark.parametrize("then", [[], ["another error"]], ids=["once", "twice"])
+def test_a_helper_whose_start_cannot_be_saved_is_paused_not_left_starting(tmp_path, quiet, monkeypatch, then):
     """The first save was outside _launch's try: the database refusing it left the helper "starting", which counts as
-    live, so it could neither work nor be started again (review of #428)."""
+    live, so it could neither work nor be started again (review of #428). Saving that it's paused can fail as well: the
+    first error is still the one that's said (review of #465)."""
     net = _game(tmp_path)
     m = agents.Manager(net, tmp_path, URL)
     (sid,) = m.start("claude", "game", 1, {"model": "a"})
     m.stop(sid)
-    save, refusals = m._save, [OSError("disk I/O error")]
+    save, refusals = m._save, [OSError(e) for e in [*then, "disk I/O error"]]  # (the last is raised first)
     monkeypatch.setattr(m, "_save", lambda s: (_ for _ in ()).throw(refusals.pop()) if refusals else save(s))
     with pytest.raises(OSError, match="disk I/O error"):
         m.restart(sid)

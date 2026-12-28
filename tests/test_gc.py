@@ -212,10 +212,12 @@ def test_an_editors_save_during_a_real_build_is_kept(linked, monkeypatch, during
             at = before.index("u32 fn_")
             path.write_text(f"{before[:at]}#ifndef _WIN32\n{before[at:]}#endif\n")
             assert "_WIN32" in path.read_text()
+        net.forks.work(slug)  # (its copy is made first: a save during that is part of the project)
         net.forks._scores.clear()  # (so the file is built as it is first)
         theirs = target.read_text() + "\n/* typed in an editor */\n"
         if during in ("header undone", "header again"):  # the database has a match the tree doesn't: measured without it
-            net.store.conn.execute("UPDATE functions SET status='matched' WHERE id=?", (other["id"],))
+            with net.store.tx() as db:
+                db.execute("UPDATE functions SET status='matched' WHERE id=?", (other["id"],))
         owner, method, nth = {"baseline": (net.forks, "_build_unit", 1), "compile": (net.forks, "_build_unit", 2),
                               "question": (net.forks, "_build_unit", 3), "rebuild": (net.forks, "_build_unit", 4), "game": (ForkProject, "verify", 1),
                               "edit": (ForkProject, "verify", 1), "header baseline": (net.forks, "_build_all", 1),
@@ -224,7 +226,7 @@ def test_an_editors_save_during_a_real_build_is_kept(linked, monkeypatch, during
                               "header undone": (net.forks, "_build_all", 3),
                               "header again": (net.forks, "_build_all", 4)}[during]
         saved = _saves_during(monkeypatch, owner, method, target, theirs, lambda n: n == nth)
-        with pytest.raises(NetworkError, match=target.name + " doesn't have"):
+        with pytest.raises(NetworkError, match=target.name + " was changed in the project"):
             if during.startswith("header"):
                 net.forks.edit_file(agent, slug, "include/common.h", "", "#define NOT_THEIRS 1")
             elif during == "edit":
@@ -235,7 +237,8 @@ def test_an_editors_save_during_a_real_build_is_kept(linked, monkeypatch, during
         assert fp.git("rev-parse", "HEAD")[1] == head  # nothing was committed as the agent's
     finally:
         monkeypatch.undo()
-        net.store.conn.execute("UPDATE functions SET status=? WHERE id=?", (other_status, other["id"]))
+        with net.store.tx() as db:
+            db.execute("UPDATE functions SET status=? WHERE id=?", (other_status, other["id"]))
         fp.git("checkout", "--", "src", "include")
         assert path.read_text() == before and fp.verify()[0]
 
@@ -248,7 +251,7 @@ def test_an_editors_save_while_the_best_attempt_is_really_built_is_kept(linked, 
             db.execute("UPDATE functions SET status='open', best_source=? WHERE name=?",
                        (code.replace("{", "{ /* tidier */", 1), name))
         saved = _saves_during(monkeypatch, net.forks, "_build_unit", path, theirs)
-        assert "doesn't have" in net.forks.function_diff(slug, name, "best")["error"]
+        assert "error" not in net.forks.function_diff(slug, name, "best")  # built in the copy: their file isn't touched
         assert saved and path.read_text() == theirs
     finally:
         monkeypatch.undo()
