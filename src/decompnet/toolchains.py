@@ -256,14 +256,25 @@ def spaceless(folder: Path) -> Path:
     return link
 
 
+_FINGERPRINT_LOCK = threading.Lock()
+_FINGERPRINTS: dict[tuple[str, bool, str], str] = {}  # (tid, linux, platform) -> fingerprint
+
+
 def path(tid: str, linux: bool | None = None, *, vm: bool | None = None) -> Path:
     """Where a toolchain is installed; VM and WSL copies are separate from native installations."""
+    tc = None
     if vm is None:
-        vm = linux is None and tid in _registry_data() and get(tid).via_vm
+        if linux is None and tid in _registry_data():
+            tc = get(tid)
+            vm = tc.via_vm
+        else:
+            vm = False
     if vm:
         return root() / 'linux-vm' / tid
     if linux is None:
-        linux = tid in _registry_data() and get(tid).via_wsl
+        if tc is None and tid in _registry_data():
+            tc = get(tid)
+        linux = tc is not None and tc.via_wsl
     return root() / "wsl" / tid if linux else root() / tid
 
 
@@ -322,17 +333,34 @@ def fingerprint(tc: Toolchain, linux: bool = False) -> str:
     return hashlib.sha256(json.dumps(entry, sort_keys=True).encode()).hexdigest()[:16]
 
 
+_FINGERPRINT = fingerprint
+
+
+def _entry_fingerprint(tc: Toolchain, linux: bool) -> str:
+    """Cached fingerprint for an unpatched registry entry on the current platform."""
+    if registry is not _REGISTRY or fingerprint is not _FINGERPRINT:
+        return fingerprint(tc, linux)
+    key = (tc.id, linux, current_platform())
+    with _FINGERPRINT_LOCK:
+        hit = _FINGERPRINTS.get(key)
+    if hit is None:
+        hit = fingerprint(tc, linux)
+        with _FINGERPRINT_LOCK:
+            _FINGERPRINTS[key] = hit
+    return hit
+
+
 def changed(tid: str, manifest: dict, where: Path | None = None) -> bool:
     """Whether toolchains.toml's entry changed since this install: a pack moved its Windows SDK into a toolchain of its
     own, and an install that kept the SDK inside would have built without the SDK's new folder. An install
     made before installs recorded their entry's fingerprint is judged by the archives it records; one that still
     matches is given the fingerprint (in `where`, its folder, when it can be written), so a later change to the entry
     is seen too."""
-    tc = registry().get(tid)
+    tc = _entry(tid)
     if tc is None:  # (a project names a toolchain decompdecomp doesn't have: known())
         return False
     linux = bool(manifest.get("wsl") or manifest.get("linux_vm"))
-    now = fingerprint(tc, linux)
+    now = _entry_fingerprint(tc, linux)
     if "fingerprint" in manifest:
         return manifest["fingerprint"] != now
     if "parts" not in manifest:  # (not one install() wrote)

@@ -720,6 +720,37 @@ def test_an_install_made_before_fingerprints_is_judged_by_its_archives(tc_root):
     assert toolchains.changed("msvc2015", {"parts": old, "commit": None, "wsl": False})
 
 
+def test_changed_uses_single_entry_without_rebuilding_full_registry(tc_root, monkeypatch):
+    """changed() looks up one toolchain with _entry() instead of instantiating every entry in toolchains.toml."""
+    assert toolchains.registry is toolchains._REGISTRY
+    tc = toolchains.get("wibo")
+    manifest = {"id": "wibo", "fingerprint": toolchains.fingerprint(tc, False), "wsl": False}
+
+    entries = []
+    real_entry = toolchains._entry
+    created = []
+    real_cls = toolchains.Toolchain
+
+    def spy_entry(tid):
+        entries.append(tid)
+        return real_entry(tid)
+
+    def spy_cls(*args, **kwargs):
+        created.append(kwargs.get("id") or (args[0] if args else None))
+        return real_cls(*args, **kwargs)
+
+    monkeypatch.setattr(toolchains, "_entry", spy_entry)
+    monkeypatch.setattr(toolchains, "Toolchain", spy_cls)
+
+    assert not toolchains.changed("wibo", manifest)
+    assert entries == ["wibo"]
+    assert created == ["wibo"]  # one Toolchain constructed, not all 66+ from registry()
+
+    assert toolchains.changed("wibo", {**manifest, "fingerprint": "0" * 16})
+    assert entries == ["wibo", "wibo"]
+    assert created == ["wibo", "wibo"]
+
+
 def test_a_manifest_is_never_seen_half_written(tc_root, monkeypatch):
     """installed() can add the fingerprint to an older manifest while /api/state and builds read it: it's written to
     a file beside it and moved over it in one step, so a reader finds the old one or the new one, and nothing else
