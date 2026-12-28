@@ -906,10 +906,10 @@ name = "CodeWarrior for GameCube and Wii"
 kind = "compiler-pack"
 platform = "GameCube/Wii"
 license = "proprietary"
-source = "files.decomp.dev compilers_20251118.zip (the decomp community's archive)"
+source = "decomp.dev's compilers_20251118.zip (the decomp community's archive), from archaic-toolchains/decompdev-compilers"
 description = "Every CodeWarrior version GameCube and Wii games were built with (GC 1.0-3.0a5, Wii 0x4201-1.7), SN ProDG and the Xbox 360 compilers. Windows programs, run through wibo on Linux and macOS."
 [[mwcc.parts]]
-url = "https://files.decomp.dev/compilers_20251118.zip"
+url = "https://github.com/archaic-toolchains/decompdev-compilers/releases/download/2026-11-10/compilers_20251118.zip"
 sha256 = "69b0d4980a2eccea4ae6e70b486714b5190cb6c75e3bc7b8fb5878a8854d0d1c"
 
 [mwccarm]
@@ -1095,7 +1095,7 @@ into = "7.1"
 # its compiler passes (c1, c1xx) msvcp71.dll beside them, or Windows stops it with "MSVCR71.dll was not found" (7.0's
 # archive carries its MSVCR70.DLL). Both are 7.1's redistributable DLLs, from the archive mwcc already pins.
 [[msvc.parts]]
-url = "https://files.decomp.dev/compilers_20251118.zip"
+url = "https://github.com/archaic-toolchains/decompdev-compilers/releases/download/2026-11-10/compilers_20251118.zip"
 sha256 = "69b0d4980a2eccea4ae6e70b486714b5190cb6c75e3bc7b8fb5878a8854d0d1c"
 keep = { "X360/14.00.2110/msvcr71.dll" = "Bin/msvcr71.dll", "X360/14.00.2110/msvcp71.dll" = "Bin/msvcp71.dll" }
 into = "7.1"
@@ -1150,12 +1150,12 @@ subdir = "msvc1000_sp1-09a53c11f781ec9ab5e66772ba720b9d85e4c2a4"
 keep = { "VC/bin" = "Bin", "Microsoft SDKs/Windows/v7.0A/Include" = "Include", "VC/include" = "Include" }
 into = "10.0SP1"
 [[msvc2005.parts]]
-url = "https://files.decomp.dev/compilers_20251118.zip"
+url = "https://github.com/archaic-toolchains/decompdev-compilers/releases/download/2026-11-10/compilers_20251118.zip"
 sha256 = "69b0d4980a2eccea4ae6e70b486714b5190cb6c75e3bc7b8fb5878a8854d0d1c"
 keep = { "X360/16.00.11886.00/msvcp100.dll" = "Bin/msvcp100.dll" }
 into = "10.0"
 [[msvc2005.parts]]
-url = "https://files.decomp.dev/compilers_20251118.zip"
+url = "https://github.com/archaic-toolchains/decompdev-compilers/releases/download/2026-11-10/compilers_20251118.zip"
 sha256 = "69b0d4980a2eccea4ae6e70b486714b5190cb6c75e3bc7b8fb5878a8854d0d1c"
 keep = { "X360/16.00.11886.00/msvcp100.dll" = "Bin/msvcp100.dll" }
 into = "10.0SP1"

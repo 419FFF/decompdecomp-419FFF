@@ -1,6 +1,7 @@
 "use strict";  // each script is strict on its own (see base.js)
 /* ------------------------------------------------------------------ home */
 let picked = null;
+let consentPack = "";
 
 /* Once, after this version's first start: the old `decomp mcp` entries it took out of the agents' settings
    (app/cleanup.py), each a sentence from the app, until the user dismisses them. Those entries started decompdecomp
@@ -89,6 +90,7 @@ function removeMissingProject(p) {
 
 function resetDrop() {
   picked = null;
+  consentPack = "";
   $("dropIdle").hidden = false;
   $("dropPicked").hidden = true;
   $("dropBusy").hidden = true;
@@ -178,19 +180,33 @@ const CW_PACK = {
 const cwPack = (id) => CW_PACK[id] || ((tc) => ({ title: tc?.name || id, note: CW_PACK.msvc2015.note,
   text: `Install ${tc?.name || id}: ${tc?.description || ""} It's proprietary software, kept by the decomp community: `
     + "only if you accept that." }))((S.st?.toolchains || []).find((t) => t.id === id));
+const proprietaryPack = (id) => id && (CW_PACK[id] || (S.st?.toolchains || []).some((t) => t.id === id && t.license === "proprietary")) ? id : "";
 // the pack the game's program asks for (a PC game's Visual C++: pcPack), else its console's first
 const packOf = (info) => {
-  const id = info?.pack || consoleOf(info?.platform)?.packs[0];
-  return CW_PACK[id] || (S.st?.toolchains || []).some((t) => t.id === id && t.license === "proprietary") ? id : "";
+  const id = info?.pack !== undefined ? info.pack : consoleOf(info?.platform)?.packs[0];
+  return proprietaryPack(id);
 };
+const chosenCompiler = (info) => {
+  const row = $("compilerRow"), pick = $("compilerPick");
+  const tc = row && !row.hidden && pick ? pick.value : "";
+  if (!tc) return null;
+  const shown = info?.platform === "gcwii" ? [consoleOf("gc"), consoleOf("wii")].filter(Boolean) : [consoleOf(info?.platform)].filter(Boolean);
+  return shown.flatMap((c) => c.compilers || []).find((c) => c.id === tc) || null;
+};
+// the pack the currently chosen compiler needs ("" for a user's own kit copy), else the program's pack
+function selectedPack(info) {
+  const chosen = chosenCompiler(info);
+  if (chosen && chosen.pack !== undefined && chosen.pack !== null) return chosen.pack === "" ? "" : proprietaryPack(chosen.pack);
+  return packOf(info);
+}
 
-/* Which Visual C++ pack a 32-bit Windows program needs, from the head bytes the drop has read: scratch.describe in
-   short, and the pack its version builds with the server's (the PC console's pack_by_version, its 2015-and-newer
-   builds' vc14_builds), so a new pack needs nothing here. A game of 2005-2010 was offered the 6.0-7.1 pack, and its
+/* Which Visual C++ built a Windows program, from the head bytes the drop has read: scratch.describe in short. The
+   pack that version builds with is the server's (the PC console's pack_by_version, its 2015-and-newer builds'
+   vc14_builds), so a new pack needs nothing here. A game of 2005-2010 was offered the 6.0-7.1 pack, and its
    import then asked for 2005-2010's. Its Rich header
    counts the files each tool built (product id << 16 | build, XORed with its key): the compiler whose build is also
    the linker's built the game's own code, else the version that built the most files; without a Rich header, the
-   linker's version says. (tests/test_pc_debug.py keeps these ids scratch.RICH_COMPILERS' and RICH_LINKERS'.) */
+   linker's version says. (tests/test_gui.py keeps these ids scratch.RICH_COMPILERS' and RICH_LINKERS'.) */
 const RICH_COMPILERS = {  // version -> its compilers' product ids (whole-program ones too), as [from, to) ranges
   "6.0": [[0x0a, 0x0c], [0x15, 0x19], [0x23, 0x25], [0x30, 0x36]], "7.0": [[0x1c, 0x1e], [0x39, 0x3b], [0x2b, 0x2d], [0x41, 0x45]],
   "7.1": [[0x4c, 0x56], [0x5f, 0x69]], "8.0": [[0x6d, 0x77], [0x82, 0x83]], "9.0": [[0x83, 0x87], [0x89, 0x90]],
@@ -199,7 +215,7 @@ const RICH_COMPILERS = {  // version -> its compilers' product ids (whole-progra
 };
 const RICH_LINKERS = [0x04, 0x13, 0x1e, 0x20, 0x25, 0x28, 0x3c, 0x3d, 0x47, 0x56, 0x5a, 0x78, 0x91, 0x9d, 0xba, 0xcc,
   0xde, 0xf0, 0x102];
-function pcPack(head, pe) {
+function pcVersion(head, pe) {
   const pc = consoleOf("pc") || {};
   const word = (at) => new DataView(head.buffer).getUint32(at, true);
   const find = (bytes, from, to, back) => {
@@ -221,21 +237,20 @@ function pcPack(head, pe) {
     if (version) files.set(`${version} ${build}`, (files.get(`${version} ${build}`) || 0) + count);
   }
   const most = (counts) => [...counts].reduce((best, kv) => (kv[1] > best[1] ? kv : best))[0];
-  let version;
-  if (!files.size) {  // the linker's version: 6.0, 7.10, 8.0, 14.16...
+  if (!files.size) {  // the linker's version: 6.0, 7.10, 8.0, 14.16... (4.x's is 3.0 to 4.2)
     const major = head[pe + 24 + 2], minor = head[pe + 24 + 3];
-    version = major === 6 ? "6.0" : major === 7 ? (minor >= 10 ? "7.1" : "7.0")
-      : `${major}.${major === 14 ? Math.floor(minor / 10) : 0}`;
+    return major === 3 ? "4.0" : major === 4 ? `4.${Math.min(Math.floor(minor / 10), 2)}` : major === 6 ? "6.0"
+      : major === 7 ? (minor >= 10 ? "7.1" : "7.0") : `${major}.${major === 14 ? Math.floor(minor / 10) : 0}`;
   }
-  else if ([...files.keys()].some((k) => linkers.has(+k.split(" ")[1])))
-    version = most([...files].filter(([k]) => linkers.has(+k.split(" ")[1]))).split(" ")[0];
-  else {
-    const byVersion = new Map();
-    for (const [k, n] of files) byVersion.set(k.split(" ")[0], (byVersion.get(k.split(" ")[0]) || 0) + n);
-    version = most(byVersion);
-  }
-  const packs = pc.pack_by_version || {};
-  return packs[version] || packs[""] || "msvc";
+  if ([...files.keys()].some((k) => linkers.has(+k.split(" ")[1])))
+    return most([...files].filter(([k]) => linkers.has(+k.split(" ")[1]))).split(" ")[0];
+  const byVersion = new Map();
+  for (const [k, n] of files) byVersion.set(k.split(" ")[0], (byVersion.get(k.split(" ")[0]) || 0) + n);
+  return most(byVersion);
+}
+function pcPack(version) {
+  const packs = consoleOf("pc")?.pack_by_version || {};
+  return packs[version] ?? (packs[""] || "msvc");
 }
 const MB = (n) => (n < 1048576 ? `${Math.max(1, Math.round(n / 1024))} KiB` : `${(n / 1048576).toFixed(n < 10485760 ? 1 : 0)} MiB`);
 
@@ -301,9 +316,11 @@ function identifyHead(head, file) {
     const imageBase = pe64 ? dv.getUint32(pe + 52, true) * 2 ** 32 + dv.getUint32(pe + 48, true)
       : dv.getUint32(pe + 52, true);
     const dll = (dv.getUint16(pe + 22, true) & 0x2000) !== 0;  // (its header says so, whatever the file's name)
+    const version = pcVersion(head, pe), target = pe64 ? "x64" : "x86";
+    const own = !!consoleOf("pc")?.own_versions?.[target]?.includes(version);  // (it builds with a copy of the user's own)
     return { ...base, platform: "win32", order: `${pe64 ? "64-bit " : ""}Windows program (${dll ? ".dll" : ".exe"})`, dll,
       entry: dv.getUint32(pe + 40, true) ? imageBase + dv.getUint32(pe + 40, true) : null,  // (a DLL can have none)
-      pack: pe64 ? consoleOf("pc")?.pack_x64 || "msvc2015" : pcPack(head, pe), target: pe64 ? "x64" : "x86" };
+      pack: own ? "" : pe64 ? consoleOf("pc")?.pack_x64 || "msvc2015" : pcPack(version), target, own };
   }
   if (isXbe(head, dv)) return { ...base, platform: "xbox", order: "Xbox program (XBE)" };
   if (head.length >= 64 && text(0, 4) === "\x7fELF" && head[4] === 2 && head[5] === 1
@@ -449,7 +466,8 @@ async function pickFile(file, extras = []) {
 function setupCompilers(info) {
   const p = info.platform, select = $("compilerPick"), note = $("compilerNote");
   const con = consoleOf(p) || { mode: "", compilers: [], packs: [], default_compiler: "" };
-  $("compilerRow").hidden = false; note.hidden = true; $("mwConsent").hidden = true; $("mwAccept").checked = false;
+  $("compilerRow").hidden = false; note.hidden = true; $("mwConsent").hidden = true; $("mwAccept").checked = false; consentPack = "";
+  select.onchange = null;
   $("allCompilers").hidden = true;
   // where the import recognises library code: the project covers the game's own code, or the whole program
   $("scopeRow").hidden = !con.sets_aside; $("scopePick").value = "game";
@@ -477,12 +495,29 @@ function setupCompilers(info) {
     .map((v) => `<option value="${esc(v.id)}" ${chosen(c, v) ? "selected" : ""}>${esc(v.name)}</option>`).join("");
   select.innerHTML = shown.map((c) => `<optgroup label="${esc(c.name)}">${options(c)}</optgroup>`).join("")
     + (con.default_compiler ? "" : `<option value="" selected>Let decompdecomp pick (from the program itself)</option>`);
-  const pack = packOf(info);
+  select.value = con.default_compiler || "";
+  select.onchange = () => updatePackConsent(info);
+  updatePackConsent(info);
+}
+
+function updatePackConsent(info) {
+  const con = consoleOf(info?.platform) || {};
+  if (!info || con.mode === "rom") return;
+  const note = $("compilerNote"), chosen = chosenCompiler(info), pack = selectedPack(info);
+  const usingOwn = !pack && (chosen ? chosen.pack === "" : !!info.own);
   note.hidden = false;
-  note.textContent = con.import_error || con.import_note || (pack ? cwPack(pack).note : "This project uses its console's compiler. Install it in Compilers & tools before importing.");
-  if (!pack || con.import_error) return;
+  note.textContent = con.import_error || con.import_note || (pack ? cwPack(pack).note
+    : usingOwn ? "Uses your own configured compiler copy (nothing is downloaded)."
+    : "This project uses its console's compiler. Install it in Compilers & tools before importing.");
+  if (!pack || con.import_error) {
+    $("mwConsent").hidden = true; $("mwAccept").checked = false; consentPack = "";
+    updateAnalyse();
+    return;
+  }
   $("mwText").textContent = cwPack(pack).text;
+  if (consentPack !== pack) { $("mwAccept").checked = false; consentPack = pack; }
   $("mwConsent").hidden = !!(S.st?.toolchains || []).find((t) => t.id === pack && t.installed);
+  updateAnalyse();
 }
 
 /* The compilers of a game's console this computer doesn't have (every PlayStation's for a disc not read yet: a CHD
@@ -578,7 +613,7 @@ $("errBack").onclick = (e) => { e.stopPropagation(); resetDrop(); };
 
 async function ensureCodeWarrior() {
   if ($("mwConsent").hidden) return;
-  const id = packOf(picked?.info);
+  const id = selectedPack(picked?.info);
   if (!id) return;
   $("busyTitle").textContent = `Installing ${cwPack(id).title}…`;
   const { job } = await api("/api/toolchain", { method: "POST", body: { id, accept_license: true } });
@@ -593,7 +628,7 @@ $("analyse").onclick = async () => {
   if (!$("mwConsent").hidden) {
     $("dropPicked").hidden = true; $("dropBusy").hidden = false; $("impUp").hidden = true;
     try { await ensureCodeWarrior(); } catch (e) {
-      importFailed(cwPack(packOf(picked.info)).title, e, $("jobLog").textContent);
+      importFailed(cwPack(selectedPack(picked.info)).title, e, $("jobLog").textContent);
       return;
     }
   }

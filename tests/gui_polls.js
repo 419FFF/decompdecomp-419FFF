@@ -124,9 +124,9 @@ const settle = async () => { for (let i = 0; i < SETTLE_TICKS; i++) await tick()
   await settle();
   const notes = vm.runInContext("N.live.map((x) => x.el.innerHTML.replace(/<[^>]+>/g, '').replace(/\\s+/g, ' ').trim())", ctx);
   const unread = vm.runInContext("N.unread", ctx);
-  // a 32-bit Windows program's first 0x400 bytes, made by hand: the DOS header, a Rich header of [product id, build,
-  // files] entries XORed with its key, the PE header with the linker's [major, minor] version (h.used: its length)
-  vm.runInContext(`function pcProgram(rich, linker) {
+  // a 32-bit or 64-bit Windows program's first 0x400 bytes, made by hand: the DOS header, a Rich header of [product id,
+  // build, files] entries XORed with its key, the PE header with the linker's [major, minor] version (h.used: its length)
+  vm.runInContext(`function pcProgram(rich, linker, x64 = false) {
     const key = [0x5a, 0x17, 0x3c, 0x91], bytes = [0x4d, 0x5a, ...new Array(0x3e + 0x40).fill(0)];
     if (rich.length) {
       const plain = [..."DanS"].map((c) => c.charCodeAt(0)).concat(new Array(12).fill(0));
@@ -138,8 +138,9 @@ const settle = async () => { for (let i = 0; i < SETTLE_TICKS; i++) await tick()
     }
     while (bytes.length % 8) bytes.push(0);
     const pe = bytes.length;
-    bytes.push(0x50, 0x45, 0, 0, 0x4c, 0x01, 3, 0, ...new Array(12).fill(0), 0xe0, 0, 0x02, 0x01);
-    bytes.push(0x0b, 0x01, ...linker, ...new Array(0xe0 - 4).fill(0));
+    const opt = x64 ? 0xf0 : 0xe0;
+    bytes.push(0x50, 0x45, 0, 0, ...(x64 ? [0x64, 0x86] : [0x4c, 0x01]), 3, 0, ...new Array(12).fill(0), opt, 0, 0x02, 0x01);
+    bytes.push(0x0b, x64 ? 0x02 : 0x01, ...linker, ...new Array(opt - 4).fill(0));
     const h = new Uint8Array(0x400);
     h.set(bytes);
     h[0x3c] = pe;
@@ -217,6 +218,12 @@ const settle = async () => { for (let i = 0; i < SETTLE_TICKS; i++) await tick()
       const hex = [...h.slice(0, h.used)].map((b) => b.toString(16).padStart(2, "0")).join("");
       return [hex, info.pack, packOf(info), info.target];
     })),
+    // old linkers without a Rich header: 2.5x -> 2.0, 3.x -> 4.0, 4.00 -> 4.0, 4.10 -> 4.1, 4.20 -> 4.2, 5.00 -> 5.0
+    pcOldLinkers: [[2, 50], [3, 0], [3, 10], [4, 0], [4, 10], [4, 20], [5, 0]].map((linker) => {
+      const h = pcProgram([], linker);
+      const hex = [...h.slice(0, h.used)].map((b) => b.toString(16).padStart(2, "0")).join("");
+      return [hex, pcVersion(h, h[0x3c])];
+    }),
     // a PSP's UMD image and programs are told apart from the PS2's; what can't be read yet says what to do instead
     psp: (() => {
       const head = (writes) => {
@@ -457,6 +464,80 @@ const settle = async () => { for (let i = 0; i < SETTLE_TICKS; i++) await tick()
     } finally {
       document.getElementById = original;
       S.st = was;
+    }
+  })()`, ctx);
+  checks.pcOwnCompiler = await vm.runInContext(`(async () => {
+    const was = S.st, original = document.getElementById, oldPicked = picked;
+    const nodes = {};
+    document.getElementById = (id) => nodes[id] || (nodes[id] = { hidden: false, checked: false, disabled: false, innerHTML: "", textContent: "", value: "", insertAdjacentHTML() {} });
+    try {
+      const pc = SERVER_CONSOLES.find((c) => c.id === "pc");
+      const own32 = { id: "MSVC/own-17.0.50727", name: "your Visual C++ 2012 (17.0.50727.1)", built: "your own copy", target: "x86", pack: "" };
+      const own64 = { id: "MSVC/own-17.0.50727-x64", name: "your Visual C++ 2012 (17.0.50727.1, 64-bit)", built: "your own copy", target: "x64", pack: "" };
+      const compilers = [...pc.compilers, own32, own64];
+      const toolchains = [
+        { id: "msvc", license: "proprietary", installed: false },
+        { id: "msvc2005", license: "proprietary", installed: false },
+        { id: "msvc2015", license: "proprietary", installed: false },
+      ];
+      const asFile = (h) => ({ name: "game.exe", size: h.length, slice: () => ({ arrayBuffer: async () => h.buffer }) });
+      const pickOption = (id) => { $("compilerPick").value = id; $("compilerPick").onchange?.(); };
+      const state = () => ({ pack: selectedPack(picked.info), consent: !$("mwConsent").hidden, disabled: $("analyse").disabled });
+      const dropWith = async (h, own_versions) => {
+        S.st = { consoles: [{ ...pc, compilers, own_versions }], toolchains };
+        await pickFile(asFile(h));
+        $("own").checked = true; updateAnalyse();
+      };
+      const h32 = pcProgram([[0xd2, 50727, 30], [0xcc, 50727, 1]], [11, 0]);
+      const h64 = pcProgram([[0xd2, 50727, 30], [0xcc, 50727, 1]], [11, 0], true);
+      // 32-bit 2012 program, without own_versions: auto asks for msvc2005, explicit pick switches packs cleanly
+      await dropWith(h32, { x86: [], x64: [] });
+      const autoMissing = state();
+      pickOption(own32.id);
+      const pickedOwn = { ...state(), note: $("compilerNote").textContent };
+      pickOption("MSVC/6.0");
+      const pickedSix = state();
+      $("mwAccept").checked = true; updateAnalyse();
+      const acceptedSix = !$("analyse").disabled;
+      pickOption("MSVC/10.0");
+      const consentReset = { ...state(), accepted: $("mwAccept").checked };
+      pickOption(own32.id);
+      const pickedOwnAgain = state();
+      pickOption("");
+      const backToAuto = state();
+      // 32-bit 2012 program, with user's own 32-bit 2012 copy: auto asks for no pack, picking a pack asks again
+      await dropWith(h32, { x86: ["11.0"], x64: [] });
+      const autoOwn = { infoPack: picked.info.pack, packOf: packOf(picked.info), ...state(), note: $("compilerNote").textContent };
+      pickOption("MSVC/10.0");
+      const autoOwnThenPack = state();
+      // 64-bit 2012 program: a 32-bit copy does not cover it; a 64-bit copy covers auto without a pack
+      await dropWith(h64, { x86: ["11.0"], x64: [] });
+      const x64NeedsPack = state();
+      await dropWith(h64, { x86: [], x64: ["11.0"] });
+      const x64AutoOwn = { infoPack: picked.info.pack, packOf: packOf(picked.info), ...state() };
+      pickOption("MSVC/14.16-x64");
+      const x64AutoOwnThenPack = state();
+      pickOption(own64.id);
+      const x64PickedOwn = state();
+      // Old linkers without a Rich header: 4.20 -> 4.2, 4.10 -> 4.1, 3.x -> 4.0
+      await dropWith(pcProgram([], [4, 20]), { x86: ["4.2"], x64: [] });
+      const linker42Own = { infoPack: picked.info.pack, ...state() };
+      await dropWith(pcProgram([], [4, 10]), { x86: ["4.2"], x64: [] });
+      const linker41StillPack = state();
+      await dropWith(pcProgram([], [3, 0]), { x86: ["4.0", "4.1"], x64: [] });
+      const linker3xOwn = { infoPack: picked.info.pack, ...state() };
+      await dropWith(pcProgram([], [4, 10]), { x86: ["4.0", "4.1"], x64: [] });
+      const linker41Own = { infoPack: picked.info.pack, ...state() };
+      return {
+        autoMissing, pickedOwn, pickedSix, acceptedSix, consentReset, pickedOwnAgain, backToAuto,
+        autoOwn, autoOwnThenPack,
+        x64NeedsPack, x64AutoOwn, x64AutoOwnThenPack, x64PickedOwn,
+        linker42Own, linker41StillPack, linker3xOwn, linker41Own,
+      };
+    } finally {
+      document.getElementById = original;
+      S.st = was;
+      picked = oldPicked;
     }
   })()`, ctx);
   checks.ps4Drop = await vm.runInContext(`(async () => {

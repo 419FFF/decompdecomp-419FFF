@@ -1010,3 +1010,24 @@ def test_mirror_and_upstream_failure_raises_upstream_error(tmp_path, monkeypatch
             sha256="c" * 64,
             proprietary=False,
         )
+
+
+def test_compiler_packs_use_github_archive_not_sunset_decomp_dev():
+    """files.decomp.dev was sunset and broke installs of mwcc, msvc (7.1 runtime DLLs), and msvc2005 (msvcp100.dll):
+    all four parts pin the same compilers_20251118.zip archive on GitHub with the exact same sha256."""
+    expected_url = "https://github.com/archaic-toolchains/decompdev-compilers/releases/download/2026-11-10/compilers_20251118.zip"
+    expected_sha = "69b0d4980a2eccea4ae6e70b486714b5190cb6c75e3bc7b8fb5878a8854d0d1c"
+    reg = toolchains.registry()
+    for tc in reg.values():
+        assert "files.decomp.dev" not in tc.source, tc.id
+        for part in tc.parts:
+            assert "files.decomp.dev" not in part["url"], (tc.id, part["url"])
+    pinned = [
+        (tid, part)
+        for tid in ("mwcc", "msvc", "msvc2005")
+        for part in reg[tid].parts
+        if part["url"] == expected_url
+    ]
+    assert len(pinned) == 4
+    assert [tid for tid, _ in pinned] == ["mwcc", "msvc", "msvc2005", "msvc2005"]
+    assert all(part["sha256"] == expected_sha for _, part in pinned)

@@ -430,6 +430,44 @@ def test_a_pc_game_dropped_before_the_page_loaded_is_offered_its_pack_and_32_bit
     assert not any(option.endswith("-x64") for option in drop["options"]), drop
 
 
+def test_the_drop_zone_reads_old_visual_cpp_linkers_as_the_import_does(gui):
+    """Without a Rich header, linker 3.x is Visual C++ 4.0, 4.10 is 4.1, and 4.20 is 4.2, matching scratch.describe:
+    someone with their own 4.2 copy isn't asked to install a pack when dropping a 4.2 program."""
+    from decompnet.consoles.pc import scratch
+
+    seen = gui["checks"]["pcOldLinkers"]
+    for head, version in seen:
+        assert version == scratch.describe(bytes.fromhex(head)).version, head
+    assert [v for _, v in seen] == ["2.0", "4.0", "4.0", "4.0", "4.1", "4.2", "5.0"]
+
+
+def test_a_pc_game_using_the_users_own_compiler_never_requires_a_pack_download(gui):
+    """A 32-bit or 64-bit Visual C++ program built with a user's own copy asks for no pack download, whether the user
+    picks the copy explicitly or lets decompdecomp pick it (including old linkers without a Rich header)."""
+    c = gui["checks"]["pcOwnCompiler"]
+    assert c["autoMissing"] == c["backToAuto"] == {"pack": "msvc2005", "consent": True, "disabled": True}
+    assert c["pickedOwn"]["pack"] == "" and not c["pickedOwn"]["consent"] and not c["pickedOwn"]["disabled"]
+    assert "nothing is downloaded" in c["pickedOwn"]["note"]
+    assert c["pickedOwnAgain"] == {"pack": "", "consent": False, "disabled": False}
+    assert c["pickedSix"] == {"pack": "msvc", "consent": True, "disabled": True}
+    assert c["acceptedSix"] is True
+    assert c["consentReset"] == {"pack": "msvc2005", "consent": True, "disabled": True, "accepted": False}
+    assert c["autoOwn"]["infoPack"] == "" and c["autoOwn"]["packOf"] == ""
+    assert not c["autoOwn"]["consent"] and not c["autoOwn"]["disabled"]
+    assert "nothing is downloaded" in c["autoOwn"]["note"]
+    assert c["autoOwnThenPack"] == {"pack": "msvc2005", "consent": True, "disabled": True}
+    # 64-bit programs: only a 64-bit own copy satisfies auto-pick; explicit pick still works either way
+    assert c["x64NeedsPack"] == {"pack": "msvc2015", "consent": True, "disabled": True}
+    assert c["x64AutoOwn"] == {"infoPack": "", "packOf": "", "pack": "", "consent": False, "disabled": False}
+    assert c["x64AutoOwnThenPack"] == {"pack": "msvc2015", "consent": True, "disabled": True}
+    assert c["x64PickedOwn"] == {"pack": "", "consent": False, "disabled": False}
+    # Old linkers without a Rich header: 4.20 -> 4.2, 4.10 -> 4.1, 3.x -> 4.0
+    assert c["linker42Own"] == {"infoPack": "", "pack": "", "consent": False, "disabled": False}
+    assert c["linker41StillPack"] == {"pack": "msvc", "consent": True, "disabled": True}
+    assert c["linker3xOwn"] == {"infoPack": "", "pack": "", "consent": False, "disabled": False}
+    assert c["linker41Own"] == {"infoPack": "", "pack": "", "consent": False, "disabled": False}
+
+
 def test_the_drop_zone_knows_the_visual_cpp_ids_the_import_knows():
     """home.js reads a dropped program's Rich header for the pack to offer (pcPack): its ids are scratch's."""
     from decompnet.consoles.pc import scratch
