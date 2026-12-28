@@ -15,7 +15,7 @@ from pathlib import Path
 
 from decompnet.hostenv import NO_WINDOW
 
-from . import scoring, toolchains
+from . import bytesteps, scoring, toolchains
 from .elfobj import FunctionObj
 
 # What m2c's --valid-syntax output needs to compile: its unknown types and macros, defined the simplest way that
@@ -393,4 +393,4 @@ def run_m2c(asm_text: str, name: str, target: str, context_header: str = "", dat
             res = subprocess.run(argv[:i] + argv[i + 2:], capture_output=True, text=True, timeout=timeout,
                                  encoding="utf-8", errors="replace", creationflags=NO_WINDOW)
         out = res.stdout.strip()
-        return out if res.returncode == 0 and out else None
+        return bytesteps.in_elements(out, name) if res.returncode == 0 and out else None
