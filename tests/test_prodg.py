@@ -182,3 +182,34 @@ def test_the_brief_names_the_compiler_before_the_first_try(monkeypatch, tmp_path
     assert all(part in line for part in said) and unsaid not in line
     monkeypatch.setattr(prodg, "settings", lambda root: None)
     assert prodg.brief(SimpleNamespace(root=tmp_path), None, "f") == []  # (a project of one compiler)
+
+
+def test_a_machine_draft_is_told_what_is_outside_the_small_data_areas(tmp_path):
+    (tmp_path / "config" / "G").mkdir(parents=True)
+    (tmp_path / "config" / "G" / "symbols.txt").write_text(
+        "f = .text:0x80003300; // type:function\nfar = .bss:0x80200000; // type:object size:0x4\n"
+        "table = .data:0x80100000; // type:object\nnear = .sbss:0x80260000; // type:object size:0x4\n")
+    far = prodg.far_data(tmp_path)
+    assert far == {"far", "table"}
+    draft = ("s32 f(void) {\n    extern s32 far;\n    extern s32 near;\n    extern u8 *table;\n"
+             "    g(&far, table);\n    near = far;\n    return far.unk4;\n}\n")
+    assert prodg.tell(draft, "f", far) == (
+        "s32 f(void) {\n    extern s32 far[];\n    extern s32 near;\n    extern u8 *table[];\n"
+        "    g(far, table[0]);\n    near = far[0];\n    return far[0].unk4;\n}\n")
+
+
+def test_arguments_a_function_never_reads_keep_their_registers():
+    assert prodg.tell("void f(void *arg2) {\n}\n", "f", ()) == "void f(s32 arg0, s32 arg1, void *arg2) {\n}\n"
+    for kept in ("void f(void *arg0, s32 arg2) {\n}\n", "void f(void) {\n    g(arg1);\n}\n"):
+        assert prodg.tell(kept, "f", ()) == kept
+
+
+def test_a_draft_that_would_not_compile_is_loosened():
+    draft = ("s32 f(void *arg0) {\n    void g(s32, s32);\n    void h(s32);\n    void k(s32);\n"
+             "    g(1);\n    k(2);\n    if (h(3) != 0) {\n        *(arg0 + 4) = 1;\n    }\n"
+             "    *(s16 *)(arg0 + 8) = sp10;\n    return *(void *)0xCC006000;\n}\n")
+    assert prodg.loosen(draft, "f") == (
+        "#pragma mpwc_relax on\ns32 f(s8 *arg0) {\n    s32 sp10;\n    void g();\n    s32 h(s32);\n    void k(s32);\n"
+        "    g(1);\n    k(2);\n    if (h(3) != 0) {\n        *(s32 *)(arg0 + 4) = 1;\n    }\n"
+        "    *(s16 *)(arg0 + 8) = sp10;\n    return *(s32 *)0xCC006000;\n}\n")
+    assert prodg.loosen("s32 other;\n", "f") == "s32 other;\n"

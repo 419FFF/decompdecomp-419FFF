@@ -4549,7 +4549,13 @@ class ForkEngine:
             current = (fp.root / unit.source).read_text(errors="replace", encoding="utf-8")
         except OSError:
             current = ""
-        yield "", "/* machine draft (m2c), tried by autopilot */\n" + drafts.self_contained(text, span, current)
+        made = drafts.self_contained(text, span, current)
+        if (fp.root / "prodg.json").exists():
+            symbol = meta.get("symbol") or fn["name"]
+            made = prodg.tell(made, symbol, prodg.far_data(fp.root))
+            yield "", "/* machine draft (m2c), tried by autopilot */\n" + made
+            made = prodg.loosen(made, symbol)
+        yield "", "/* machine draft (m2c), tried by autopilot */\n" + made
 
     def autopilot_one(self, agent: Agent, proj, fid: int, only=None) -> str:
         """match | near | far | fail | skip, for one function's drafts, each built and diffed like an agent's, until

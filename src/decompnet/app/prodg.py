@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import re
 import subprocess
 from pathlib import Path
 
@@ -210,3 +211,85 @@ def attempt(forks, agent, proj, fp, fn, unit, symbol: str, source: str, quiet: i
                 "score": score, "matched": False, "percent": pct}
     return {"text": f"✅ MATCH! {name} is 100% identical to the original (compiled with {NAMES[by]}). Committed to git in "
                     "the project. Call claim_function for the next one.", "score": 0, "matched": True}
+
+
+# ---- machine drafts (m2c) made to say what this compiler needs told
+SMALL = (".sdata", ".sbss", ".sdata2", ".sbss2")
+_SECTION = re.compile(r"^(\w+) = (\.\w+):", re.M)
+_ONE = re.compile(r"^(\s*extern\s+(?:const\s+|volatile\s+)*(?:unsigned\s+|signed\s+)?\w+(?:\s+|\s*\*+\s*))(\w+)\s*;", re.M)
+
+
+def far_data(root: Path) -> frozenset[str]:
+    """The names of a project's data outside the small data areas."""
+    return frozenset(name for path in sorted(root.glob("config/*/symbols.txt"))
+                     for name, section in _SECTION.findall(path.read_text(encoding="utf-8", errors="replace"))
+                     if section not in SMALL and section not in (".text", ".init"))
+
+
+def tell(draft: str, name: str, far) -> str:
+    """A machine draft with two things put right that m2c can't write for GCC here.
+
+    Data of 8 bytes or less is taken to be in a small data area, and read with one instruction instead of two, so what
+    isn't there is declared as an array without a size. And a function's first arguments, when it never reads them, are
+    left out: every one after them would then come in the wrong register."""
+    for m in list(_ONE.finditer(draft)):
+        if m.group(2) not in far:
+            continue
+        var = re.escape(m.group(2))
+        draft = draft.replace(m.group(0), f"{m.group(1)}{m.group(2)}@[];")
+        draft = re.sub(rf"&{var}\b(?!@)", f"{m.group(2)}@", draft)
+        draft = re.sub(rf"\b{var}\b(?!@)", f"{m.group(2)}@[0]", draft).replace(f"{m.group(2)}@", m.group(2))
+    head = re.search(rf"\b{re.escape(name)}\s*\(([^)]*)\)\s*\{{", draft)
+    if head and (first := re.search(r"\barg([1-9])\b", head.group(1))) and not re.search(r"\barg0\b", head.group(1)):
+        unread = "".join(f"s32 arg{i}, " for i in range(int(first.group(1))))
+        draft = draft[:head.start(1)] + unread + draft[head.start(1):]
+    return draft
+
+
+_PROTO = re.compile(r"^(\s*(?:extern\s+)?)(\w[\w ]*?[ *]+)(\w+)\(([^()]*)\);(\s*(?:/\*.*\*/)?\s*)$", re.M)
+_CAST = re.compile(r"\s*(?:const\s+|volatile\s+)*(?:unsigned\s+|signed\s+)?\w+\s*\*+\s*\)")
+_DEREF = re.compile(r"((?:^|[=(,;{!&|<>+\-~?:]|return)\s*)\*\((?!\*)", re.M)
+_STACK = re.compile(r"\b(sp[0-9A-F]+|unksp[0-9A-F]+|saved_reg_\w+)\b")
+_KEYWORDS = {"return", "typedef", "else", "goto"}
+_STATEMENT = ("", ";", "{", "}", ")", "/", ":")  # what comes before a call whose result nobody uses
+
+
+def _arguments(code: str, start: int) -> int:
+    """How many arguments a call has, from just after its opening bracket."""
+    depth, commas, i = 1, 0, start
+    while depth and i < len(code):
+        depth += (code[i] in "([{") - (code[i] in ")]}")
+        commas += code[i] == "," and depth == 1
+        i += 1
+    return commas + 1 if code[start:i - 1].strip() else 0
+
+
+def loosen(draft: str, name: str) -> str:
+    """A machine draft made to compile where m2c's own doesn't, for GCC and CodeWarrior alike: a function it calls with
+    another number of arguments than it declares takes any, one whose result it uses returns something, a number it
+    reads through is an address, the stack it names is declared, and pointers convert as freely as m2c thinks they do.
+    More than half the drafts that had never compiled do with this."""
+    head = re.compile(rf"\b{re.escape(name)}\s*\([^;{{]*\)\s*\{{")
+    if not head.search(draft):
+        return draft
+    out = draft
+    for m in _PROTO.finditer(draft):
+        pre, kind, called, args, tail = m.groups()
+        if called == name or kind.split()[0] in _KEYWORDS:
+            continue
+        rest = draft[:m.start()] + " " * (m.end() - m.start()) + draft[m.end():]
+        calls = list(re.finditer(rf"(\S?)\s*\b{called}\s*\(", rest))
+        declared = 0 if args.strip() in ("", "void") else args.count(",") + 1
+        if any(_arguments(rest, c.end()) != declared for c in calls):
+            args = ""
+        if kind.strip() == "void" and any(c.group(1) not in _STATEMENT for c in calls):
+            kind = "s32 "
+        out = out.replace(m.group(0), f"{pre}{kind}{called}({args});{tail}")
+    at = head.search(out).end()
+    body = out[at:].replace("*(void *)", "*(s32 *)")
+    body = _DEREF.sub(lambda m: m.group(0) if _CAST.match(m.string, m.end()) else f"{m.group(1)}*(s32 *)(", body)
+    unknown = [v for v in dict.fromkeys(_STACK.findall(body))
+               if not re.search(rf"^\s*[\w ]+[ *]+{v}\s*(?:\[[^\]]*\])?;", out, re.M)]
+    if unknown:
+        body = "\n" + "".join(f"    s32 {v};\n" for v in unknown) + body.lstrip("\n")
+    return "#pragma mpwc_relax on\n" + re.sub(r"\bvoid \*(?=\s*\w+\s*[;,)=(])", "s8 *", out[:at] + body)
