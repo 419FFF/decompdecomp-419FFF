@@ -3843,7 +3843,7 @@ class ForkEngine:
                 return prodg.attempt(self, agent, proj, fp, fn, unit, symbol, sent, quiet, below=below, by=maker)
             if fn["status"] == "matched" and (keeper := prodg.keeper(fp.root, symbol)):
                 return tried(keeper)  # (a tidier version: the compiler that matched it)
-            if sure or len(by) == 1 and fn["status"] != "matched":
+            if sure:
                 # (one that doesn't say who built it, between two functions of one compiler: that one's too. The best
                 # of both showed the project's own whenever its wrong code scored closer, and agents gave up on it)
                 return tried(by[0])

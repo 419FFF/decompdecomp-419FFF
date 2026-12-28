@@ -2,9 +2,11 @@
 
 A project opts in with a prodg.json in its folder: {"compiler": <ProDG folder>, "as": <powerpc-eabi-as>} for a game
 built with ProDG (SN Systems' GCC), and "library": <mwcceppc.exe>, "library_flags": [...] for the SDK's libraries in
-it, which came from Nintendo built with an older CodeWarrior (1.2.5n) than any game's. Its build stays as it is: such a
-function is compiled alone (include/common.h plus what the agent sends), compared with the original by objdiff, and a
-match is kept in src/prodg/<function>.c or src/library/<function>.c.
+it, which came from Nintendo built with an older CodeWarrior (1.2.5n) than any game's. "own": <mwcceppc.exe>, the
+project's own compiler, when its functions are to be compiled alone too: in a game that is one file, the #pragmas of the
+functions before them reach them. Its build stays as it is: such a function is compiled alone (include/common.h plus what
+the agent sends), compared with the original by objdiff, and a match is kept in src/prodg, src/library or
+src/own/<function>.c.
 """
 
 from __future__ import annotations
@@ -19,9 +21,11 @@ from ..forks import elfrefs, objdiff, onefunction
 from ..forks.project import ForkError
 
 FLAGS = ["-O2", "-mcpu=750", "-meabi", "-mhard-float", "-msdata=eabi", "-G8"]
-PRODG, LIBRARY = "prodg", "library"  # who built a function; each one's folder in src/, and its name to agents:
-NAMES = {PRODG: "ProDG", LIBRARY: "the SDK libraries' older CodeWarrior"}
-WRITE = {PRODG: "ProDG, a GCC for GameCube: write C that GCC 2.95 accepts", LIBRARY: NAMES[LIBRARY]}
+PRODG, LIBRARY, OWN = "prodg", "library", "own"  # who built a function (OWN: the project's compiler); each one's folder
+SETTING = {PRODG: "compiler", LIBRARY: "library", OWN: "own"}  # in src/, its setting in prodg.json, and its name to agents:
+NAMES = {PRODG: "ProDG", LIBRARY: "the SDK libraries' older CodeWarrior", OWN: "the project's CodeWarrior, by itself"}
+WRITE = {**NAMES, PRODG: "ProDG, a GCC for GameCube: write C that GCC 2.95 accepts"}
+_SAVES, _RESTORES = {"stw", "stmw", "stfd", "psq_st"}, {"lwz", "lmw", "lfd", "psq_l"}
 PROLOGUE = 12  # instructions a function sets its frame up in
 
 
@@ -60,12 +64,22 @@ def _body(path: Path) -> str:
 
 
 def tells(ops: list[str]) -> str | None:
-    """Who built a function, by the mnemonics it starts with: GCC moves the stack pointer before it reads the link
-    register, the libraries' CodeWarrior saves that first. None: it does neither, and could be from any."""
+    """Who built a function, by the mnemonics it starts and ends with. The libraries' CodeWarrior saves the link register
+    before it moves the stack pointer. GCC moves it first, and so does CodeWarrior from 1.3 on (a project's own): they
+    differ in the order they put back what they saved, GCC the link register first. None: any could have built it."""
     start = ops[:PROLOGUE]
     if "stwu" not in start or "mflr" not in start:
         return None
-    return PRODG if start.index("stwu") < start.index("mflr") or "stw" not in start[:start.index("stwu")] else LIBRARY
+    if start.index("stwu") > start.index("mflr") and "stw" in start[:start.index("stwu")]:
+        return LIBRARY
+    if "mtlr" not in ops:
+        return PRODG
+    end = len(ops) - ops[::-1].index("mtlr")  # what comes after the last one
+    if any(op in _RESTORES for op in ops[end:]):
+        return PRODG
+    saves = start[start.index("mflr") + 1:]
+    kept = next((i for i, op in enumerate(saves) if op not in _SAVES), len(saves))  # the link register, and what else
+    return OWN if kept > 1 and all(op in _RESTORES for op in ops[end - 1 - kept:end - 1]) else None
 
 
 def areas(order: list[str], ops: dict[str, list[str]]) -> dict[str, tuple[str, ...]]:
@@ -97,11 +111,14 @@ def _of(fp, unit, symbol: str) -> tuple[tuple[str, ...], bool]:
 
 
 def makers(fp, unit, symbol: str) -> tuple[tuple[str, ...], bool]:
-    """(the compilers to judge a function with, whether the project's own is out of the question)."""
+    """(the compilers to judge a function with, whether the project's own is out of the question). None: the project's own
+    alone."""
     has = settings(fp.root) or {}
     by, sure = _of(fp, unit, symbol)
-    by = tuple(b for b in by if has.get("compiler" if b == PRODG else "library"))
-    return by, sure and bool(by)
+    if by == (OWN,) and not has.get(OWN):
+        return (), False
+    others = tuple(b for b in by if has.get(SETTING[b]))
+    return others, bool(others) and (sure or by == others and len(by) == 1)
 
 
 def build(root: Path, cfg: dict, name: str, source: str, by: str = PRODG) -> tuple[Path | None, str]:
@@ -112,8 +129,8 @@ def build(root: Path, cfg: dict, name: str, source: str, by: str = PRODG) -> tup
     head = "" if "common.h" in source else '#include "common.h"\n'
     c.write_text(head + source, encoding="utf-8")
     o.unlink(missing_ok=True)
-    if by == LIBRARY:
-        commands = [[cfg["library"], *cfg.get("library_flags", ()), "-c", c, "-o", o]]
+    if by != PRODG:
+        commands = [[cfg[by], *cfg.get(f"{by}_flags", cfg.get("library_flags", ())), "-c", c, "-o", o]]
     else:
         cc = Path(cfg["compiler"])
         cpp = cc / "CPP.exe" if (cc / "CPP.exe").is_file() else cc / "cpp.exe"

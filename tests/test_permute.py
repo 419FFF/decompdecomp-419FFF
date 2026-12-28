@@ -917,3 +917,21 @@ def test_a_source_the_project_refuses_is_one_line_in_the_log(tmp_path, caplog, m
     assert caplog.records[-1].exc_info is None
     # the same best attempt is refused every time: its other turns go too
     assert net.store.one("SELECT permuted FROM functions WHERE id=1")["permuted"] == permute.MAX_TURNS
+
+
+def test_better_c_from_someone_else_gives_a_function_its_turns_again(tmp_path):
+    """A function that had used up its turns was never permuted again, however much closer an agent's C was."""
+    from decompnet.app.engine import RomNetwork
+
+    net = RomNetwork(tmp_path / "app.db", tmp_path)
+    with net.store.tx() as db:
+        db.execute("INSERT INTO projects(slug,name,description,arch,big_endian,root,config) VALUES('g','G','','arm',0,?,'{}')",
+                   (str(tmp_path),))
+        db.execute("INSERT INTO functions(project_id,name,size,n_insns,status,unit,best_score,permuted) "
+                   "VALUES(1,'f',400,100,'open','a',90,?)", (permute.MAX_TURNS,))
+    turns = []
+    for name, score in (("permuter", 80), ("deep-permuter", 70), ("an-agent", 75), ("an-agent", 60)):
+        fn = net.store.one("SELECT * FROM functions WHERE id=1")
+        net._record(fn, net.local_agent(name)[0], score, f"int f; // {score}", 0)
+        turns.append(net.store.one("SELECT permuted FROM functions WHERE id=1")["permuted"])
+    assert turns == [permute.MAX_TURNS] * 3 + [0]  # (its own gains and a worse try change nothing)

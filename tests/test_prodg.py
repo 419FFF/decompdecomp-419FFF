@@ -18,6 +18,33 @@ def test_the_start_of_a_function_tells_who_built_it():
     assert [prodg.tells(ops) for ops in (GCC, SDK, LEAF, FRAME, [])] == ["prodg", "library", None, None, None]
 
 
+KEPT = ["stwu", "mflr", "stw", "stw", "mr", "bl"]
+
+
+@pytest.mark.parametrize("ends, by", [
+    (["lwz", "mtlr", "lwz", "addi", "blr"], "prodg"), (["lwz", "mtlr", "lmw", "addi", "blr"], "prodg"),
+    (["lwz", "lwz", "mtlr", "addi", "blr"], "own"),  # CodeWarrior from 1.3 on: what it saved, then the link register
+    (["li", "lwz", "mtlr", "addi", "blr"], None)])
+def test_the_end_tells_a_newer_codewarrior_from_gcc(ends, by):
+    """Both move the stack pointer first. A game's functions of CodeWarrior 1.3 counted as ProDG's, and were never
+    compiled with the project's own compiler, which matched ten of them as they were."""
+    assert prodg.tells(KEPT + ends) == by
+    assert prodg.tells(["stwu", "mflr", "stw", "bl", "lwz", "mtlr", "addi", "blr"]) is None  # (it saved nothing else)
+
+
+def test_the_projects_own_area_is_left_to_its_build(monkeypatch, tmp_path):
+    own = KEPT + ["lwz", "lwz", "mtlr", "addi", "blr"]
+    d = SimpleNamespace(order=["a", "leaf", "b", "between", "sdk"], ops={"a": own, "leaf": LEAF, "b": own, "between": LEAF, "sdk": SDK})
+    monkeypatch.setattr(prodg, "settings", lambda root: {"compiler": "p", "library": "l"})
+    fp = SimpleNamespace(root=tmp_path, diff=lambda unit, name: d)
+    assert [prodg.makers(fp, SimpleNamespace(name="own"), n) for n in ("a", "leaf", "between", "sdk")] == [
+        ((), False), ((), False), (("library",), False), (("library",), True)]
+    # compiled alone, where the project says with what
+    monkeypatch.setattr(prodg, "settings", lambda root: {"library": "l", "own": "o"})
+    assert [prodg.makers(fp, SimpleNamespace(name="own"), n) for n in ("a", "leaf", "between", "sdk")] == [
+        (("own",), True), (("own",), True), (("own", "library"), False), (("library",), True)]
+
+
 def test_one_that_doesnt_tell_is_from_who_built_its_neighbours():
     code = {"a": LEAF, "b": GCC, "c": LEAF, "d": GCC, "e": FRAME, "f": SDK, "g": LEAF, "h": SDK, "i": LEAF}
     assert prodg.areas(list(code), code) == {
@@ -98,9 +125,8 @@ def test_one_between_two_compilers_functions_gets_the_best_of_them_all(monkeypat
     assert tries[0][1].startswith("extern int D;")
 
 
-@pytest.mark.parametrize("sure", [True, False])  # it tells, or both its neighbours do
-def test_one_of_a_single_compilers_is_judged_with_that_alone(monkeypatch, tmp_path, sure):
-    engine, tries = _engine(monkeypatch, tmp_path, 40, 0, makers=(("library",), sure))
+def test_one_of_a_single_compilers_is_judged_with_that_alone(monkeypatch, tmp_path):
+    engine, tries = _engine(monkeypatch, tmp_path, 40, 0, makers=(("library",), True))
     got = engine._attempt(None, "game", "f", "int f(void) { return 1; }")
     assert got["by"] == "library" and [t[0] for t in tries] == ["library"]
 
