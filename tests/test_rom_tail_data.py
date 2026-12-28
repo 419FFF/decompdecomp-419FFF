@@ -7,12 +7,13 @@ real table address and compare its bytes there -- a raw constant pair, which the
 for, must stay untouched (it is not a data reference).
 """
 
-import subprocess
 from pathlib import Path
 
 import pytest
 
-from decompnet import toolchains
+from decompnet import toolchains, wsl
+from decompnet.compiler import run_in
+from decompnet.project import compiler_config
 from decompnet.rom import match
 from decompnet.rom.split import AsmLine, RomFunction
 from decompnet.rom.symbols import Symbol, SymbolTable
@@ -41,14 +42,20 @@ tbl:
 """
 
 
+def _assemble(tmp_path: Path, name: str, source: str) -> bytes:
+    if toolchains.get("gcc-2.7.2-kmc").via_wsl and not wsl.status()[0]:
+        pytest.skip("needs a working WSL 2 distribution")
+    asm, obj = f"{name}.s", f"{name}.o"
+    (tmp_path / asm).write_text(source, encoding="utf-8", newline="\n")
+    cfg = compiler_config(tmp_path, {"compiler": {"toolchain": "gcc-2.7.2-kmc",
+                                                  "cmd": ["{tc}/as", "-mips3", "-G0", "-EB", "-o", obj, asm]}})
+    res = run_in(cfg, tmp_path, cfg.cmd, inputs=[asm], outputs=[obj])
+    assert res.returncode == 0, res.stderr or res.stdout
+    return (tmp_path / obj).read_bytes()
+
+
 def _candidate(tmp_path):
-    tc = toolchains.require("gcc-2.7.2-kmc")
-    asm = tmp_path / "pick.s"
-    asm.write_text(CANDIDATE)
-    obj = tmp_path / "pick.o"
-    subprocess.run([str(tc / "as"), "-mips3", "-G0", "-EB", "-o", str(obj), str(asm)], check=True,
-                   capture_output=True)
-    return obj.read_bytes()
+    return _assemble(tmp_path, "pick", CANDIDATE)
 
 
 def _target():
@@ -97,8 +104,7 @@ def test_no_relocation_is_invented_for_a_raw_constant(tmp_path):
     annotation either; both sides must stay reloc-less so the diff rows of a function that already matches do
     not change (an earlier fix that inferred a reloc from every raw pair broke six such functions' diffs)."""
     hi, lo = (TABLE + 0x8000) >> 16, TABLE & 0xFFFF
-    asm = tmp_path / "constant.s"
-    asm.write_text(f"""
+    obj = _assemble(tmp_path, "constant", f"""
         .set noreorder
         .set noat
         .text
@@ -109,11 +115,7 @@ pick:
         jr  $ra
         nop
     """)
-    tc = toolchains.require("gcc-2.7.2-kmc")
-    obj = tmp_path / "constant.o"
-    subprocess.run([str(tc / "as"), "-mips3", "-G0", "-EB", "-o", str(obj), str(asm)], check=True,
-                   capture_output=True)
-    result, target = _judge(obj.read_bytes())
+    result, target = _judge(obj)
     assert target.relocs == []
     assert result.exact, result.problems
     from decompnet import scoring
