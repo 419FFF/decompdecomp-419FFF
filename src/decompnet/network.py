@@ -85,7 +85,7 @@ NOTES_FOUND = 20  # search_notes' answer at most
 # found "nothing left to claim" among exactly the ten functions their names gave up on in earlier runs, while a new
 # Opus helper claimed at once. After that the function still comes to it last.
 SELF_RELEASE_WINDOW = RELEASE_COOLDOWN
-MACHINE_AGENTS = ("autopilot", "permuter", "deep-permuter", "cross-platform")  # decompdecomp's own workers: their claims never mean "given up on"
+MACHINE_AGENTS = ("autopilot", "permuter", "deep-permuter", "cross-platform", "re-judge")  # decompdecomp's own workers: their claims never mean "given up on"
 # (the deep permuter, the user's long search of one function, is a worker of its own, not "permuter": sharing that
 # identity let it renew or let go of the automatic permuter's claim on the same function, and a claim by one looked
 # like its own to the other, #244)

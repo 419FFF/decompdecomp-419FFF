@@ -323,6 +323,7 @@ class Settings:
                 "auto_cross_platform": bool(self.data.get("auto_cross_platform", True)),
                 "linked_projects": self.data.get("linked_projects") or {},
                 "auto_lookalike": bool(self.data.get("auto_lookalike", True)),
+                "auto_rejudge": bool(self.data.get("auto_rejudge", True)),
                 "deep_autopilot_parallel_suggested": suggested_parallel(),
                 "compiler_test_workers": self.data.get("compiler_test_workers", DEFAULT_COMPARE_WORKERS),
                 "compiler_test_folder": str(self.data.get("compiler_test_folder") or ""),

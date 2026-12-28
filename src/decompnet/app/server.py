@@ -31,6 +31,7 @@ from ..network import NetworkError
 from . import agents, auto_deep, collab, crossref, pending, routes, saves, sessions, tools, updates, window
 from .auto_transfer import AutoTransfer
 from .engine import RomNetwork
+from .rejudge import Rejudge
 from .routes import forks, life, pages, projects, rooms, setup, state
 from .support import Jobs, Settings, session_options
 
@@ -185,6 +186,7 @@ def build(net: RomNetwork, home: Path, port: int, secret: str, pair: sessions.Se
             pending.recover(Path(row["root"]))
     auto_deep.AutoDeep(net, settings).start()
     AutoTransfer(net, settings, home / "cross_platform_tried.json").start()
+    Rejudge(net, settings, home / "rejudged.json").start()
 
     mcp = tools.build_mcp(net, agent_of)
 

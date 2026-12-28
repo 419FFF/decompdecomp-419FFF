@@ -4220,14 +4220,15 @@ class ForkEngine:
                     self.net._event(db, proj["id"], None, "reopen", f"{fn['name']}: open again (you unmatched it)")
 
     def try_compiler(self, agent: Agent, slug: str, function: str, compiler: str, flags: str = "",
-                     source: str = "") -> str:
+                     source: str = "", nearer: bool = True) -> str:
         """A function's C built with another of its console's compilers, where the project lets each source file have
         its own (Console.file_compiler: a DS game mixes CodeWarrior versions, issue #23). Judged as an attempt that
         isn't kept: a version it matches with stays the file's, committed, and only when the file's other matched
         functions still match (the attempt's own rule); otherwise the file keeps its compiler and nothing is
         recorded. "all": the file's own compiler first (C that matches with it needs no switch), then the others,
         nearest versions first, until one matches or TRY_ALL_SECONDS pass (on the DS demo, C that matched with its
-        own 2.0sp1p5 moved its file to 2.0/base when the own one was skipped and the oldest went first)."""
+        own 2.0sp1p5 moved its file to 2.0/base when the own one was skipped and the oldest went first).
+        `nearer`: False keeps a version only for a match, not for a better score (past attempts, app/rejudge.py)."""
         proj, fp, cfg = self.work(slug)
         console = consoles.get(cfg.get("platform"))
         fn = self._fn(slug, function)
@@ -4316,7 +4317,7 @@ class ForkEngine:
                             if all(n == symbol or pct is None or (others.get(n) or 0) >= pct - 0.01
                                    for n, pct in before.items()):  # nothing else in the file got worse
                                 better = (c, score)
-                    if kept is None and better is not None:
+                    if kept is None and better is not None and nearer:
                         # short of a match, but nearer than anything before: the file keeps the setting, so agents
                         # see the line by line diff and work on from it (one sat at score 712 through 29 give-ups)
                         c = better[0]

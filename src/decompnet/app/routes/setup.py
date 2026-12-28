@@ -413,6 +413,8 @@ def register(app: App) -> None:
             crossref.forget()
         if "auto_lookalike" in data:
             settings.data["auto_lookalike"] = bool(data["auto_lookalike"])
+        if "auto_rejudge" in data:
+            settings.data["auto_rejudge"] = bool(data["auto_rejudge"])
         if "auto_cross_platform" in data:
             settings.data["auto_cross_platform"] = bool(data["auto_cross_platform"])
         if "auto_deep_permute" in data:
