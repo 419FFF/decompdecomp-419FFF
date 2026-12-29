@@ -174,7 +174,8 @@ def register(app: App) -> None:
             usage = await call(tool_policy.usage, net)
             definitions = await mcp.list_tools()
             if helper:
-                names = set(tools.project_tools(net, helper.slug, include_disabled=True))
+                task = "readable" if helper.options.get("task") == "readable" else "work"
+                names = set(tools.project_tools(net, helper.slug, include_disabled=True, task=task))
                 definitions = [t for t in definitions if t.name in names]
             entries = []
             for t in definitions:

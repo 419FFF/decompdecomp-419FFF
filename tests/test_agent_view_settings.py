@@ -171,3 +171,49 @@ def test_the_prompt_leaves_out_a_tool_this_helper_has_turned_off(tmp_path, monke
     assert tools.WORK_STRUCTS in manager._prompt(session)
     manager.set_tool(session.id, 'guess_struct', False)
     assert tools.WORK_STRUCTS not in manager._prompt(session)
+
+
+def test_agent_tools_route_scopes_helper_tool_lists_by_task(tmp_path):
+    """The Tools settings page shows each helper only the tools its task ('work' vs 'readable') actually receives."""
+    from starlette.testclient import TestClient
+
+    from decompnet.app import window
+    from decompnet.app.engine import RomNetwork
+    from decompnet.app.server import build
+
+    home = tmp_path / '.decomp'
+    home.mkdir()
+    net = RomNetwork(home / 'test.db', tmp_path / 'ws')
+    root = tmp_path / 'ws' / 'pc'
+    root.mkdir(parents=True)
+    (root / 'objdiff.json').write_text(json.dumps({'units': []}))
+    net.forks._register('pc', 'PC', 'fork', root,
+                        {'kind': 'fork', 'platform': 'pc', 'origin': 'scratch', 'ready': True}, 'x')
+    mcp, manager, security, _ = build(net, home, 6511, 'task-tools-secret')
+    app = mcp.streamable_http_app(transport_security=security, host='127.0.0.1')
+    client = TestClient(app, base_url='http://127.0.0.1:6511',
+                        headers={'User-Agent': window.TOKEN_AGENT + 'task-tools-secret', 'X-Decomp': '1'})
+
+    worker = manager._record('pc', 'claude', 'claude-work-1', 'Work helper', {})
+    polisher = manager._record('pc', 'claude', 'claude-polish-1', 'Polish helper', {'task': 'readable'})
+    work_agent, _ = net.local_agent(worker.agent_name)
+    polish_agent, _ = net.local_agent(polisher.agent_name)
+    manager.set_tool(polisher.id, 'guide', False)
+
+    global_names = {t['name'] for t in client.get('/api/agent-tools').json()['tools']}
+    work_resp = client.get(f'/api/agent-tools?helper={worker.id}').json()
+    polish_resp = client.get(f'/api/agent-tools?helper={polisher.id}').json()
+    work_names = {t['name'] for t in work_resp['tools']}
+    polish_names = {t['name'] for t in polish_resp['tools']}
+
+    assert {'claim_function', 'claim_readable', 'make_readable'} <= global_names
+    assert work_names == set(tools.project_tools(net, 'pc', work_agent, include_disabled=True))
+    assert polish_names == set(tools.project_tools(net, 'pc', polish_agent, include_disabled=True))
+    assert 'claim_function' in work_names and tools.POLISH_ONLY.isdisjoint(work_names)
+    assert {'claim_readable', 'make_readable', 'tidy_done', 'compile_and_diff',
+            'release_function', 'last_diff'} <= polish_names
+    assert {'claim_function', 'search_flags', 'join_functions', 'report_boundary',
+            'compile_patch', 'try_recipes'}.isdisjoint(polish_names)
+    # Disabled tools remain visible (with enabled=False) in settings so the user can turn them back on.
+    assert next(t for t in polish_resp['tools'] if t['name'] == 'guide')['enabled'] is False
+    assert 'guide' not in tools.project_tools(net, 'pc', polish_agent)

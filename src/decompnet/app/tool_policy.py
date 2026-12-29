@@ -10,13 +10,13 @@ REQUIRED = {'project_info', 'claim_function', 'get_function', 'compile_and_diff'
 KEY = 'agent-disabled-tools'
 
 
-MATCHING = REQUIRED | {'get_candidate','function_brief','compile_patch','try_recipes','compile_variants','get_assembly','last_diff',
-    'try_local_repairs','compile_family','family_targets','get_context','edit_context','redraft',
-    'report_candidate_issue','add_note','search_notes','share_knowledge','find_similar','guide',
+MATCHING = REQUIRED | {'function_brief','compile_patch','try_recipes','last_diff',
+    'get_context','edit_context','redraft',
+    'add_note','search_notes','share_knowledge','find_similar','guide',
     'read_file','search_code','edit_file','file_status','standins_for'}
 PRESETS = {'full': ('All tools', None), 'matching': ('Matching essentials', MATCHING),
            'investigation': ('Compiler and data investigation', MATCHING | {'read_data','get_class','guess_struct',
-               'compiler_map','try_compiler','search_flags','compiler_experiments','get_compiler_trial','suggest','report_boundary'}),
+               'compiler_map','try_compiler','search_flags','suggest','report_boundary'}),
            'polishing': ('Polishing and names', REQUIRED | {'claim_readable','make_readable','tidy_done','rename_symbol',
                'guide','get_context','edit_context','read_file','edit_file','file_status','search_code','add_note','find_similar'})}
 

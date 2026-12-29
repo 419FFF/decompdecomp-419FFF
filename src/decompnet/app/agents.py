@@ -395,8 +395,7 @@ class Session:
                 "slug": self.slug, "agent": self.agent_name, "model": self.model, "state": self.state, "why": self.why,
                 "todo": self.todo, "until": self.until, "stopped_by": self.stopped_by,
                 "last_message": self.last_message, "runs": self.runs, "restarts": self.restarts, "error": self.error,
-                "started_at": self.started_at, "usd": round(self.usd, 4), "tokens": self.tokens,
-                "feed": feed}
+                "started_at": self.started_at, "usd": round(self.usd, 4), "tokens": self.tokens, "feed": feed}
 
 
 def spin_advice(recent: list[dict]) -> dict[tuple[str, str], str]:
@@ -1306,12 +1305,15 @@ class Manager:
                        f"matched{spent}")
         self._save(s)
 
-    def prompt(self, s: Session) -> str:
+    def prompt(self, s: Session, *, guides: bool = True) -> str:
         text = self._prompt(s)
-        # the know-how every session reads first, given up front (saves each session its first tool calls)
-        ov = self.net.overview(s.slug)  # (only its platform's parts: tools.for_platform)
-        text += "\nKnow-how you'd otherwise read with guide() (more topics: guide()):\n\n" + tools.up_front(
-            ov.get("platform") or "", ov.get("kind") or "", ov["compiler"]["toolchain"])
+        if guides:
+            # the know-how every session reads first, given up front (saves each session its first tool calls)
+            ov = self.net.overview(s.slug)  # (only its platform's parts: tools.for_platform)
+            text += "\nKnow-how you'd otherwise read with guide() (more topics: guide()):\n\n" + tools.up_front(
+                ov.get("platform") or "", ov.get("kind") or "", ov["compiler"]["toolchain"])
+        else:
+            text += "\n(Up-front guides omitted to fit this model's context; call guide() when you need a topic.)\n"
         if (known := self.net.knowledge.for_prompt(s.slug)):
             text += f"\n{known}\n"
         if (wish := self.net.instructions(s.slug)):
@@ -1331,7 +1333,7 @@ class Manager:
         def offers(fork: bool, console, **kw) -> set[str]:
             """The tools this helper gets: its console's, less those Agents & models turned off, so the prompt
             never points it at a tool its calls would be refused."""
-            return set(visible(self.net, s.slug, tools.tool_names(fork, console, **kw),
+            return set(visible(self.net, s.slug, tools.tool_names(fork, console, task="work", **kw),
                                SimpleNamespace(name=s.agent_name)))
         ov = self.net.overview(s.slug)
         count = s.options.get("per_session", PER_SESSION)

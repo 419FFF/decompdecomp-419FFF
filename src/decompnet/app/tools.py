@@ -3,7 +3,9 @@ built-in API agent. Every tool works on the project the agent was started on."""
 
 from __future__ import annotations
 
+import json
 import re
+import sqlite3
 from importlib import resources
 from typing import Callable
 
@@ -380,6 +382,19 @@ ROM_ONLY = {"get_context", "edit_context", "split_function", "redraft", "search_
 FORK_ONLY = {"read_file", "search_code", "edit_file", "file_status", "split_file", "join_functions", "tidy_done",
              "standins_for", "function_brief", "compile_patch", "try_recipes"}
 LTCG_ONLY = {"standins_for"}  # only projects of games built with link-time code generation have harness/ files
+# Polishing and decompiling helpers use disjoint workflows: sending every schema on every turn wastes prompt
+# tokens and invites helpers to call tools outside their task. Polishing helpers still keep compile_and_diff,
+# last_diff and release_function so a function reopened while held can be compiled once and released (_push_back
+# refuses a release with no compile since the claim).
+POLISH_ONLY = frozenset({"claim_readable", "make_readable", "tidy_done"})
+READABLE_TOOLS = frozenset({
+    "project_info", "get_function", "compile_and_diff", "last_diff", "release_function",
+    "get_context", "edit_context", "rename_symbol",
+    "read_data", "get_class", "guess_struct", "list_functions", "add_note",
+    "share_knowledge", "claim_readable", "make_readable", "tidy_done",
+    "search_notes", "find_similar", "guide",
+    "read_file", "search_code", "edit_file", "file_status",
+})
 
 
 def _rom_joins() -> bool:
@@ -404,30 +419,57 @@ def _supports(console, name: str, fork: bool) -> bool:
     return True
 
 
-def tool_names(fork: bool, console=None, ltcg: bool = False, scratch: bool = True) -> list[str]:
+def tool_names(fork: bool, console=None, ltcg: bool = False, scratch: bool = True, task: str = "") -> list[str]:
     """The tools that make sense for a project: forks and ROM projects share the core loop. A game started from
     scratch in project mode has those of ROM projects its console makes work there too (Console.own_tools: PC's
     redraft and search_flags). A tool its console can't do (a project mode's join or boundary, a processor without
     the reader for classes or structs, a compiler map), or a ROM join its engine can't make, isn't offered, so its
-    prompt and schema don't either."""
+    prompt and schema don't either. `task` narrows to a helper's job ('readable': polishing tools only; 'work':
+    omit polishing-only tools; '': all project tools, for manual MCP and legacy callers)."""
     own = console.own_tools if console is not None and scratch else frozenset()
     skip = ROM_ONLY - own if fork else FORK_ONLY
     names = [n for n in HANDLERS if n not in skip and (ltcg or n not in LTCG_ONLY)]
-    return [n for n in names if console is None or _supports(console, n, fork)]
+    names = [n for n in names if console is None or _supports(console, n, fork)]
+    if task == "readable":
+        return [n for n in names if n in READABLE_TOOLS]
+    if task == "work":
+        return [n for n in names if n not in POLISH_ONLY]
+    return names
 
 
-def project_tools(net: RomNetwork, slug: str | None, agent=None, include_disabled: bool = False) -> list[str]:
-    """tool_names for a project (None: no project yet), from the console its settings name, less the optional tools
-    Agents & models turned off for every helper or for `agent` (include_disabled: all of them, for that page)."""
+def _helper_task(net: RomNetwork, slug: str, agent) -> str:
+    """A managed helper's task ('readable' or 'work') from its helpers row, or '' for manual MCP and callers
+    without a managed session."""
+    if agent is None or not getattr(agent, "name", None):
+        return ""
+    try:
+        row = net.store.one("SELECT options FROM helpers WHERE project=? AND name=?", slug, agent.name)
+    except sqlite3.OperationalError:
+        return ""  # an engine without a helper manager (a test, a command) has no helpers table yet
+    if row is None:
+        return ""
+    try:
+        opts = json.loads(row["options"] or "{}")
+    except (TypeError, ValueError):
+        opts = {}
+    return "readable" if isinstance(opts, dict) and opts.get("task") == "readable" else "work"
+
+
+def project_tools(net: RomNetwork, slug: str | None, agent=None, include_disabled: bool = False,
+                  task: str | None = None) -> list[str]:
+    """tool_names for a project (None: no project yet), from the console its settings name, scoped to a managed
+    helper's task when known, less the optional tools Agents & models turned off for every helper or for `agent`
+    (include_disabled: all of them, for that page)."""
+    effective_task = (_helper_task(net, slug, agent) if slug else "") if task is None else task
     if not slug:
-        names = tool_names(False)
+        names = tool_names(False, task=effective_task)
     else:
         fork = bool(net.fork_slug(slug))
         cfg = net.cfg(net._project(slug))
         console = consoles.of(cfg)
         manifest = (net.forks.get(slug)[1].manifest or {}) if fork and cfg.get("origin") == "scratch" else {}
         names = tool_names(fork, console if console.id or console.arch else None, bool(manifest.get("ltcg")),
-                           scratch=cfg.get("origin") == "scratch")
+                           scratch=cfg.get("origin") == "scratch", task=effective_task)
     if include_disabled:
         return names
     from .tool_policy import visible
