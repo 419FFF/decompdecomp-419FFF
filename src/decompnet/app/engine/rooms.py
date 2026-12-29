@@ -5,6 +5,7 @@ the host, and the host's events (matches, notes, the header, the layout) arrive 
 from __future__ import annotations
 
 import json
+import logging
 import re
 import secrets
 import time
@@ -41,7 +42,10 @@ class RoomMixin:
         for p in self.store.all("SELECT slug, config FROM projects"):
             info = json.loads(p["config"]).get("link")
             if info and p["slug"] not in self.links:
-                self.link_project(p["slug"], info, sync=False)
+                try:
+                    self.link_project(p["slug"], info, sync=False)
+                except Exception:  # (a locked database, say) the rooms after it still link
+                    logging.getLogger("decompdecomp").exception("could not reconnect %s to its room", p["slug"])
 
     def unlink(self, slug: str) -> None:
         link = self.links.pop(slug, None)

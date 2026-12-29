@@ -2133,7 +2133,7 @@ def test_own_compilers_alone_need_no_downloaded_pack(tmp_path, monkeypatch):
 
 def test_the_page_knows_which_versions_the_import_builds_with_the_users_own_copy(tmp_path, monkeypatch):
     """The drop zone asked for 2005 to 2010's pack for a 2012 game the import builds with the user's own 2012: the
-    versions it's told (own_versions) are the ones own_copy takes whatever the build, never one the packs have."""
+    versions it's told (own_versions) are the ones own_copy takes, for every build but the packs' own (pack_builds)."""
     monkeypatch.setenv("DECOMPNET_TOOLCHAINS", str(tmp_path / "toolchains"))
     assert consoles.get("pc").describe()["own_versions"] == {"x86": [], "x64": []}
     for n, (build, layout) in enumerate((("17.0.50727.1", "VC/bin"), ("15.0.21000.1", "VC/bin"),
@@ -2141,10 +2141,11 @@ def test_the_page_knows_which_versions_the_import_builds_with_the_users_own_copy
         copy = make_vc(tmp_path / str(n), build, layout)
         toolchains.install("visualcpp", folder=copy, accept_license=True, log=lambda *_: None)
     told = consoles.get("pc").describe()["own_versions"]
-    assert told["x86"] == ["11.0"]  # (2008's other builds have the pack's)
-    for target, builds in (("x86", scratch_pe.RICH_BUILDS), ("x64", scratch_pe.RICH_BUILDS_X64)):
-        assert told[target] == sorted(v for v in scratch_pe.VISUAL_STUDIO if v not in {v for v, _ in builds}
-                                      and scratch_pe.own_copy(v, 1, target) is not None)
+    assert told["x86"] == ["11.0", "9.0"]
+    exact = consoles.get("pc").describe()["pack_builds"]
+    for target in ("x86", "x64"):
+        assert told[target] == sorted(v for v in scratch_pe.VISUAL_STUDIO if scratch_pe.own_copy(v, 1, target) is not None)
+        assert exact[target] and all(scratch_pe.own_copy(v, n, target) is None for v, n in exact[target])
     assert told["x64"] == ["14.3"]
 
 

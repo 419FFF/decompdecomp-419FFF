@@ -112,8 +112,8 @@ def register(app: App) -> None:
         if c.get("open") and c.get("mode") == "address" and c.get("address"):
             try:
                 open_room(p["slug"], "address", c["address"], int(c.get("port") or 6481), keep=True)
-            except (NetworkError, OSError):
-                pass
+            except Exception:  # (a port in use, a locked database) never keeps the app from starting
+                logging.getLogger("decompdecomp").exception("could not open %s's room again", p["slug"])
 
     @mcp.custom_route("/api/collab", methods=["GET"])
     async def api_collab(request: Request) -> Response:

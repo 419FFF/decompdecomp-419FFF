@@ -222,7 +222,14 @@ const settle = async () => { for (let i = 0; i < SETTLE_TICKS; i++) await tick()
     pcOldLinkers: [[2, 50], [3, 0], [3, 10], [4, 0], [4, 10], [4, 20], [5, 0]].map((linker) => {
       const h = pcProgram([], linker);
       const hex = [...h.slice(0, h.used)].map((b) => b.toString(16).padStart(2, "0")).join("");
-      return [hex, pcVersion(h, h[0x3c])];
+      return [hex, ...pcVersion(h, h[0x3c])];
+    }),
+    // the version and the build a Rich header names, as the import reads them: by the linker's build, else the newest
+    // build that compiled a tenth of the main version's files
+    pcBuilds: [[[0x0b, 8447, 300], [0x13, 8447, 1]], [[0x0a, 8168, 95], [0x0b, 8447, 5], [0x5f, 3077, 20]],
+               [[0x0a, 8168, 60], [0x0b, 8447, 40]]].map((rich) => {
+      const h = pcProgram(rich, [6, 0]);
+      return [[...h.slice(0, h.used)].map((b) => b.toString(16).padStart(2, "0")).join(""), ...pcVersion(h, h[0x3c])];
     }),
     // a PSP's UMD image and programs are told apart from the PS2's; what can't be read yet says what to do instead
     psp: (() => {
@@ -528,11 +535,16 @@ const settle = async () => { for (let i = 0; i < SETTLE_TICKS; i++) await tick()
       const linker3xOwn = { infoPack: picked.info.pack, ...state() };
       await dropWith(pcProgram([], [4, 10]), { x86: ["4.0", "4.1"], x64: [] });
       const linker41Own = { infoPack: picked.info.pack, ...state() };
+      // the user's own 6.0 builds a game of a 6.0 build the packs don't have, and the pack one of its own build
+      await dropWith(pcProgram([[0x0b, 8447, 300], [0x13, 8447, 1]], [6, 0]), { x86: ["6.0"], x64: [] });
+      const otherBuildOwn = { infoPack: picked.info.pack, ...state() };
+      await dropWith(pcProgram([[0x0b, 8168, 300], [0x13, 8168, 1]], [6, 0]), { x86: ["6.0"], x64: [] });
+      const packBuild = { infoPack: picked.info.pack, ...state() };
       return {
         autoMissing, pickedOwn, pickedSix, acceptedSix, consentReset, pickedOwnAgain, backToAuto,
         autoOwn, autoOwnThenPack,
         x64NeedsPack, x64AutoOwn, x64AutoOwnThenPack, x64PickedOwn,
-        linker42Own, linker41StillPack, linker3xOwn, linker41Own,
+        linker42Own, linker41StillPack, linker3xOwn, linker41Own, otherBuildOwn, packBuild,
       };
     } finally {
       document.getElementById = original;

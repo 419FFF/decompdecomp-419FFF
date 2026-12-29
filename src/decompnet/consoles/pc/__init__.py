@@ -140,8 +140,8 @@ class WindowsPC(Console):
         """With the pack each Visual C++ version's games build with (by what the Rich header or the linker names; "":
         none), and where 2015 and newer's builds start, for the drop zone (home.js pcVersion/pcPack): no numbers of
         its own. A 64-bit game's pack is `pack_x64`, whichever version built it (the packs have one 64-bit compiler).
-        `own_versions`: the versions, for each processor, whose games build with a copy of the user's own and no pack,
-        as the packs have no build of that version (scratch.own_copy)."""
+        `own_versions`: the versions, for each processor, the user has a copy of; a game of one builds with that copy
+        and no pack, unless the packs have its exact build (`pack_builds`; scratch.own_copy)."""
         from ... import kits
         from ...kits.visualcpp import VC14_BUILDS, VISUAL_STUDIO, rich_version
         from .scratch import MSVC_DEFAULT, RICH_BUILDS, RICH_BUILDS_X64, X64_DEFAULT, X86, Build, compiler_pack
@@ -154,8 +154,9 @@ class WindowsPC(Console):
                 "pack_by_version": {"": compiler_pack(MSVC_DEFAULT),
                                     **{v: compiler_pack(Build(X86, v, None).pack_version) for v in VISUAL_STUDIO}},
                 "pack_x64": compiler_pack(X64_DEFAULT),
-                "own_versions": {target: sorted({v for x64, v in own if x64 == (target == "x64")} - {v for v, _ in builds})
-                                 for target, builds in (("x86", RICH_BUILDS), ("x64", RICH_BUILDS_X64))}}
+                "own_versions": {target: sorted({v for x64, v in own if x64 == (target == "x64")})
+                                 for target in ("x86", "x64")},
+                "pack_builds": {"x86": [list(b) for b in RICH_BUILDS], "x64": [list(b) for b in RICH_BUILDS_X64]}}
 
     def sniff(self, head: bytes, file) -> bool:
         """Any Windows program, 64-bit ones too: the import says exactly why one it can't start can't start."""

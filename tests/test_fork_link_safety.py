@@ -733,6 +733,24 @@ def test_restore_link_trial_preserves_edits_made_after_quit(tmp_path, monkeypatc
     assert any("restored configure.py" in m for m in logs)
 
 
+def test_linking_keeps_a_character_of_configure_py_that_isnt_utf8(tmp_path, monkeypatch):
+    """A comment in Latin-1 came back damaged when a link, or a quit trial's undoing, wrote configure.py."""
+    net, slug, _proj, fp, rep = _make_dtk_fork(tmp_path, ["src/a.c"])
+    conf = fp.root / "configure.py"
+    original = conf.read_bytes() + b"# caf\xe9\n"
+    conf.write_bytes(original)
+    linked = original.replace(b'Object(NonMatching, "a.c")', b'Object(Matching, "a.c")')
+    assert linked != original
+    _stub_fork_build(monkeypatch, fp, rep, lambda self, log=lambda *_: None: (True, "ok"))
+    assert net.forks.link(slug, log=lambda *_: None)["linked"] == ["src/a.c"]
+    assert conf.read_bytes() == linked
+
+    backup = net.forks._link_trial_path(fp)
+    backup.write_bytes(original)
+    assert net.forks._restore_link_trial(fp)
+    assert conf.read_bytes() == original
+
+
 def test_link_restore_preserves_configure_py_mode(tmp_path, monkeypatch):
     """Both link() rollback and crash-trial recovery preserve configure.py's file mode before os.replace."""
     net, slug, _proj, fp, rep = _make_dtk_fork(tmp_path, ["src/a.c"])

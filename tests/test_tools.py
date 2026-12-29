@@ -237,8 +237,9 @@ def test_a_polishing_helper_can_release_a_reopened_function_with_only_readable_t
 
     monkeypatch.setattr(net, "_compile", lambda *args, **kwargs: SimpleNamespace(ok=False, obj=b"", log="syntax error"))
     assert "COMPILE ERROR" in call_offered("compile_and_diff", {"function": "func_a", "source": "int func_a(void) { return 1; }"})
-    assert call_offered("release_function", {"function": "func_a", "notes": "reopened while polishing"}).startswith(
-        "Released func_a")
+    released = call_offered("release_function", {"function": "func_a", "notes": "reopened while polishing"})
+    assert released.startswith("Released func_a") and "Call claim_readable for a new one." in released
+    assert "Next: claim_readable()" in call_offered("project_info", {})  # (it isn't offered claim_function)
     assert net.store.one("SELECT 1 FROM claims WHERE agent_id=?", polish_agent.id) is None
     assert "MAKE READABLE: func_b" in call_offered("claim_readable", {})
 
@@ -260,7 +261,9 @@ def test_project_info_returns_live_knowledge_and_instructions_for_managed_helper
     managed_agent, _ = net.local_agent(helper.agent_name)
     manual_agent, _ = net.local_agent("manual-abcd")
 
+    assert "guides are below" in manager.prompt(helper) and "guides are below" not in manager.prompt(helper, guides=False)
     plain_managed = tools.call(net, managed_agent, "rom", "project_info", {})
+    assert "Next: claim_function()" in plain_managed
     assert "already in your session prompt" not in plain_managed and "ROM (NROM, E)" in plain_managed
 
     net.set_instructions("rom", "Prefer clean structs for player state.")

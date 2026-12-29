@@ -137,7 +137,8 @@ def stage_dir() -> str:
 
 
 def prepare_tools(directories: tuple[Path, ...]) -> tuple[str, ...]:
-    """Keep a Linux-side copy of the pinned compiler and its dependencies, keyed by their install manifests.
+    """Keep a Linux-side copy of the pinned compiler and its dependencies, keyed by their install manifests
+    (the user's own compiler has none: by its files' sizes and times).
 
     EE-GCC's 32-bit access() cannot find its compiler passes on a Windows drive, even when the source is staged
     in Linux. Copying the toolchain too fixes that. The complete tree is published by rename, so parallel starts
@@ -146,7 +147,14 @@ def prepare_tools(directories: tuple[Path, ...]) -> tuple[str, ...]:
     digest = hashlib.sha256(b"tool-cache-v1")
     for directory in directories:
         digest.update(str(directory.resolve()).encode("utf-8"))
-        digest.update((directory / ".decompnet-toolchain.json").read_bytes())
+        manifest = directory / ".decompnet-toolchain.json"
+        if manifest.is_file():
+            digest.update(manifest.read_bytes())
+        else:  # a compiler of the user's own, where they keep it: a changed file gets a fresh copy
+            for file in sorted(directory.rglob("*")):
+                if file.is_file():
+                    info = file.stat()
+                    digest.update(f"{file.relative_to(directory)}\0{info.st_size}\0{info.st_mtime_ns}\0".encode("utf-8"))
     cache = f"{_cache_directory()}/{digest.hexdigest()[:24]}"
     result = tuple(f"{cache}/{directory.name}" for directory in directories)
     q = shlex.quote

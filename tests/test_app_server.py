@@ -357,6 +357,81 @@ def test_restore_links_links_rooms_without_folder_sync(tmp_path, monkeypatch):
     assert net.links["room-rom"].fork is False and net.links["room-fork"].fork is True
 
 
+def test_a_room_that_cannot_be_restored_leaves_the_next_one_linked(tmp_path, monkeypatch):
+    """A database locked while the first room's link is made left every room after it unlinked until the app's next
+    start, and helpers there claimed functions without asking the host."""
+    import sqlite3
+
+    from .test_loading import tiny_game
+
+    net = RomNetwork(tmp_path / "decomp.db", tmp_path)
+    for slug in ("room-a", "room-b"):
+        tiny_game(net, slug)
+        cfg = json.loads(net.store.one("SELECT config FROM projects WHERE slug=?", slug)["config"])
+        cfg["link"] = {"url": "http://room.test", "room": slug, "token": f"tok-{slug}", "member": "alex"}
+        with net.store.tx() as db:
+            db.execute("UPDATE projects SET config=? WHERE slug=?", (json.dumps(cfg), slug))
+    real = collab.Link.__init__
+
+    def init(self, net, slug, *args, **kw):
+        if slug == "room-a":
+            raise sqlite3.OperationalError("database is locked")
+        real(self, net, slug, *args, **kw)
+
+    monkeypatch.setattr(collab.Link, "__init__", init)
+    monkeypatch.setattr(collab.Link, "run", lambda self, every=2.0: None)
+    net.restore_links()
+    assert set(net.links) == {"room-b"}
+
+
+@pytest.mark.parametrize("locked", [False, True], ids=["opens", "locked-database"])
+def test_a_room_at_a_fixed_address_opens_at_start_without_a_folder_sync(tmp_path, monkeypatch, locked):
+    """The rooms the user hosts at an address of their own open before the window answers: a large save folder kept it
+    waiting, and one that can't open doesn't keep the app from starting."""
+    import sqlite3
+    import types
+
+    import uvicorn
+
+    from .test_loading import tiny_game
+
+    home = tmp_path / ".decomp"
+    home.mkdir()
+    net = RomNetwork(home / "decomp.db", tmp_path)
+    tiny_game(net, "hosted")
+    (tmp_path / "hosted").mkdir(exist_ok=True)
+    cfg = json.loads(net.store.one("SELECT config FROM projects WHERE slug='hosted'")["config"])
+    cfg["collab"] = {"open": True, "mode": "address", "address": "http://room.test:6481", "port": 6481, "code": "abc"}
+    with net.store.tx() as db:
+        db.execute("UPDATE projects SET root=?, config=? WHERE slug='hosted'", (str(tmp_path / "hosted"), json.dumps(cfg)))
+    caller, synced = threading.current_thread(), []
+    real_sync = net.progress.sync
+
+    def sync(slug, **kw):
+        if threading.current_thread() is caller:
+            synced.append(slug)
+        return real_sync(slug, **kw)
+
+    def locked_invite(self, *args, **kw):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(net.progress, "sync", sync)
+    monkeypatch.setattr(agents.Manager, "resume", lambda self: None)
+    # (no port is opened)
+    monkeypatch.setattr(uvicorn, "Server", lambda config: types.SimpleNamespace(started=True, should_exit=True))
+    monkeypatch.setattr("decompnet.app.cli.run_server", lambda server: threading.Event().wait(5))
+    if locked:
+        monkeypatch.setattr(collab.Room, "open_invite", locked_invite)
+    manager = None
+    try:
+        _, manager, _, _ = build(net, home, PORT, SECRET)
+        assert synced == []
+        assert set(net.rooms) == (set() if locked else {"hosted"})
+    finally:
+        if manager is not None:
+            manager.shutdown()
+
+
 def test_server_restores_room_links_before_answering_and_leaving_sticks(tmp_path, monkeypatch):
     """Rooms are linked before the server answers without waiting on folder sync, so _link() works right away and
     leaving a room notifies the host and is never undone."""
@@ -1270,7 +1345,10 @@ def test_agent_spend_is_read_from_their_output():
                                                                          "cache": {"read": 400, "write": 0}}}}
     assert usage("opencode", opencode) == [{"usd": 0.01, "input": 10, "output": 12, "cache_read": 400, "turns": 1}]
     assert api.api_usage({"prompt_tokens": 1000, "completion_tokens": 50, "prompt_cache_hit_tokens": 700}) == \
-        {"input": 300, "cache_read": 700, "output": 50, "turns": 1}
+        {"input": 300, "cache_read": 700, "cache_write": 0, "output": 50, "turns": 1}
+    openrouter = {"prompt_tokens": 1000, "completion_tokens": 50,
+                  "prompt_tokens_details": {"cached_tokens": 600, "cache_write_tokens": 300}}
+    assert api.api_usage(openrouter) == {"input": 100, "cache_read": 600, "cache_write": 300, "output": 50, "turns": 1}
 
 
 def test_an_older_app_still_running_after_an_upgrade_is_replaced(tmp_path):

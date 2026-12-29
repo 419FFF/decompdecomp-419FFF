@@ -40,7 +40,8 @@ INSTRUCTIONS = """\
 decompdecomp: you are decompiling a game ROM that the user owns into C that compiles to exactly the same
 machine code. Your C is compiled with the game's original compiler, linked at the function's real address
 and compared with the ROM: score 0 means byte-identical, and the function is saved as matched.
-Start with project_info, then claim_function -> compile_and_diff (repeat). guide(topic) has know-how.
+Start with project_info, then claim_function -> compile_and_diff (repeat); to polish code that already matches,
+claim_readable -> make_readable (repeat). guide(topic) has know-how.
 Everything runs on the user's computer. The game's code is the user's: never publish it anywhere.
 """
 
@@ -396,6 +397,9 @@ READABLE_TOOLS = frozenset({
     "read_file", "search_code", "edit_file", "file_status",
 })
 
+# The tools whose answers say what to call next
+SAYS_NEXT = frozenset({"project_info", "compile_and_diff", "release_function", "make_readable"})
+
 
 def _rom_joins() -> bool:
     """Whether the ROM engine can join functions. #192 adds EditMixin.join_functions, which is enough on its own;
@@ -509,6 +513,8 @@ def _invoke(net: RomNetwork, agent: Agent, slug: str, name: str, args: dict) -> 
     record(net, agent, slug, name)  # (a tool turned off in Agents & models is refused here, with its own message)
     net.progress.sync(slug, force=True)
     result = HANDLERS[name](net, agent, slug, **_named(net, agent, slug, args))
+    if name in SAYS_NEXT and _helper_task(net, slug, agent) == "readable":  # (it has no claim_function)
+        result = re.sub(r"\b(Call|Next:) claim_function\b", r"\1 claim_readable", result)
     if name not in READ_ONLY:
         net.progress.sync(slug, force=True)
     return result

@@ -325,16 +325,19 @@ def plural(n: int, word: str) -> str:
 
 def api_usage(usage: dict) -> dict:
     """An OpenAI-compatible reply's usage as `usage` items count it: its prompt tokens include those served from the
-    provider's cache (OpenAI: prompt_tokens_details.cached_tokens, DeepSeek: prompt_cache_hit_tokens). Anthropic's
+    provider's cache (OpenAI: prompt_tokens_details.cached_tokens, DeepSeek: prompt_cache_hit_tokens) and those
+    written to it (OpenRouter: prompt_tokens_details.cache_write_tokens). Anthropic's
     Messages API reports input, cache reads and cache writes apart (input_tokens...)."""
     if "input_tokens" in usage and "prompt_tokens" not in usage:
         return api_anthropic.usage(usage)
     details = usage.get("prompt_tokens_details") if isinstance(usage.get("prompt_tokens_details"), dict) else {}
     cached = number(details, "cached_tokens") or number(usage, "prompt_cache_hit_tokens")
+    written = number(details, "cache_write_tokens")
     prompt, output = number(usage, "prompt_tokens"), number(usage, "completion_tokens")
     if not (prompt or output):
         return {"tokens": number(usage, "total_tokens"), "turns": 1}
-    return {"input": max(0, prompt - cached), "cache_read": cached, "output": output, "turns": 1}
+    return {"input": max(0, prompt - cached - written), "cache_read": cached, "cache_write": written, "output": output,
+            "turns": 1}
 
 
 def _is_openrouter_anthropic(base: str, model: str) -> bool:

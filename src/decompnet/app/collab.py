@@ -70,8 +70,9 @@ class Room:
 
     def __init__(self, net, slug: str):
         self.net, self.slug = net, slug
-        self.proj = net.project_row(slug)
-        self.fork = bool(net.fork_slug(slug))  # a git source tree (forkroom.py)
+        # (without a folder sync, here and in cfg: a room at a fixed address opens before the app's window answers)
+        self.proj = net.project_row(slug, sync=False)
+        self.fork = bool(net.fork_slug(slug, sync=False))  # a git source tree (forkroom.py)
         self._hits: dict[str, deque] = defaultdict(lambda: deque(maxlen=900))
         self._members: tuple[float, list] = (0.0, [])  # cached: every member polls, the list changes slowly
 
@@ -114,7 +115,7 @@ class Room:
 
     @property
     def cfg(self) -> dict:
-        return json.loads(self.net.project_row(self.slug)["config"])
+        return json.loads(self.net.project_row(self.slug, sync=False)["config"])
 
     def open_invite(self, keep: bool = False, **where) -> str:
         """Open the room and return its invite code: a new one, or with `keep` the current one (the room reopening

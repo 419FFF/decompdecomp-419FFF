@@ -436,9 +436,11 @@ def test_the_drop_zone_reads_old_visual_cpp_linkers_as_the_import_does(gui):
     from decompnet.consoles.pc import scratch
 
     seen = gui["checks"]["pcOldLinkers"]
-    for head, version in seen:
-        assert version == scratch.describe(bytes.fromhex(head)).version, head
-    assert [v for _, v in seen] == ["2.0", "4.0", "4.0", "4.0", "4.1", "4.2", "5.0"]
+    for head, version, build in seen + gui["checks"]["pcBuilds"]:
+        built = scratch.describe(bytes.fromhex(head))
+        assert (version, build) == (built.version, built.build), head
+    assert [v for _, v, _ in seen] == ["2.0", "4.0", "4.0", "4.0", "4.1", "4.2", "5.0"]
+    assert [b for _, _, b in gui["checks"]["pcBuilds"]] == [8447, 8168, 8447]
 
 
 def test_a_pc_game_using_the_users_own_compiler_never_requires_a_pack_download(gui):
@@ -466,6 +468,9 @@ def test_a_pc_game_using_the_users_own_compiler_never_requires_a_pack_download(g
     assert c["linker41StillPack"] == {"pack": "msvc", "consent": True, "disabled": True}
     assert c["linker3xOwn"] == {"infoPack": "", "pack": "", "consent": False, "disabled": False}
     assert c["linker41Own"] == {"infoPack": "", "pack": "", "consent": False, "disabled": False}
+    # a version the packs have too: the copy builds every build but the packs' exact one
+    assert c["otherBuildOwn"] == {"infoPack": "", "pack": "", "consent": False, "disabled": False}
+    assert c["packBuild"] == {"infoPack": "msvc", "pack": "msvc", "consent": True, "disabled": True}
 
 
 def test_the_drop_zone_knows_the_visual_cpp_ids_the_import_knows():

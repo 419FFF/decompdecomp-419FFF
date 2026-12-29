@@ -50,6 +50,18 @@ def test_reinstalling_a_compiler_gets_a_fresh_linux_copy(tool_cache):
     assert wsl.prepare_tools(directories) != first and len(calls) == 2
 
 
+def test_your_own_compilers_folder_needs_no_manifest_and_a_changed_file_gets_a_fresh_copy(tool_cache):
+    """A kit's folder is the user's own: it has no install manifest, and every compile failed on Windows."""
+    directories, calls = tool_cache
+    (directories[0] / toolchains.MANIFEST).unlink()
+    (directories[0] / "bin").mkdir()
+    (directories[0] / "bin" / "cc1").write_bytes(b"one")
+    first = wsl.prepare_tools(directories)
+    assert wsl.prepare_tools(directories) == first and len(calls) == 1
+    (directories[0] / "bin" / "cc1").write_bytes(b"another")
+    assert wsl.prepare_tools(directories) != first and len(calls) == 2
+
+
 def test_a_failed_linux_copy_is_not_cached(tool_cache, monkeypatch):
     directories, _ = tool_cache
     calls = []

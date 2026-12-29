@@ -1819,6 +1819,9 @@ def test_tight_contexts_omit_up_front_guides_without_cutting_instructions_or_kno
     compact_prompt = m.prompt(probe, guides=False)
     assert up_front_text in full_prompt and up_front_text not in compact_prompt
     assert "call guide()" in compact_prompt
+    with monkeypatch.context() as off:  # turned off in Agents & models: a call is refused
+        off.setattr("decompnet.app.tool_policy.disabled", lambda net: {"guide"})
+        assert "call guide()" not in m.prompt(probe, guides=False)
     for preserved in ("KEEP-SHARED-KNOWLEDGE-END", long_instructions, "claim_function"):
         assert preserved in full_prompt and preserved in compact_prompt
     assert "closest" in compact_prompt.lower()

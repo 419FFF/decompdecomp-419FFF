@@ -533,7 +533,8 @@ def test_your_copy_of_a_packs_compiler_builds_the_same_object_from_your_folder(t
         _link_dir(entry, scratch / entry.name)
     monkeypatch.setenv("DECOMPNET_TOOLCHAINS", str(scratch))
     mine = tmp_path / "my compiler"
-    shutil.copytree(toolchains.require(pack), mine, symlinks=True)
+    # (without the pack's install manifest, which a copy of the user's own doesn't have)
+    shutil.copytree(toolchains.require(pack), mine, symlinks=True, ignore=shutil.ignore_patterns(toolchains.MANIFEST))
     _add(console.kits[0], mine)
     own = next(c for c in kits.compilers(console.kits) if c.like == pack)
     assert own.version in [c.id for c in console.compilers]

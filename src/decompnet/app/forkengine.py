@@ -1685,8 +1685,9 @@ class ForkEngine:
         if not conf.is_file():
             backup.unlink(missing_ok=True)
             return False
-        backup_states = fp._states_in(backup.read_text(errors="replace", encoding="utf-8"))
-        current = conf.read_bytes().decode("utf-8", errors="replace")
+        # (surrogateescape, here and in link(): a character that isn't UTF-8 is written back as it was)
+        backup_states = fp._states_in(backup.read_text(errors="surrogateescape", encoding="utf-8"))
+        current = conf.read_bytes().decode("utf-8", errors="surrogateescape")
         cur_states = fp._states_in(current)
         spans = sorted(
             (start, end)
@@ -1700,7 +1701,7 @@ class ForkEngine:
         restored = current
         for start, end in reversed(spans):
             restored = restored[:start] + "NonMatching" + restored[end:]
-        cls._write_preserving_mode(conf, restored.encode("utf-8"))
+        cls._write_preserving_mode(conf, restored.encode("utf-8", errors="surrogateescape"))
         backup.unlink(missing_ok=True)
         return True
 
@@ -1798,7 +1799,7 @@ class ForkEngine:
 
             conf = fp.root / "configure.py"
             raw_original = conf.read_bytes()
-            original = raw_original.decode("utf-8", errors="replace")
+            original = raw_original.decode("utf-8", errors="surrogateescape")
             if err := self._recheck_baseline(proj, fp):
                 return err
 
@@ -1814,7 +1815,8 @@ class ForkEngine:
                     tmp.write_bytes(raw_original)
                     os.replace(tmp, backup)
                     conf_dirty = True
-                conf.write_bytes(fp.marked_matching(original, sources, cfg.get("version")).encode("utf-8"))
+                conf.write_bytes(fp.marked_matching(original, sources, cfg.get("version"))
+                                 .encode("utf-8", errors="surrogateescape"))
                 return fp.verify()
 
             log(f"linking {len(fresh)} finished file(s)")

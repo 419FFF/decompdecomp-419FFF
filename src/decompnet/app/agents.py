@@ -1313,12 +1313,17 @@ class Manager:
             text += "\nKnow-how you'd otherwise read with guide() (more topics: guide()):\n\n" + tools.up_front(
                 ov.get("platform") or "", ov.get("kind") or "", ov["compiler"]["toolchain"])
         else:
-            text += "\n(Up-front guides omitted to fit this model's context; call guide() when you need a topic.)\n"
+            from types import SimpleNamespace
+
+            from .tool_policy import visible
+            text = text.replace("guides are below", "guides are left out, to fit this model's context")
+            if visible(self.net, s.slug, ["guide"], SimpleNamespace(name=s.agent_name)):
+                text += "\n(Up-front guides omitted to fit this model's context; call guide() when you need a topic.)\n"
         if (known := self.net.knowledge.for_prompt(s.slug)):
             text += f"\n{known}\n"
         if (wish := self.net.instructions(s.slug)):
             text += f"\nThe user's instructions for this project (they come first):\n{wish}\n"
-        if (order := self.net.claim_order(s.slug)):
+        if s.options.get("task") != "readable" and (order := self.net.claim_order(s.slug)):  # (claim_readable has its own)
             text += (f"\nThe project's owner chose the order helpers take functions in: {network.CLAIM_ORDERS[order]}. "
                      "claim_function without a function follows it; one you name still comes.\n")
         return text
