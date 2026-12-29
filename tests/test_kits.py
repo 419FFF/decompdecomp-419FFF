@@ -6,6 +6,7 @@ the version record a library carries)."""
 import json
 import os
 import re
+import secrets
 import shutil
 import struct
 import subprocess
@@ -533,7 +534,7 @@ def test_your_copy_of_a_packs_compiler_builds_the_same_object_from_your_folder(t
         _link_dir(entry, scratch / entry.name)
     monkeypatch.setenv("DECOMPNET_TOOLCHAINS", str(scratch))
     # (WSL's copy of `mine` in its /tmp: in the user's WSL home, every run would leave another one for good)
-    stage = wsl.stage_dir()
+    stage = f"/tmp/decompnet-{secrets.token_hex(8)}"
     monkeypatch.setattr(wsl, "_cache_directory", lambda: stage)
     mine = tmp_path / "my compiler"
     # (without the pack's install manifest, which a copy of the user's own doesn't have)

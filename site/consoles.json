@@ -320,8 +320,14 @@
           "target": ""
         },
         {
+          "id": "ee-gcc-2.95.3-114",
+          "name": "EE-GCC 2.95.3 (SN 114)",
+          "built": "PlayStation 2 games built with SN Systems' ProDG 2.95.3 before its build 136 (the code saves $ra with sq)",
+          "target": ""
+        },
+        {
           "id": "ee-gcc-2.95.3",
-          "name": "EE-GCC 2.95.3 (SN)",
+          "name": "EE-GCC 2.95.3 (SN 136)",
           "built": "later PlayStation 2 games built with SN Systems' ProDG",
           "target": ""
         },
