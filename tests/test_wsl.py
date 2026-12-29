@@ -3,11 +3,12 @@
 import shlex
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
 from decompnet import toolchains, wsl
-from decompnet.compiler import compile_source
+from decompnet.compiler import CompilerConfig, compile_source
 from decompnet.elfobj import extract_function
 from decompnet.project import compiler_config
 
@@ -99,3 +100,43 @@ def test_windows_compiles_headers_from_paths_with_spaces_and_unicode(tmp_path):
     plain = compile_source(cfg, '', 'int example(void) { return 7; }')
     assert result.ok and plain.ok, result.log + plain.log
     assert extract_function(result.obj, "example").code == extract_function(plain.obj, "example").code
+
+
+def test_wsls_memory_has_a_windows_path_and_back(monkeypatch):
+    monkeypatch.setattr(wsl.sys, "platform", "win32")
+    monkeypatch.setattr(wsl, "_run", lambda args, timeout: (0, "Debian\nwsl: A localhost proxy configuration was detected"))
+    wsl.shm.cache_clear()
+    try:
+        assert wsl.shm() == "\\\\wsl.localhost\\Debian\\dev\\shm"
+        assert wsl.path(wsl.shm() + "\\decompnet-1\\func.c") == "/dev/shm/decompnet-1/func.c"
+    finally:
+        wsl.shm.cache_clear()
+
+
+def test_everything_a_wsl_compile_writes_is_in_its_work_folder_in_memory(tmp_path, monkeypatch):
+    """Its script was in Windows' TEMP, GCC's temporary files in WSL's /tmp: both on the SSD, for every compile."""
+    ran = []
+
+    def run(args, **kwargs):
+        script = Path(args[-1])
+        ran.append((script, script.read_text()))
+        (script.parent / "func.o").write_bytes(b"ok")
+        return subprocess.CompletedProcess(args, 0, b"", b"")
+    monkeypatch.setattr(wsl, "shm", lambda: str(tmp_path))
+    monkeypatch.setattr(wsl, "path", str)
+    monkeypatch.setattr(wsl.subprocess, "run", run)
+    assert compile_source(CompilerConfig(cmd=["cc", "{src}"], wsl=True), "", "int f(void) { return 1; }").obj == b"ok"
+    (script, body), = ran
+    work = script.parent
+    assert work.parent == tmp_path and not work.exists()
+    command = shlex.join(["env", f"TMPDIR={work}", "cc", f"{work}/func.c"])  # (a Windows path is quoted)
+    assert body == f"cd {shlex.quote(str(work))} || exit 1\nexec {command}\n"
+
+
+def test_a_builds_script_stays_out_of_the_users_project(tmp_path, monkeypatch):
+    scripts = []
+    monkeypatch.setattr(wsl, "path", str)
+    monkeypatch.setattr(wsl.subprocess, "run", lambda args, **_: scripts.append((Path(args[-1]).parent, Path(args[-1]).read_text()))
+                        or subprocess.CompletedProcess(args, 0, b"", b""))
+    wsl.run(["true"], tmp_path, 10, outputs=["func.o"])
+    assert scripts[0][0] != tmp_path and "/dev/shm/decompnet-" in scripts[0][1] and "/tmp/decompnet-" not in scripts[0][1]
