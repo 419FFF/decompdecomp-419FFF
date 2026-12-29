@@ -3,6 +3,29 @@
 let picked = null;
 let consentPack = "";
 
+const SITE_NOTICE_KEY = "decomp-site-notice-dismissed";
+/* Optional live announcement from decompdecomp.xyz (/api/app-config), dismissible per announcement id. */
+function renderSiteNotice() {
+  const box = $("siteNotice");
+  if (!box) return;
+  const ann = S.st && S.st.site_announcement;
+  if (!ann || !ann.message) { box.hidden = true; return; }
+  const key = `${ann.id || 0}:${ann.message}`;
+  try { if (localStorage.getItem(SITE_NOTICE_KEY) === key) { box.hidden = true; return; } } catch { /* storage off */ }
+  const toneClass = ann.tone === "warning" ? "bad" : ann.tone === "info" ? "info" : "highlight";
+  box.className = `notice ${toneClass}`;
+  box.hidden = false;
+  const link = ann.link_url && /^https:\/\//i.test(ann.link_url)
+    ? ` <a href="${esc(ann.link_url)}" target="_blank" rel="noopener">${esc(ann.link_label || "Details")} →</a>`
+    : "";
+  setHtml(box, `<span>${esc(ann.message)}${link}</span>
+    <button class="ghost small-btn" type="button" id="siteNoticeOk">Dismiss</button>`);
+  $("siteNoticeOk").onclick = () => {
+    box.hidden = true;
+    try { localStorage.setItem(SITE_NOTICE_KEY, key); } catch { /* storage off */ }
+  };
+}
+
 /* Once, after this version's first start: the old `decomp mcp` entries it took out of the agents' settings
    (app/cleanup.py), each a sentence from the app, until the user dismisses them. Those entries started decompdecomp
    again whenever it was closed. */
@@ -455,11 +478,18 @@ async function pickFile(file, extras = []) {
        ["Project", consoleOf(p)?.layout || ""], ...(picked.extras.length ? [["Function maps / debug symbols", picked.extras.map((f) => f.name).join(", ")]] : [])];
   $("romFacts").innerHTML = facts.map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join("");
   const level = platformStatus(p);
+  const label = platformStatusLabel(p);
+  const statusNote = platformStatusNote(p);
   $("romStatus").hidden = !level;
   $("romStatus").className = `plat-status ${level || ""}`;
+  const noteSuffix = statusNote ? ` ${esc(statusNote)}` : "";
   $("romStatus").innerHTML = level === "recommended"
-    ? `<b>★ Recommended platform.</b> The most tested path to a full decomp you can port and mod. ${TRY_AND_TELL}`
-    : `<b>Beta.</b> ${esc(platformName(p) || "This platform")} works, and needs more games tried on it. ${TRY_AND_TELL}`;
+    ? `<b>★ ${esc(label || "Recommended")} platform.</b> The most tested path to a full decomp you can port and mod.${noteSuffix} ${TRY_AND_TELL}`
+    : level === "supported"
+      ? `<b>${esc(label || "Supported")}.</b> ${esc(platformName(p) || "This platform")} is ready to decompile.${noteSuffix}`
+      : level === "new"
+        ? `<b>${esc(label || "New")}.</b> ${esc(platformName(p) || "This platform")} support was recently added.${noteSuffix} ${TRY_AND_TELL}`
+        : `<b>${esc(label || "Beta")}.</b> ${esc(platformName(p) || "This platform")} works, and needs more games tried on it.${noteSuffix} ${TRY_AND_TELL}`;
   if (consoleOf(p)?.games_in_folders && !info.dll) {  // a dropped .exe comes alone: its path brings its DLLs along
     $("romStatus").insertAdjacentHTML("beforeend", ` A dropped file comes alone: for the game's own DLLs too, <button class="link-btn" type="button" id="romByPath">use its path</button> (its folder, or the .exe) instead.`);
     $("romByPath").onclick = (e) => { e.stopPropagation(); resetDrop(); askPath(); };

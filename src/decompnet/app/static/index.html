@@ -65,6 +65,7 @@
 
 <!-- ================================================================ new project -->
 <main id="home" class="view" hidden>
+  <div class="notice room" id="siteNotice" role="status" hidden></div>
   <div class="notice room" id="bridgesNotice" role="status" hidden></div>
   <section class="hero">
     <div class="hero-text">
@@ -169,6 +170,11 @@
     <p class="muted">Paste a community decomp's repository and add your own copy of its game. Before anything is cloned, decompdecomp shows what the project says about AI and contributions: every project decides that for itself. Your fork stays on this computer; decompdecomp never pushes it or opens pull requests.</p>
     <div class="row repo-row"><input id="repoUrl" class="mono" placeholder="https://github.com/owner/repo" aria-label="Repository address"><button class="primary" id="repoFork" type="button" disabled>Look at it</button></div>
     <p class="muted small" id="repoWhy" role="status"></p>
+    <div class="row catalog-browse-bar">
+      <button class="ghost small-btn" id="catalogBrowse" type="button">Browse community projects from decompdecomp.xyz</button>
+      <span class="muted small" id="catalogStatus" role="status"></span>
+    </div>
+    <div class="catalog-grid" id="catalogList" hidden></div>
   </header>
 </main>
 

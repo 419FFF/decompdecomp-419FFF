@@ -96,6 +96,7 @@ def build(net: RomNetwork, home: Path, port: int, secret: str, pair: sessions.Se
         # itself into this version again (README: Coming from an older version)
         settings.data.update(auto_update=False, check_updates=False)
         settings.save()
+    updates.configure_checking(lambda: settings.data.get("check_updates", True) is not False)
     net.auto_compiler = bool(settings.data.get("auto_compiler"))
     compiler.use_own_dir(home / "tmp")  # where compiles work when no folder is chosen
     compiler.configure_compile_dir(settings.data.get("compile_dir", ""))  # a saved compile folder, from startup

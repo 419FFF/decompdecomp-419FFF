@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+import http.client
+import urllib.error
 import uuid
 from pathlib import Path
 
@@ -11,6 +13,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
 from ...network import NetworkError
+from .. import site_config
 from ..support import MAX_DISC
 from . import App
 
@@ -18,6 +21,19 @@ from . import App
 def register(app: App) -> None:
     net, mcp, jobs, settings, guard = app.net, app.mcp, app.jobs, app.settings, app.guard
     body, call, fail, autopilot, with_project = app.body, app.call, app.fail, app.autopilot, app.with_project
+
+    @mcp.custom_route("/api/community-projects", methods=["GET"])
+    async def api_community_projects(request: Request) -> Response:
+        """Approved community decomp repositories from decompdecomp.xyz, fetched only when the user clicks Browse."""
+        if (bad := guard(request)):
+            return bad
+        if not site_config.projects_enabled():
+            return JSONResponse({"projects": [], "error": "Community projects lookup is disabled."})
+        try:
+            projects = await call(site_config.fetch_community_projects)
+            return JSONResponse({"projects": projects, "error": None})
+        except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError, ValueError) as e:
+            return JSONResponse({"projects": [], "error": f"Couldn't load community projects: {e}"})
 
     @mcp.custom_route("/api/fork/policy", methods=["POST"])
     async def api_fork_policy(request: Request) -> Response:

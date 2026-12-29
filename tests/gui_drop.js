@@ -25,7 +25,8 @@ const ctx = {
   parseRom: () => { throw new Error("not a ROM"); },
   NOT_A_GAME: "not a game",
   // what a picked game's facts need, past the copy check
-  TRY_AND_TELL: "", hex8: String, platformName: () => "", platformStatus: () => null, consoleOf: () => null,
+  TRY_AND_TELL: "", hex8: String, platformName: () => "", platformStatus: () => null,
+  platformStatusLabel: () => "", platformStatusNote: () => "", consoleOf: () => null,
   setupCompilers() {}, updateAnalyse() {},
 };
 vm.createContext(ctx);

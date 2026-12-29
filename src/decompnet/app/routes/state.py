@@ -19,7 +19,7 @@ from ... import __version__, consoles, hostenv, linuxvm, toolchains
 from ...agents.api import API_PRESETS
 from ...forks.project import SCOPES
 from ...network import NetworkError
-from .. import cleanup, edition, picker, saves, updates
+from .. import cleanup, edition, picker, saves, site_config, updates
 from ..engine import COMPILERS, TOOLS
 from ..support import MAX_DISC, job_error, static_file
 from . import App
@@ -53,8 +53,9 @@ def register(app: App) -> None:
                 "toolchains": tcs, "agents": manager.detected(), "agents_detecting": manager.detecting(),
                 "bridges_removed": [] if settings.data.get("bridges_removed_seen") else cleanup.report(home),
                 "account_usage": manager.account_usage(), "api_presets": API_PRESETS, "settings": settings.public(), "mcp_url": mcp_url,
-                # every console: names, status, compilers, layout, features (consoles/, Console.describe)
-                "consoles": [c.describe() for c in consoles.CONSOLES]}
+                # every console: names, status (with live site_config overrides), compilers, layout, features
+                "consoles": [site_config.apply_console_overrides(c.describe()) for c in consoles.CONSOLES],
+                "site_announcement": site_config.announcement()}
 
     def autopilot(slug: str) -> None:
         """Free matches first, in the background, when the user wants that (the default): a game started from
