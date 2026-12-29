@@ -423,12 +423,13 @@ def _patch_config(path: Path) -> tuple[str, str, int]:
 def parse_function(path: Path, segment: str, big_endian: bool = True) -> RomFunction | None:
     """One function from a spimdisasm .s file. The 8-digit field is the instruction's bytes in file order."""
     order = "big" if big_endian else "little"
-    name, lines, labels, piece = None, [], set(), False
+    name, lines, labels, piece, shared = None, [], set(), False, False
     for raw in path.read_text(encoding="utf-8").splitlines():
         if name is None:
-            m = _GLABEL.match(raw) or _JLABEL.match(raw)
+            m = _GLABEL.match(raw) or _JLABEL.match(raw) or _DLABEL.match(raw)
             if m:
                 name, piece = m.group(1), raw.lstrip().startswith("jlabel")
+                shared = raw.lstrip().startswith("dlabel")  # another overlay has data at this address
             continue
         m = _INSN.match(raw)
         if m:
@@ -439,6 +440,9 @@ def parse_function(path: Path, segment: str, big_endian: bool = True) -> RomFunc
         if m:
             labels.add(int(m.group(1).lstrip(".L"), 16))
     if name is None or not lines:
+        return None
+    if shared and (not name.startswith("func_") or any(ln.mnemonic == ".word" for ln in lines)):
+        # shortcut: splat can print a real function here as .word lines too; decode them when a game needs it
         return None
     _trim_padding(lines)
     return RomFunction(name, lines[0].vram, lines[0].rom, segment, lines, path, labels, piece)
@@ -489,31 +493,86 @@ def _complete_delay_slot(fn: RomFunction, rom: bytes, big_endian: bool = True) -
                             if " " in insn.disassemble().strip() else ""))
 
 
+_JTBL_REF = re.compile(r"\bjtbl_([0-9A-Fa-f]{8})\b")
+_SYM_REF = re.compile(r"%(?:hi|lo|gp_rel)\(([A-Za-z_]\w*)")
+
+
 def merge_switch_cases(functions: list[RomFunction], data: list[DataSymbol], image: bytes,
                        big_endian: bool) -> list[RomFunction]:
     """spimdisasm can end a function with a switch at its first return and make each later case a function of its
     own: it does with EE-GCC 3.2, which loads the jump table with `addiu %lo(jtbl)` and then `lw 0(reg)`. A function
-    or piece right after one whose jump table points at it is a case of that switch: put it back. Pieces nothing
-    claims are left out, as before. `functions` by address."""
-    tables = {d.name: d for d in data if d.kind == "jtbl" and d.rom is not None and d.size >= 4}
+    or piece right after one whose jump table points at it is a case of that switch: put it back. In overlays that
+    share an address, spimdisasm can also emit a real function reached only from another overlay's jump table as a
+    `jlabel` piece: restore it unless a jump table in its own overlay points at it. Other unclaimed pieces are left
+    out, as before. `functions` by address."""
     fmt = ">I" if big_endian else "<I"
-    out: list[RomFunction] = []
-    targets: set[int] = set()  # where the last function's jump tables point
+    # every case of each overlay, by its ROM-to-address offset: another overlay's label can cut a table in two
+    cases: dict[int, set[int]] = {}
+    jtbls: set[tuple[int, int]] = set()
+    data_by_name: dict[tuple[str, int], int] = {}
+    for d in data:
+        if d.rom is None:
+            continue
+        offset = d.rom - d.vram
+        data_by_name[(d.name, offset)] = d.vram
+        if d.kind == "jtbl":
+            jtbls.add((d.vram, offset))
+            cases.setdefault(offset, set()).update(
+                w for (w,) in struct.iter_unpack(fmt, image[d.rom:d.rom + d.size // 4 * 4]))
+    seg_end: dict[str, int] = {}
+    own_refs: dict[int, set[int]] = {}  # data/table starts referenced by code at each ROM-to-address offset
     for fn in functions:
-        prev = out[-1] if out else None
-        if prev and prev.segment == fn.segment and fn.vram == prev.vram + prev.size and fn.vram in targets:
+        seg_end[fn.segment] = max(seg_end.get(fn.segment, 0), fn.vram + fn.size)
+        offset = fn.rom - fn.vram
+        refs = own_refs.setdefault(offset, set())
+        for ln in fn.lines:
+            ops = ln.operands
+            if "%" in ops:
+                for tok in _SYM_REF.findall(ops):
+                    if (addr := data_by_name.get((tok, offset))) is not None:
+                        refs.add(addr)
+
+    def _table_targets(lines: list[AsmLine], base_vram: int, offset: int, end: int) -> set[int]:
+        # its own tables' cases, read past a cut; another function's table can list whole functions
+        found: set[int] = set()
+        refs = own_refs.get(offset, ())
+        for start in {int(m, 16) for ln in lines if "jtbl_" in ln.operands for m in _JTBL_REF.findall(ln.operands)}:
+            if (start, offset) not in jtbls:
+                continue
+            addr, at = start, start + offset
+            while 0 <= at <= len(image) - 4:
+                if addr != start and addr in refs:
+                    break
+                w = struct.unpack_from(fmt, image, at)[0]
+                if not (base_vram < w < end and w % 4 == 0):
+                    break
+                found.add(w)
+                addr += 4
+                at += 4
+        return found
+
+    names = {fn.name for fn in functions}
+    out: list[RomFunction] = []
+    # Track the previous function per segment so interleaved overlays at one address still merge their own cases.
+    last: dict[str, tuple[RomFunction, set[int]]] = {}
+    for fn in functions:
+        offset = fn.rom - fn.vram
+        prev, targets = last.get(fn.segment, (None, ()))
+        if prev and fn.vram == prev.vram + prev.size and fn.vram in targets:
             prev.lines += fn.lines
             prev.labels |= fn.labels | {fn.vram}
+            targets |= _table_targets(fn.lines, prev.vram, offset, seg_end[fn.segment])
             continue
         if fn.piece:
-            continue
+            if fn.vram in cases.get(offset, ()) or not fn.segment.startswith("ovl_"):
+                continue
+            # A jump table from another overlay at the same address can turn this real function into a jlabel piece.
+            fn.piece, fn.name = False, f"func_{fn.vram:08X}"
+            if fn.name in names:
+                fn.name = f"{fn.segment}_{fn.name}"
+            names.add(fn.name)
         out.append(fn)
-        targets = set()
-        for name in {m for ln in fn.lines for m in re.findall(r"jtbl_[0-9A-Fa-f]{8}", ln.operands)}:
-            t = tables.get(name)
-            if t is not None:
-                raw = image[t.rom:t.rom + t.size]
-                targets |= {w for (w,) in struct.iter_unpack(fmt, raw[:len(raw) // 4 * 4]) if w > fn.vram}
+        last[fn.segment] = (fn, _table_targets(fn.lines, fn.vram, offset, seg_end[fn.segment]))
     return out
 
 
