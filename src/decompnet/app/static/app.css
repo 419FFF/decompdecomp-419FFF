@@ -200,10 +200,17 @@ a.ghost, a.primary { text-decoration: none; }
 .plat-status.new { border-color: var(--work); }
 .plat-status.beta b, .plat-status.new b, .chip-s.beta, .chip-s.new { color: var(--work); }
 .catalog-browse-bar { margin-top: 12px; align-items: center; gap: 10px; }
+.catalog-controls { margin-top: 10px; gap: 8px; flex-wrap: wrap; align-items: center; }
+.catalog-controls input[type="search"] { flex: 1 1 220px; min-width: 180px; }
+.catalog-controls select { min-width: 140px; }
 .catalog-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; margin-top: 12px; }
 .catalog-card { display: grid; gap: 6px; text-align: left; padding: 12px 14px; border-radius: var(--r); border: 1px solid var(--line); background: var(--panel); color: var(--ink); cursor: pointer; }
 .catalog-card:hover { border-color: var(--match); }
 .catalog-card-top { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.catalog-card-meta { display: flex; flex-wrap: wrap; gap: 6px 10px; font-size: 12px; color: var(--ink-2); }
+.chip-s.verified { background: var(--match-bg); color: var(--match-ink); border-color: transparent; }
+.chip-s.kind-save { background: var(--move-bg); color: var(--move); border-color: transparent; }
+#showcaseStatus { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; }
 #compilerNote { margin-top: -6px; }
 .drop-title { font-size: 19px; font-weight: 600; letter-spacing: -.01em; margin-top: 16px; }
 .cart { width: 92px; height: 70px; margin: 0 auto; border-radius: var(--r) 10px 6px 6px; background: var(--bg-alt); border: 1.5px solid var(--line); position: relative; }

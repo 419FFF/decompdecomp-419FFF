@@ -786,35 +786,110 @@ $("repoFork").onclick = () => {
   if (repoProblem(url)) return checkRepo();
   openForkDialog({ name: url.replace(/\/+$/, "").split("/").pop().replace(/\.git$/, ""), repo_url: url, platform: "", platform_name: "", id: url });
 };
+let catalogProjects = [];
+function renderCatalogList() {
+  const list = $("catalogList"), status = $("catalogStatus");
+  if (!list) return;
+  const q = ($("catalogSearch")?.value || "").trim().toLowerCase();
+  const plat = ($("catalogPlatform")?.value || "").trim().toLowerCase();
+  const sort = $("catalogSort")?.value || "featured";
+  const filtered = catalogProjects
+    .map((p, origIdx) => ({ p, origIdx }))
+    .filter(({ p }) => {
+      if (plat && (p.platform || "").toLowerCase() !== plat) return false;
+      if (!q) return true;
+      const hay = `${p.title || ""} ${p.description || ""} ${p.platform || ""} ${p.platform_name || ""} ${p.compiler || ""}`.toLowerCase();
+      return hay.includes(q);
+    });
+  if (sort === "progress") {
+    filtered.sort((a, b) => (b.p.match_percent ?? -1) - (a.p.match_percent ?? -1)
+      || (b.p.stars ?? -1) - (a.p.stars ?? -1) || a.origIdx - b.origIdx);
+  } else if (sort === "stars") {
+    filtered.sort((a, b) => (b.p.stars ?? -1) - (a.p.stars ?? -1)
+      || (b.p.match_percent ?? -1) - (a.p.match_percent ?? -1) || a.origIdx - b.origIdx);
+  }
+  const shown = filtered.map((x) => x.p);
+  if (status) {
+    status.textContent = shown.length === catalogProjects.length
+      ? `${catalogProjects.length} project${catalogProjects.length === 1 ? "" : "s"} from decompdecomp.xyz`
+      : `Showing ${shown.length} of ${catalogProjects.length} projects from decompdecomp.xyz`;
+  }
+  list.hidden = false;
+  if (!shown.length) {
+    list.innerHTML = `<p class="muted small">No community projects match this filter.</p>`;
+    return;
+  }
+  list.innerHTML = shown.map((p, i) => {
+    const isSave = p.kind === "rom_save";
+    const meta = [];
+    if (p.match_percent != null) meta.push(`<b>${esc(String(p.match_percent))}%</b>`);
+    if (p.matched_functions != null && p.total_functions != null) {
+      meta.push(`${Number(p.matched_functions).toLocaleString()} / ${Number(p.total_functions).toLocaleString()} functions`);
+    }
+    if (p.compiler) meta.push(esc(p.compiler));
+    return `<button type="button" class="catalog-card" data-cidx="${i}">
+      <span class="catalog-card-top"><b>${esc(p.title)}</b><span class="chip-s">${esc(p.platform_name || p.platform || "?")}</span><span class="chip-s${isSave ? " kind-save" : ""}">${isSave ? "ROM save" : "Project"}</span>${p.rebuild_verified ? `<span class="chip-s verified">Rebuild verified</span>` : ""}${p.stars != null ? `<span class="chip-s mono">★ ${esc(Number(p.stars).toLocaleString())}</span>` : ""}</span>
+      ${meta.length ? `<span class="catalog-card-meta">${meta.join(" · ")}</span>` : ""}
+      ${p.description ? `<span class="muted small">${esc(p.description)}</span>` : ""}
+    </button>`;
+  }).join("");
+  list.querySelectorAll("[data-cidx]").forEach((el) => {
+    el.onclick = () => {
+      const p = shown[Number(el.dataset.cidx)];
+      if (!p) return;
+      if (p.kind === "rom_save") {
+        openRestore(p.repo_url);
+        return;
+      }
+      $("repoUrl").value = p.repo_url;
+      checkRepo();
+      // Don't force the website's platform label: let ForkProject.detect_platform() inspect the cloned repo.
+      openForkDialog({ name: p.title, repo_url: p.repo_url, platform: "", platform_name: "", id: p.repo_url });
+    };
+  });
+}
+if ($("catalogSearch")) $("catalogSearch").oninput = renderCatalogList;
+if ($("catalogPlatform")) $("catalogPlatform").onchange = renderCatalogList;
+if ($("catalogSort")) $("catalogSort").onchange = renderCatalogList;
 if ($("catalogBrowse")) {
   $("catalogBrowse").onclick = async () => {
-    const btn = $("catalogBrowse"), status = $("catalogStatus"), list = $("catalogList");
+    const btn = $("catalogBrowse"), status = $("catalogStatus"), list = $("catalogList"), controls = $("catalogControls");
     btn.disabled = true;
     status.textContent = "Loading community showcase…";
     try {
       const data = await api("/api/community-projects");
-      if (data.error) { status.textContent = data.error; list.hidden = true; return; }
+      if (data.error) {
+        status.textContent = data.error;
+        list.hidden = true;
+        if (controls) controls.hidden = true;
+        return;
+      }
       const rows = Array.isArray(data.projects) ? data.projects : [];
-      if (!rows.length) { status.textContent = "No community projects listed yet."; list.hidden = true; return; }
-      status.textContent = `${rows.length} project${rows.length === 1 ? "" : "s"} from decompdecomp.xyz`;
-      list.hidden = false;
-      list.innerHTML = rows.map((p, i) => `<button type="button" class="catalog-card" data-cidx="${i}">
-        <span class="catalog-card-top"><b>${esc(p.title)}</b><span class="chip-s">${esc(p.platform_name || p.platform || "?")}</span>${p.match_percent != null ? `<span class="chip-s mono">${esc(String(p.match_percent))}%</span>` : ""}</span>
-        ${p.description ? `<span class="muted small">${esc(p.description)}</span>` : ""}
-      </button>`).join("");
-      list.querySelectorAll("[data-cidx]").forEach((el) => {
-        el.onclick = () => {
-          const p = rows[Number(el.dataset.cidx)];
-          if (!p) return;
-          $("repoUrl").value = p.repo_url;
-          checkRepo();
-          // Don't force the website's platform label: let ForkProject.detect_platform() inspect the cloned repo.
-          openForkDialog({ name: p.title, repo_url: p.repo_url, platform: "", platform_name: "", id: p.repo_url });
-        };
-      });
+      catalogProjects = rows;
+      if (!rows.length) {
+        status.textContent = "No community projects listed yet.";
+        list.hidden = true;
+        if (controls) controls.hidden = true;
+        return;
+      }
+      if ($("catalogPlatform")) {
+        const plats = new Map();
+        for (const p of rows) {
+          const id = (p.platform || "").toLowerCase();
+          if (id && !plats.has(id)) plats.set(id, p.platform_name || id.toUpperCase());
+        }
+        const sorted = [...plats.entries()].sort((a, b) => a[1].localeCompare(b[1]));
+        const prev = $("catalogPlatform").value;
+        $("catalogPlatform").innerHTML = `<option value="">All consoles</option>`
+          + sorted.map(([id, label]) => `<option value="${esc(id)}">${esc(label)}</option>`).join("");
+        $("catalogPlatform").value = plats.has(prev) ? prev : "";
+      }
+      if (controls) controls.hidden = false;
+      renderCatalogList();
     } catch (e) {
       status.textContent = e.message || "Couldn't load community projects.";
       list.hidden = true;
+      if (controls) controls.hidden = true;
     } finally {
       btn.disabled = false;
     }

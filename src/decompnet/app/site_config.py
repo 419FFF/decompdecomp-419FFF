@@ -23,12 +23,15 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import Counter
 from pathlib import Path
 
 from .. import __version__, toolchains
+from ..network import NetworkError
 
-DEFAULT_URL = "https://decompdecomp.xyz/api/app-config"
-DEFAULT_PROJECTS_URL = "https://decompdecomp.xyz/api/projects"
+DEFAULT_SITE_ORIGIN = "https://decompdecomp.xyz"
+DEFAULT_URL = f"{DEFAULT_SITE_ORIGIN}/api/app-config"
+DEFAULT_PROJECTS_URL = f"{DEFAULT_SITE_ORIGIN}/api/projects"
 TTL = 3600  # refresh at most once an hour unless asked explicitly
 MAX_CACHE_AGE = 24 * 3600  # expire cached notices/mirrors after 24h so withdrawn entries don't linger forever
 TIMEOUT = 6  # short timeout so a slow network never stalls anything
@@ -41,6 +44,11 @@ _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 _HOST_RE = re.compile(
     r"^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*$"
 )
+_SLUG_RE = re.compile(r"^[a-z0-9-]{1,64}$")
+_SAFE_CATALOG_SLUG_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+_TILE_MAP_RE = re.compile(r"^[maos]{1,1200}$")
+_TILE_CODE = {"matched": "m", "attempt": "a", "open": "o", "aside": "s"}
+_TILE_ORDER = ("m", "a", "o", "s")
 
 _LOCK = threading.Lock()
 _CACHE: dict | None = None
@@ -82,6 +90,23 @@ def projects_url() -> str:
     """The public community showcase URL (override with DECOMP_SITE_PROJECTS_URL)."""
     raw = os.environ.get("DECOMP_SITE_PROJECTS_URL", DEFAULT_PROJECTS_URL)
     return _safe_https_url(raw) or ""
+
+
+def site_origin() -> str:
+    """Base https://<host>[:port] of the showcase site, respecting test URL overrides."""
+    candidates: list[str] = []
+    if "DECOMP_SITE_PROJECTS_URL" in os.environ:
+        candidates.append(projects_url())
+    if "DECOMP_SITE_CONFIG_URL" in os.environ:
+        candidates.append(config_url())
+    candidates.extend((projects_url(), config_url(), DEFAULT_SITE_ORIGIN))
+    for candidate in candidates:
+        clean = _safe_https_url(candidate)
+        if not clean:
+            continue
+        parsed = urllib.parse.urlsplit(clean)
+        return f"https://{parsed.netloc.lower()}"
+    return DEFAULT_SITE_ORIGIN
 
 
 def cache_file() -> Path:
@@ -454,6 +479,29 @@ def extra_mirrors(sha256: str) -> list[str]:
     return out
 
 
+def _non_neg_int(value: object) -> int | None:
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return value
+    return None
+
+
+def _valid_showcase_slug(raw: object) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip().lower()
+    return text if _SLUG_RE.fullmatch(text) else None
+
+
+def _valid_token(raw: object) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    if not raw or len(raw) > 256 or not raw.isascii():
+        return None
+    if any(ord(c) <= 0x20 or ord(c) == 0x7F for c in raw):
+        return None
+    return raw
+
+
 def fetch_community_projects() -> list[dict]:
     """On-demand read of approved community decomp repositories from decompdecomp.xyz/api/projects."""
     if not projects_enabled():
@@ -477,12 +525,212 @@ def fetch_community_projects() -> list[dict]:
             if isinstance(pct, (int, float)) and not isinstance(pct, bool) and math.isfinite(pct)
             else None
         )
+        raw_slug = str(item.get("slug") or "").strip()[:64]
+        slug = raw_slug if _SAFE_CATALOG_SLUG_RE.fullmatch(raw_slug) else ""
+        total_bytes = _non_neg_int(item.get("total_bytes"))
+        if total_bytes is None:
+            total_bytes = _non_neg_int(item.get("total_code_bytes"))
         out.append({
+            "slug": slug,
             "title": title,
+            "kind": "rom_save" if item.get("kind") == "rom_save" else "project",
             "platform": str(item.get("platform") or "").strip().lower()[:32],
             "platform_name": str(item.get("platform_name") or "").strip()[:60],
             "repo_url": repo_url,
             "description": str(item.get("description") or "").strip()[:280],
             "match_percent": match_percent,
+            "matched_functions": _non_neg_int(item.get("matched_functions")),
+            "total_functions": _non_neg_int(item.get("total_functions")),
+            "matched_bytes": _non_neg_int(item.get("matched_bytes")),
+            "total_bytes": total_bytes,
+            "compiler": str(item.get("compiler") or "").strip()[:80],
+            "rebuild_verified": bool(item.get("rebuild_verified")),
+            "stars": _non_neg_int(item.get("stars")),
+            "last_commit_at": str(item.get("last_commit_at") or "").strip()[:40],
+            "url": _safe_https_url(item.get("url")) or "",
         })
     return out
+
+
+def build_tile_map(states: list[str], max_tiles: int = 1200) -> str:
+    """Compress ordered function states into at most `max_tiles` dominant letters ([maos]).
+
+    Ties favour more progressed states (m > a > o > s). Contains zero addresses, names, or code.
+    """
+    if not states or max_tiles <= 0:
+        return ""
+    group_size = max(1, math.ceil(len(states) / max_tiles))
+    tiles: list[str] = []
+    for offset in range(0, len(states), group_size):
+        chunk = states[offset:offset + group_size]
+        counts = Counter(_TILE_CODE.get(s, "o") for s in chunk)
+        tiles.append(max(_TILE_ORDER, key=lambda letter: counts[letter]))
+    return "".join(tiles)
+
+
+def showcase_submit_url(info: dict) -> str:
+    """Build a pre-filled showcase submission link on decompdecomp.xyz with only safe query parameters."""
+    params: list[tuple[str, str]] = []
+    title = str(info.get("title") or "").strip()[:120]
+    if title:
+        params.append(("title", title))
+    repo = _safe_https_url(info.get("repo") or info.get("repo_url"))
+    if repo:
+        params.append(("repo", repo))
+    platform = str(info.get("platform") or "").strip().lower()[:32]
+    if platform:
+        params.append(("platform", platform))
+    raw_match = info.get("match")
+    if raw_match is None:
+        raw_match = info.get("match_percent")
+    if isinstance(raw_match, (int, float)) and not isinstance(raw_match, bool) and math.isfinite(raw_match):
+        clamped = max(0.0, min(100.0, round(float(raw_match), 2)))
+        params.append(("match", f"{clamped:.2f}" if clamped % 1 else f"{clamped:.1f}"))
+    raw_matched = info.get("matched")
+    if raw_matched is None:
+        raw_matched = info.get("matched_functions")
+    matched = _non_neg_int(raw_matched)
+    if matched is not None:
+        params.append(("matched", str(matched)))
+    raw_total = info.get("total")
+    if raw_total is None:
+        raw_total = info.get("total_functions")
+    total = _non_neg_int(raw_total)
+    if total is not None:
+        params.append(("total", str(total)))
+    kind = info.get("kind")
+    if kind in ("rom_save", "project"):
+        params.append(("kind", kind))
+    compiler = str(info.get("compiler") or "").strip()[:80]
+    if compiler:
+        params.append(("compiler", compiler))
+    origin = site_origin()
+    if not params:
+        return f"{origin}/projects#submit"
+    return f"{origin}/projects?{urllib.parse.urlencode(params)}#submit"
+
+
+def _post_json_bytes(url: str, body: bytes, headers: dict[str, str], timeout: float) -> bytes:
+    req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+    with urllib.request.urlopen(req, timeout=timeout, context=toolchains._tls()) as resp:
+        return resp.read(128 * 1024)
+
+
+def _scrub_token(text: str, token: str) -> str:
+    return text.replace(token, "[redacted]") if token and token in text else text
+
+
+def _sanitize_publish_payload(payload: dict) -> dict:
+    """Strictly allowlist outgoing showcase stats so code, paths, or symbols can never leave this machine."""
+    if not isinstance(payload, dict):
+        raise NetworkError("Showcase publish payload must be a JSON object.")
+    pct = payload.get("match_percent")
+    match_percent = (
+        max(0.0, min(100.0, round(float(pct), 2)))
+        if isinstance(pct, (int, float)) and not isinstance(pct, bool) and math.isfinite(pct)
+        else 0.0
+    )
+    raw_compiler = payload.get("compiler")
+    compiler = str(raw_compiler).strip()[:80] or None if isinstance(raw_compiler, str) else None
+    body: dict[str, object] = {
+        "schema_version": SCHEMA_VERSION,
+        "kind": "rom_save" if payload.get("kind") == "rom_save" else "project",
+        "matched_functions": _non_neg_int(payload.get("matched_functions")) or 0,
+        "total_functions": _non_neg_int(payload.get("total_functions")) or 0,
+        "set_aside_functions": _non_neg_int(payload.get("set_aside_functions")) or 0,
+        "polished_functions": _non_neg_int(payload.get("polished_functions")) or 0,
+        "matched_bytes": _non_neg_int(payload.get("matched_bytes")) or 0,
+        "total_code_bytes": _non_neg_int(payload.get("total_code_bytes")) or 0,
+        "match_percent": match_percent,
+        "compiler": compiler,
+        "rebuild_verified": bool(payload.get("rebuild_verified")),
+    }
+    tile_map = payload.get("tile_map")
+    if isinstance(tile_map, str) and _TILE_MAP_RE.fullmatch(tile_map):
+        body["tile_map"] = tile_map
+    raw_models = payload.get("model_stats")
+    if isinstance(raw_models, dict):
+        clean_models: dict[str, int] = {}
+        for key, value in raw_models.items():
+            if len(clean_models) >= 12:
+                break
+            if not isinstance(key, str):
+                continue
+            name = key.strip()[:64]
+            if name and isinstance(value, int) and not isinstance(value, bool) and value > 0:
+                clean_models[name] = value
+        if clean_models:
+            body["model_stats"] = clean_models
+    return body
+
+
+def publish_showcase(site_slug: str, token: str, payload: dict, timeout: float = 10.0) -> dict:
+    """Publish aggregate progress stats to decompdecomp.xyz with a project-scoped bearer token."""
+    if not projects_enabled():
+        raise NetworkError("Showcase publishing is disabled (DECOMP_SITE_CONFIG=off).")
+    clean_slug = _valid_showcase_slug(site_slug)
+    if not clean_slug:
+        raise NetworkError("Enter a valid showcase slug (lowercase letters, digits, and hyphens, up to 64 characters).")
+    clean_token = _valid_token(token)
+    if not clean_token:
+        raise NetworkError("Enter a valid showcase publish token.")
+    origin = site_origin()
+    url = _safe_https_url(f"{origin}/api/projects/{clean_slug}/publish")
+    if not url:
+        raise NetworkError("The configured showcase URL isn't a valid https address.")
+    body = _sanitize_publish_payload(payload)
+    encoded = json.dumps(body, separators=(",", ":")).encode("utf-8")
+    headers = {
+        "Authorization": f"Bearer {clean_token}",
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+        "User-Agent": f"decompdecomp/{__version__} (showcase-publish)",
+    }
+    try:
+        raw = _post_json_bytes(url, encoded, headers, timeout)
+    except urllib.error.HTTPError as exc:
+        detail = ""
+        try:
+            err_raw = exc.read(16 * 1024).decode("utf-8", "replace")
+            err_obj = json.loads(err_raw)
+            if isinstance(err_obj, dict) and isinstance(err_obj.get("error"), str):
+                detail = _scrub_token(err_obj["error"].strip()[:200], clean_token)
+        except (OSError, ValueError):
+            pass
+        if exc.code in (401, 403):
+            msg = "Showcase rejected the publish token (unauthorized or revoked). Check your token in Settings."
+            if detail:
+                msg = f"{msg} ({detail})"
+            raise NetworkError(msg) from None
+        if exc.code == 404:
+            raise NetworkError(f"Showcase project '{clean_slug}' wasn't found. Check the showcase slug in Settings.") from None
+        if exc.code == 429:
+            raise NetworkError("Showcase rate limit reached. Wait a moment and try again.") from None
+        if detail:
+            raise NetworkError(f"Showcase rejected the update (HTTP {exc.code}): {detail}") from None
+        raise NetworkError(f"Showcase server returned HTTP {exc.code}. Try again later.") from None
+    except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError):
+        raise NetworkError("Couldn't reach the showcase site. Check your internet connection and try again.") from None
+
+    try:
+        data = json.loads(raw.decode("utf-8", "replace"))
+        if not isinstance(data, dict):
+            raise ValueError("not an object")
+    except ValueError:
+        raise NetworkError("Showcase returned an unreadable response. Try again later.") from None
+
+    resp_slug = _valid_showcase_slug(data.get("slug")) or clean_slug
+    resp_pct = data.get("match_percent")
+    match_percent = (
+        max(0.0, min(100.0, round(float(resp_pct), 2)))
+        if isinstance(resp_pct, (int, float)) and not isinstance(resp_pct, bool) and math.isfinite(resp_pct)
+        else body["match_percent"]
+    )
+    return {
+        "ok": bool(data.get("ok", True)),
+        "slug": resp_slug,
+        "match_percent": match_percent,
+        "url": _safe_https_url(data.get("url")) or f"{origin}/projects/{resp_slug}",
+        "badge_url": _safe_https_url(data.get("badge_url")) or "",
+        "card_url": _safe_https_url(data.get("card_url")) or "",
+    }

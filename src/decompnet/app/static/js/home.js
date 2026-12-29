@@ -739,8 +739,14 @@ function renderRestore() {
   $("rsLog").hidden = !$("rsLog").textContent;
   if (message) showJobError($("rsLog"), message);
 }
-function openRestore() {
+function openRestore(prefillSource) {
   const running = restoreBusy();
+  const hasPrefill = typeof prefillSource === "string" && prefillSource.trim() !== "";
+  if (hasPrefill && !running) {
+    restoreInput = { ...restoreInput, source: prefillSource.trim() };
+    restoreError = "";
+    if (restoreJob && restoreJob.state !== "running") restoreJob = null;
+  }
   const body = dialog("Open a saved project", `<p class="muted">Your progress on a game, saved by decompdecomp (on this computer or another one): the matched C, notes, names and settings. The game itself is never in a save: you add your own copy, and decompdecomp checks it's the same game.</p>
     <label class="field"><span>The save: the project's <code>progress</code> folder (or the folder you saved to), or the git address you pushed it to</span><span class="pick-row"><input id="rsSource" class="mono" placeholder="/home/you/saves/my-game, or a git address"><button class="ghost small-btn" type="button" data-pick="folder" data-for="rsSource" data-title="The saved project's folder">Choose…</button></span></label>
     <label class="field"><span>Your copy of the game: its path on this computer</span><span class="pick-row"><input id="rsGame" class="mono" placeholder="/home/you/games/my-game.z64"><button class="ghost small-btn" type="button" data-pick="file" data-for="rsGame" data-title="Your copy of the game">Choose…</button></span></label>
@@ -793,6 +799,7 @@ function openRestore() {
     }
   };
   renderRestore();
+  if (hasPrefill && !running && $("rsGame")?.focus) $("rsGame").focus();
   if (restoreJob?.state === "running") watchRestore(restoreJob.id);
 }
 

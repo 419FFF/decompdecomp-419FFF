@@ -14,7 +14,11 @@ function makeEl(dataset = {}) {
   const el = {
     hidden: false,
     disabled: false,
+    checked: false,
+    open: false,
     value: "",
+    href: "",
+    placeholder: "",
     textContent: "",
     _innerHTML: "",
     title: "",
@@ -22,8 +26,16 @@ function makeEl(dataset = {}) {
     dataset,
     style: {},
     onclick: null,
+    oninput: null,
+    onchange: null,
     _mark: null,
     _cards: [],
+    focused: false,
+    focus() { this.focused = true; },
+    before() {},
+    append() {},
+    remove() {},
+    setAttribute() {},
     addEventListener() {},
     classList: {
       toggle(name, on) { if (on) classes.add(name); else classes.delete(name); },
@@ -32,6 +44,8 @@ function makeEl(dataset = {}) {
     querySelector(sel) {
       if (sel === ".rec-mark") return this._mark;
       if (sel === "#forkGo") return get("forkGo");
+      if (sel === "#rsGo") return get("rsGo");
+      if (sel === "#rsCancel") return get("rsCancel");
       return null;
     },
     querySelectorAll(sel) {
@@ -65,11 +79,20 @@ const platSpans = [
   makeEl({ p: "ps4" }),
 ];
 const apiCalls = [];
+const workCalls = [];
+const jobErrors = [];
+const toasts = [];
+let showcaseConfigured = false;
+let showcaseAuto = false;
+let showcaseModels = false;
 
 const ctx = {
   $: get,
-  S: { st: { consoles: [] }, roomSig: "" },
-  document: { querySelectorAll: (sel) => (sel === "#platRow [data-p]" ? platSpans : []) },
+  S: { st: { consoles: [] }, roomSig: "", slug: "sample-rom" },
+  document: {
+    querySelectorAll: (sel) => (sel === "#platRow [data-p]" ? platSpans : []),
+    createElement: () => makeEl(),
+  },
   location: { hash: "" },
   localStorage: {
     getItem: (k) => (storage.has(k) ? storage.get(k) : null),
@@ -85,13 +108,25 @@ const ctx = {
   renderRoomCover() {},
   retintFeed() {},
   show() {},
-  dialog(_title, html) {
-    const body = makeEl();
+  dialog(_title, html, kind = "") {
+    ctx.S.dialogKind = kind;
+    const body = get("dialogBody");
     body.innerHTML = html;
     return body;
   },
-  closeDialog() {},
-  showJobError() {},
+  closeDialog() { ctx.S.dialogKind = ""; },
+  toast(msg, kind = "") { toasts.push({ msg, kind }); },
+  beginWork(log, label, controls = []) {
+    workCalls.push({ label, started: true, finished: false });
+    const rec = workCalls[workCalls.length - 1];
+    const prev = controls.map((c) => c.disabled);
+    controls.forEach((c) => { c.disabled = true; });
+    return () => {
+      rec.finished = true;
+      controls.forEach((c, i) => { c.disabled = prev[i]; });
+    };
+  },
+  showJobError(_log, msg) { jobErrors.push(msg); },
   async followJob() { return { slug: "sample-decomp" }; },
   async loadState() {},
   loadNav() {},
@@ -100,29 +135,108 @@ const ctx = {
     if (url === "/api/community-projects") {
       return {
         error: null,
-        projects: [{
-          title: "Sample Decomp",
-          platform: "gc",
-          platform_name: "GameCube",
-          repo_url: "https://github.com/example/sample-decomp",
-          description: "A project whose site tag could be stale",
-          match_percent: 12.5,
-        }],
+        projects: [
+          {
+            slug: "sample-decomp",
+            title: "Sample Decomp",
+            kind: "project",
+            platform: "gc",
+            platform_name: "GameCube",
+            repo_url: "https://github.com/example/sample-decomp",
+            description: "A project whose site tag could be stale",
+            match_percent: 12.5,
+            matched_functions: 25,
+            total_functions: 200,
+            compiler: "GC/1.2.5",
+            rebuild_verified: false,
+            stars: 15,
+          },
+          {
+            slug: "sample-save",
+            title: "Sample ROM Save",
+            kind: "rom_save",
+            platform: "n64",
+            platform_name: "Nintendo 64",
+            repo_url: "https://github.com/example/sample-rom-save",
+            description: "Verified ROM save progress",
+            match_percent: 78.4,
+            matched_functions: 392,
+            total_functions: 500,
+            compiler: "gcc-2.7.2-kmc",
+            rebuild_verified: true,
+            stars: 90,
+          },
+        ],
       };
     }
     if (url === "/api/fork/policy") return { error: null, lines: [], files: [], lean: "silent" };
     if (url === "/api/fork") return { job: "job-1" };
+    if (url.startsWith("/api/showcase/info")) {
+      return {
+        enabled: true,
+        site_origin: "https://decompdecomp.xyz",
+        title: "Sample ROM",
+        platform: "n64",
+        kind: "rom_save",
+        compiler: "gcc-2.7.2-kmc",
+        repo_url: "https://github.com/example/sample-rom",
+        stats: { matched_functions: 10, total_functions: 20, match_percent: 50.0 },
+        submit_url: "https://decompdecomp.xyz/projects?title=Sample+ROM#submit",
+        showcase_slug: showcaseConfigured ? "sample-rom" : "",
+        showcase_configured: showcaseConfigured,
+        token_hint: showcaseConfigured ? "sc_live_…" : "",
+        auto_publish: showcaseAuto,
+        include_models: showcaseModels,
+        last_published_at: "",
+        project_url: "",
+      };
+    }
+    if (url === "/api/showcase/config") {
+      if (opts.body.clear_token) {
+        showcaseConfigured = false;
+        showcaseAuto = false;
+      } else {
+        if (opts.body.token) showcaseConfigured = true;
+        if (opts.body.auto_publish != null) showcaseAuto = !!opts.body.auto_publish;
+        if (opts.body.include_models != null) showcaseModels = !!opts.body.include_models;
+      }
+      return {
+        enabled: true,
+        submit_url: "https://decompdecomp.xyz/projects?title=Sample+ROM#submit",
+        showcase_slug: opts.body.showcase_slug || (showcaseConfigured ? "sample-rom" : ""),
+        showcase_configured: showcaseConfigured,
+        token_hint: showcaseConfigured ? "sc_live_…" : "",
+        auto_publish: showcaseAuto,
+        include_models: showcaseModels,
+        last_published_at: "",
+        project_url: "",
+      };
+    }
+    if (url === "/api/showcase/publish") {
+      return {
+        ok: true,
+        slug: opts.body.showcase_slug || "sample-rom",
+        match_percent: 50.0,
+        last_published_at: "2026-12-29T14:00:00Z",
+        url: "https://decompdecomp.xyz/projects/sample-rom",
+        badge_url: "https://decompdecomp.xyz/badge/sample-rom.svg",
+        card_url: "https://decompdecomp.xyz/card/sample-rom.svg",
+      };
+    }
     return {};
   },
 };
 vm.createContext(ctx);
 const base = read("base");
 vm.runInContext(base.slice(base.indexOf("const esc ="), base.indexOf("\n", base.indexOf("const esc ="))), ctx);
+const home = read("home");
+vm.runInContext(home.slice(home.indexOf("const SITE_NOTICE_KEY"), home.indexOf("function renderBridgesNotice")), ctx);
+vm.runInContext(home.slice(home.indexOf("let restoreJob =")), ctx);
 const project = read("project");
 vm.runInContext(project.slice(project.indexOf("function consoleOf(p)"), project.indexOf("// a guest's pill")), ctx);
 vm.runInContext(project.slice(project.indexOf("function showCatalog()"), project.indexOf("function uploadFile(")), ctx);
-const home = read("home");
-vm.runInContext(home.slice(home.indexOf("const SITE_NOTICE_KEY"), home.indexOf("function renderBridgesNotice")), ctx);
+const steering = read("steering");
+vm.runInContext(steering.slice(steering.indexOf("/* ------------------------------------------------------------------ showcase (decompdecomp.xyz) */")), ctx);
 
 // 1. Platform badge states (recommended, supported, new) + status_note tooltips + dynamic legend.
 ctx.S.st.consoles = [
@@ -214,15 +328,40 @@ assert.ok(infoRule, "app.css must define .notice.info");
 assert.ok(highlightRule, "app.css must define .notice.highlight");
 assert.notEqual(infoRule[0], highlightRule[0], ".notice.info and .notice.highlight must be visually distinct");
 
-// 3. Community browse card shows the platform badge, but does NOT pass a forced platform override to openForkDialog / /api/fork.
+// 3. Community browse: search, console filter, sort, badges, and smart routing (rom_save -> openRestore, project -> openForkDialog).
 (async () => {
   await get("catalogBrowse").onclick();
+  assert.equal(get("catalogControls").hidden, false);
   assert.equal(get("catalogList").hidden, false);
+  assert.equal(get("catalogList")._cards.length, 2);
   assert.match(get("catalogList").innerHTML, /GameCube/, "browse card keeps informational platform badge");
-  assert.match(get("catalogList").innerHTML, /12\.5%/);
-  assert.equal(get("catalogList")._cards.length, 1);
+  assert.match(get("catalogList").innerHTML, /ROM save/);
+  assert.match(get("catalogList").innerHTML, /Rebuild verified/);
+  assert.match(get("catalogList").innerHTML, /★ 90/);
+  assert.match(get("catalogList").innerHTML, /392 \/ 500 functions/);
 
-  // Clicking the card fills #repoUrl and opens the fork dialog without passing platform="gc".
+  // Sort by progress puts 78.4% ROM save first.
+  get("catalogSort").value = "progress";
+  get("catalogSort").onchange();
+  assert.ok(
+    get("catalogList").innerHTML.indexOf("Sample ROM Save") < get("catalogList").innerHTML.indexOf("Sample Decomp"),
+    "progress sort orders highest match_percent first",
+  );
+
+  // Filter by console ("n64") shows only the ROM save; clicking routes to openRestore(repo_url).
+  get("catalogPlatform").value = "n64";
+  get("catalogPlatform").onchange();
+  assert.equal(get("catalogList")._cards.length, 1);
+  get("catalogList")._cards[0].onclick();
+  assert.equal(ctx.S.dialogKind, "restore", "rom_save card opens Restore dialog");
+  assert.equal(get("rsSource").value, "https://github.com/example/sample-rom-save");
+  assert.equal(get("rsGame").focused, true, "openRestore(prefillSource) focuses the game path input");
+
+  // Search filter ("stale") finds the project-mode entry; clicking opens fork dialog without forcing platform.
+  get("catalogPlatform").value = "";
+  get("catalogSearch").value = "stale";
+  get("catalogSearch").oninput();
+  assert.equal(get("catalogList")._cards.length, 1);
   get("catalogList")._cards[0].onclick();
   assert.equal(get("repoUrl").value, "https://github.com/example/sample-decomp");
   await get("forkGo").onclick();
@@ -230,6 +369,39 @@ assert.notEqual(infoRule[0], highlightRule[0], ".notice.info and .notice.highlig
   assert.ok(forkCall, "clicking Fork it posts /api/fork");
   assert.equal(forkCall.opts.body.repo, "https://github.com/example/sample-decomp");
   assert.equal(forkCall.opts.body.platform, "", "community card must leave platform empty for detect_platform()");
+
+  // 4. Showcase settings panel: load info, save config, publish progress, clear token.
+  await ctx.loadShowcaseInfo();
+  assert.equal(get("showcaseSubmitBtn").href, "https://decompdecomp.xyz/projects?title=Sample+ROM#submit");
+  assert.equal(get("showcaseClearToken").hidden, true);
+  assert.equal(get("showcasePublishBtn").disabled, false);
+
+  get("showcaseSlug").value = "sample-rom";
+  get("showcaseToken").value = "sc_live_token_123456";
+  get("showcaseAutoPublish").checked = true;
+  get("showcaseIncludeModels").checked = true;
+  await get("showcaseSaveBtn").onclick();
+  const cfgCall = apiCalls.find((c) => c.url === "/api/showcase/config");
+  assert.ok(cfgCall, "Save posts /api/showcase/config");
+  assert.equal(cfgCall.opts.body.showcase_slug, "sample-rom");
+  assert.equal(cfgCall.opts.body.token, "sc_live_token_123456");
+  assert.equal(cfgCall.opts.body.auto_publish, true);
+  assert.equal(cfgCall.opts.body.include_models, true);
+  assert.equal(get("showcaseToken").value, "", "token input cleared after saving");
+  assert.match(get("showcaseToken").placeholder, /sc_live_…/);
+  assert.equal(get("showcaseClearToken").hidden, false);
+
+  await get("showcasePublishBtn").onclick();
+  const pubCall = apiCalls.find((c) => c.url === "/api/showcase/publish");
+  assert.ok(pubCall, "Publish posts /api/showcase/publish");
+  assert.match(get("showcaseStatus").innerHTML, /50%/);
+  assert.match(get("showcaseStatus").innerHTML, /https:\/\/decompdecomp\.xyz\/projects\/sample-rom/);
+  assert.match(get("showcaseStatus").innerHTML, /https:\/\/decompdecomp\.xyz\/badge\/sample-rom\.svg/);
+  assert.ok(workCalls.every((w) => w.finished), "every beginWork() cleaned up in finally");
+
+  await get("showcaseClearToken").onclick();
+  assert.equal(get("showcaseClearToken").hidden, true);
+  assert.equal(get("showcaseAutoPublish").checked, false);
 
   console.log("gui_site_config: ok");
 })().catch((err) => {

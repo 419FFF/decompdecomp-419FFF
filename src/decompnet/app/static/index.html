@@ -174,6 +174,17 @@
       <button class="ghost small-btn" id="catalogBrowse" type="button">Browse community projects from decompdecomp.xyz</button>
       <span class="muted small" id="catalogStatus" role="status"></span>
     </div>
+    <div class="row catalog-controls" id="catalogControls" hidden>
+      <input id="catalogSearch" type="search" placeholder="Search community projects" aria-label="Search community projects" autocomplete="off">
+      <select id="catalogPlatform" aria-label="Filter by console">
+        <option value="">All consoles</option>
+      </select>
+      <select id="catalogSort" aria-label="Sort community projects">
+        <option value="featured">Featured</option>
+        <option value="progress">Progress</option>
+        <option value="stars">Stars</option>
+      </select>
+    </div>
     <div class="catalog-grid" id="catalogList" hidden></div>
   </header>
 </main>
@@ -472,6 +483,31 @@
             <label class="field"><span>Save now, to this folder (remembered for this project; empty: its progress folder)</span><span class="pick-row"><input id="saveFolder" class="mono" placeholder="/home/you/decomp-saves/my-game"><button class="ghost small-btn" type="button" data-pick="folder" data-for="saveFolder" data-title="Where to save this project">Choose…</button></span></label>
             <div class="row"><button class="ghost small-btn" id="saveGo" type="button">Save now</button></div>
             <pre class="joblog" id="saveLog" hidden></pre>
+          </div>
+        </section>
+        <section class="panel" id="showcasePanel">
+          <header class="panel-head"><h2>Showcase (decompdecomp.xyz)</h2><span class="muted small" id="showcaseState"></span></header>
+          <div class="pad">
+            <p class="muted small">Optional. Only aggregate stats (function/byte counts, match %, anonymous tile map) are sent — never ROMs, source code, or local paths.</p>
+            <p class="muted small" id="showcaseDisabledNote" hidden>Showcase sync is disabled (<code>DECOMP_SITE_CONFIG=off</code>).</p>
+            <div class="row">
+              <a class="ghost small-btn btn" id="showcaseSubmitBtn" href="https://decompdecomp.xyz/projects#submit" target="_blank" rel="noopener noreferrer">Submit to showcase ↗</a>
+            </div>
+            <details class="more" id="showcaseSyncDetails">
+              <summary>Live progress sync</summary>
+              <div class="more-body">
+                <label class="field"><span>Showcase project slug</span><input id="showcaseSlug" class="mono" maxlength="64" placeholder="my-game-decomp" autocomplete="off" spellcheck="false"></label>
+                <label class="field"><span>Publish token</span><span class="pick-row"><input id="showcaseToken" class="mono" type="password" maxlength="256" placeholder="Paste publish token from decompdecomp.xyz" autocomplete="off" spellcheck="false"><button class="ghost small-btn" id="showcaseClearToken" type="button" hidden>Clear token</button></span></label>
+                <label class="check"><input type="checkbox" id="showcaseAutoPublish"><span>Update showcase when saving</span></label>
+                <label class="check"><input type="checkbox" id="showcaseIncludeModels"><span>Include model match counts</span></label>
+                <div class="row">
+                  <button class="ghost small-btn" id="showcaseSaveBtn" type="button">Save showcase settings</button>
+                  <button class="primary small-btn" id="showcasePublishBtn" type="button">Publish progress now</button>
+                </div>
+                <div class="muted small" id="showcaseStatus" role="status"></div>
+                <pre class="joblog" id="showcaseLog" hidden></pre>
+              </div>
+            </details>
           </div>
         </section>
       </div>

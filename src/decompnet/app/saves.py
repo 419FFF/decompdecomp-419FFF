@@ -18,20 +18,22 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 import shutil
 import subprocess
 import tempfile
 import threading
 import time
+import urllib.parse
 from contextlib import nullcontext
 from pathlib import Path
 
 from .. import compiler, consoles, toolchains
 from ..forks.project import STATE
 from ..hostenv import NO_WINDOW, stop_process_tree
-from ..network import CLAIM_ORDERS, SET_ASIDE_META, NetworkError
+from ..network import CLAIM_ORDERS, IN_BUILD, SET_ASIDE, SET_ASIDE_META, NetworkError
 from ..scoring import percent_text
-from . import save_readme
+from . import save_readme, site_config
 
 FORMAT = 1
 MANIFEST = "decompdecomp.json"
@@ -39,6 +41,10 @@ SAVE_FOLDER = "progress"  # in the project's folder, unless the user picks anoth
 SOURCE_COMPONENT_BYTES = 249  # leaves room for the publisher's .c.tmp suffix under common 255-byte limits
 SOURCE_PREFIX_BYTES = 80  # readable hint; the SHA-256 suffix distinguishes symbols with the same prefix
 GIT_TIMEOUT = 300
+GIT_REMOTE_TIMEOUT = 3
+_PUBLIC_GIT_HOSTS = frozenset({"github.com", "gitlab.com", "codeberg.org"})
+_SCP_REMOTE_RE = re.compile(r"^git@([A-Za-z0-9.-]+):([^?#]+)$")
+_REPO_SEGMENT_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 log = logging.getLogger("decompdecomp")
 
 
@@ -269,7 +275,7 @@ def _check_progress_folder(folder: Path, *, chosen: bool = False) -> None:
         if not folder.is_dir():
             raise NetworkError("The progress folder's link points to a place that isn't a folder. "
                                "Fix the link and try again.")
-    for name in ("README.md", save_readme.CARD):
+    for name in ("README.md", save_readme.CARD, save_readme.SUMMARY):
         path = folder / name
         if path.is_symlink():
             raise NetworkError("Progress paths cannot use symbolic links. Replace the link and try again.")
@@ -376,7 +382,7 @@ def _manifest_from_rows(net, proj, cfg: dict, rows, folder: Path) -> tuple[dict,
 
 
 def _readme_key(manifest: dict) -> tuple:
-    """What the README's counts and the progress map show; unchanged means no need to rebuild either."""
+    """What the README's counts, summary.json and the progress map show; unchanged means no need to rebuild."""
     states = []
     functions = manifest.get("functions") or {}
     for entry in manifest.get("layout") or []:
@@ -390,7 +396,7 @@ def _readme_key(manifest: dict) -> tuple:
             state = "attempt"
         else:
             state = "open"
-        states.append((name, state))
+        states.append((name, state, entry.get("size"), bool(info.get("readable"))))
     compiler = (manifest.get("compiler") or {})
     compiler_name = compiler.get("toolchain") if isinstance(compiler, dict) else str(compiler)
     return (manifest.get("title"), manifest.get("platform"), compiler_name or "not recorded", tuple(states))
@@ -411,6 +417,8 @@ This is a saved decompilation project created with [decompdecomp](https://github
 AI agents were used during the decompilation; their C attempts were kept only when decompdecomp's byte-for-byte
 judge accepted them as matches.
 
+{save_readme.block('visuals', '')}
+
 ## Project details
 
 {save_readme.block('details', details)}
@@ -429,6 +437,7 @@ include/common.h      the shared header every function is compiled with (common_
 {MANIFEST}     the game's fingerprint (its SHA-1, never the game), the compiler and its flags, the
                       functions' layout and names, notes, instructions, which functions helpers take first, what agents
                       learned, who matched what
+{save_readme.SUMMARY}          compact aggregate progress statistics (no game data or code)
 README.md             this file
 ```
 
@@ -474,7 +483,7 @@ def _render(net, slug: str, folder: Path | None = None, *, chosen: bool | None =
     for unit in sorted(units):
         files["include/" + _header_file(unit)] = net._context(pid, unit)["header"]
     files[MANIFEST] = json.dumps(manifest, indent=1) + "\n"
-    if readme_key is None or _readme_key(manifest) != readme_key:
+    if readme_key is None or _readme_key(manifest) != readme_key or not (readme_folder / save_readme.SUMMARY).exists():
         _write_readme(net, proj, readme_folder, manifest, functions)
     matched = sum(1 for f in functions.values() if "matched_by" in f)
     return files, {"matched": matched, "best": len(functions) - matched}
@@ -506,7 +515,7 @@ def _render_partial(net, proj, folder: Path, names: list[str], *, headers: bool 
                 f"FROM functions WHERE project_id=? AND size > 0 AND name IN ({','.join('?' * len(chunk))})",
                 pid, *chunk)
             files.update(_source_files(selected))
-    if readme_key is None or _readme_key(manifest) != readme_key:
+    if readme_key is None or _readme_key(manifest) != readme_key or not (folder / save_readme.SUMMARY).exists():
         _write_readme(net, proj, folder, manifest, functions)
     matched = sum(1 for f in functions.values() if "matched_by" in f)
     return files, {"matched": matched, "best": len(functions) - matched}
@@ -533,6 +542,8 @@ Saved by [decompdecomp](https://github.com/decompteam/decompdecomp). Each file i
 for a function of the game that doesn't match byte for byte yet: its comment says how close,
 who wrote it and which source file it belongs in. They compile, but they're not the original's code.
 
+{save_readme.block('visuals', '')}
+
 The matched functions aren't here: they're in the project's own source files (and its git history), where every
 match was judged byte for byte. No game data is in this folder.
 """
@@ -548,6 +559,153 @@ match was judged byte for byte. No game data is in this folder.
     if not _publish(folder, files, prior):
         raise NetworkError("The save folder changed while it was being written. Save again after the change finishes.")
     return {"folder": str(folder), "matched": 0, "best": len(rows)}
+
+
+def _normalize_git_remote(raw: object) -> str | None:
+    """Normalize a public git remote (GitHub, GitLab, Codeberg) to clean https://host/owner/repo.
+
+    Rejects http://, local paths, private hosts, and any URL containing embedded credentials so private
+    tokens or filesystem paths never leave this computer.
+    """
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    if not text or len(text) > 512 or not text.isascii():
+        return None
+    if any(ord(c) <= 0x20 or ord(c) == 0x7F for c in text):
+        return None
+
+    host = ""
+    path = ""
+    if text.startswith("git@"):
+        match = _SCP_REMOTE_RE.fullmatch(text)
+        if not match:
+            return None
+        host = match.group(1).lower()
+        path = match.group(2).lstrip("/")
+    elif text.startswith("ssh://"):
+        try:
+            parsed = urllib.parse.urlsplit(text)
+        except ValueError:
+            return None
+        if parsed.password is not None or parsed.username not in (None, "git") or parsed.query or parsed.fragment:
+            return None
+        host = (parsed.hostname or "").lower()
+        path = parsed.path.lstrip("/")
+    elif text.startswith("https://"):
+        clean = site_config._safe_https_url(text)
+        if not clean:
+            return None
+        parsed = urllib.parse.urlsplit(clean)
+        if parsed.port is not None or parsed.query or parsed.fragment:
+            return None
+        host = (parsed.hostname or "").lower()
+        path = parsed.path.lstrip("/")
+    else:
+        return None
+
+    if host not in _PUBLIC_GIT_HOSTS:
+        return None
+    path = path.rstrip("/")
+    if path.endswith(".git"):
+        path = path[:-4].rstrip("/")
+    parts = [segment for segment in path.split("/") if segment]
+    if len(parts) < 2 or any(segment in (".", "..") or not _REPO_SEGMENT_RE.fullmatch(segment) for segment in parts):
+        return None
+    return site_config._safe_https_url(f"https://{host}/{'/'.join(parts)}")
+
+
+def detect_git_remote(folder: Path) -> str | None:
+    """Read and normalize `origin` from a git checkout in `folder`, or None when absent/unusable."""
+    try:
+        target = Path(folder)
+        if not target.is_dir():
+            return None
+    except OSError:
+        return None
+    git = shutil.which("git")
+    if not git:
+        return None
+    try:
+        res = subprocess.run(
+            [git, "-C", str(target), "remote", "get-url", "origin"],
+            capture_output=True, text=True, timeout=GIT_REMOTE_TIMEOUT,
+            stdin=subprocess.DEVNULL, creationflags=NO_WINDOW,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if res.returncode != 0:
+        return None
+    return _normalize_git_remote(res.stdout)
+
+
+def project_repo_url(net, proj) -> str | None:
+    """Best-effort public https:// repository URL for a project, without raising or leaking local paths."""
+    cfg = net.cfg(proj)
+    try:
+        if net.is_rom(proj):
+            for candidate in (default_folder(net, proj["slug"]), Path(proj["root"])):
+                remote = detect_git_remote(candidate)
+                if remote:
+                    return remote
+            return None
+        configured = cfg.get("repo_url")
+        if configured:
+            normalized = _normalize_git_remote(configured)
+            if normalized:
+                return normalized
+            safe = site_config._safe_https_url(configured)
+            if safe:
+                return safe
+        return detect_git_remote(Path(proj["root"]))
+    except (NetworkError, OSError):
+        return None
+
+
+def refresh_readme_if_present(net, slug: str) -> bool:
+    """Refresh an already-saved progress README (e.g. after linking or unlinking a showcase slug)."""
+    proj = net.store.one("SELECT * FROM projects WHERE slug=?", slug)
+    if proj is None:
+        return False
+    folder = save_folder(net, slug)
+    readme_path = folder / "README.md"
+    if not readme_path.exists() or readme_path.is_symlink() or readme_path.is_dir():
+        return False
+    try:
+        chosen = bool(net.cfg(proj).get("progress_folder") or net.cfg(proj).get("save_folder"))
+        _check_progress_folder(folder, chosen=chosen)
+        best_count = net.store.one(
+            "SELECT COUNT(*) AS n FROM functions WHERE project_id=? AND status='open' AND size > 0 "
+            "AND best_source IS NOT NULL AND best_score IS NOT NULL",
+            proj["id"],
+        )["n"]
+        save_readme.update(net, proj, folder, readme_path.read_text(encoding="utf-8"), int(best_count))
+        return True
+    except (NetworkError, OSError):
+        return False
+
+
+def build_showcase_snapshot(net, proj, *, include_models: bool = False) -> dict:
+    """Aggregate showcase stats + anonymous tile map (+ optional per-model match counts) for a project."""
+    summary, states, _ = save_readme.summary_data(net, proj)
+    snapshot = {
+        **summary,
+        "tile_map": site_config.build_tile_map([state for _, state in states]),
+    }
+    if include_models:
+        rows = net.store.all(
+            "SELECT a.name AS agent, COUNT(*) AS n "
+            "FROM functions f JOIN agents a ON a.id = f.matched_agent_id "
+            f"WHERE f.project_id=? AND {IN_BUILD} AND NOT ({SET_ASIDE}) AND f.status='matched' "
+            "AND a.name IS NOT NULL AND TRIM(a.name) != '' "
+            "GROUP BY a.name ORDER BY n DESC, a.name ASC LIMIT 12",
+            proj["id"],
+        )
+        model_stats = {str(r["agent"]).strip()[:64]: int(r["n"]) for r in rows
+                       if str(r["agent"] or "").strip() and int(r["n"]) > 0}
+        if model_stats:
+            snapshot["model_stats"] = model_stats
+    return snapshot
 
 
 def fetch(source: str, into: Path, log=print) -> Path:

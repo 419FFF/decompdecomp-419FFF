@@ -509,20 +509,32 @@ def test_api_state_update_check_now_opt_out_and_community_projects(tmp_path, mon
             assert ps_off["status"] == consoles.get("ps").status
             assert ps_off["status_note"] == ""
 
-            # Community projects skips malformed URLs and omits unused fields (slug, status, url).
+            # Community projects skips malformed URLs, sanitizes Phase 2 metadata, and omits unused fields (status).
             cp = client.get("/api/community-projects")
             assert cp.status_code == 200
             body = cp.json()
             assert body["error"] is None
             assert len(body["projects"]) == 1
             assert body["projects"][0] == {
+                "slug": "demo-n64",
                 "title": "Demo 64",
+                "kind": "project",
                 "platform": "n64",
                 "platform_name": "Nintendo 64",
                 "repo_url": "https://github.com/decompteam/demo-n64",
                 "description": "Test project",
                 "match_percent": 42.5,
+                "matched_functions": None,
+                "total_functions": None,
+                "matched_bytes": None,
+                "total_bytes": None,
+                "compiler": "",
+                "rebuild_verified": False,
+                "stars": None,
+                "last_commit_at": "",
+                "url": "https://decompdecomp.xyz/projects/demo-n64",
             }
+            assert "status" not in body["projects"][0]
 
             # DECOMP_SITE_CONFIG=off stops /api/community-projects from making any HTTP call.
             fetched_urls.clear()
