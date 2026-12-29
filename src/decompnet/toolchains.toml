@@ -295,7 +295,7 @@ platform = "PS2"
 arch = "mipsel"
 license = "GPL-2.0"
 source = "decompme/compilers release 'compilers'"
-description = "SN Systems' later EE GCC 2.95.3 from ProDG for PS2. A Windows program, run through wibo."
+description = "SN Systems' EE GCC 2.95.3 from ProDG for PS2, its build 136: it saves $ra with sd, where its build 114 and SN's 2.95.2 save it with sq. A Windows program, run through wibo."
 requires = ["wibo"]
 cmd = ["{tc:wibo}/wibo", "{tc}/bin/ee-gcc.exe", "-c", "-B", "{tc}/lib/gcc-lib/ee/2.95.3/", "{flags}", "-I{include}", "{src}", "-o", "{obj}"]
 exec_prefix = "lib/gcc-lib/"
@@ -303,6 +303,26 @@ flags = ["-O2", "-G0"]
 [["ee-gcc-2.95.3".parts]]
 url = "https://github.com/decompme/compilers/releases/download/compilers/ee-gcc2.95.3-136.tar.gz"
 sha256 = "3b6ae6897229ad005aaf1b0afaa1f3cb46e74b4c21a42e01130c07c0c598067f"
+platforms = ["linux-x86_64", "macos-x86_64", "macos-arm64"]
+
+# SN Systems built its EE GCC 2.95.3 in more than one build, and they don't make the same code: 114 saves $ra with sq
+# (as SN's 2.95.2 does), 136 with sd, so a game built with one doesn't match with the other (#480). A program's
+# "GCC: (GNU) 2.95.3" note doesn't say which build made it; consoles/ps2/elf.py reads it from the saves.
+["ee-gcc-2.95.3-114"]
+cplusplus = true
+name = "EE-GCC 2.95.3 (SN Systems 114)"
+platform = "PS2"
+arch = "mipsel"
+license = "GPL-2.0"
+source = "decompme/compilers release 'compilers'"
+description = "SN Systems' EE GCC 2.95.3 from ProDG for PS2, its build 114: it saves $ra with sq, as SN's 2.95.2 does, where its build 136 saves it with sd. A Windows program, run through wibo."
+requires = ["wibo"]
+cmd = ["{tc:wibo}/wibo", "{tc}/bin/ee-gcc.exe", "-c", "-B", "{tc}/lib/gcc-lib/ee/2.95.3/", "{flags}", "-I{include}", "{src}", "-o", "{obj}"]
+exec_prefix = "lib/gcc-lib/"
+flags = ["-O2", "-G0"]
+[["ee-gcc-2.95.3-114".parts]]
+url = "https://github.com/decompme/compilers/releases/download/compilers/ee-gcc2.95.3-114.tar.gz"
+sha256 = "dbc2c8c764631788d4cbb4c848c3cb0002fded0f4a95bae39e6d8b794391a6cb"
 platforms = ["linux-x86_64", "macos-x86_64", "macos-arm64"]
 
 ["ee-gcc-3.2"]

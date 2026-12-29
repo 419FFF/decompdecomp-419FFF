@@ -50,7 +50,7 @@ remains planned, as do native builds of the original Sony compiler packs.
 ## Verification
 
 Opt-in tests use hand-encoded MIPS targets to check exact C and reject wrong C
-with all seven PS2 compilers, and exercise C++ fallback and nested relative outputs.
+with all eight PS2 compilers, and exercise C++ fallback and nested relative outputs.
 The homemade PS2 demo exercises function matching, C++ methods, calls/data/float
 relocations, whole-image exports and mixed EE-GCC/CodeWarrior address ranges.
 These are controlled compatibility checks, not new retail-game matches. Physical

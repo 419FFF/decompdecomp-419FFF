@@ -570,8 +570,8 @@ def _code(obj: bytes) -> dict:
 def test_each_installed_pack_is_known_as_itself():
     """A pack's own folder, read as your own copy, runs like that pack alone: its version is read as a whole number
     ("2.96" isn't "3.2"), and from a program's version record (CodeWarrior PS2 3.0.1.145). The PS1's two GCC 2.7.2s
-    are one version run two ways: a copy of either is offered as both. CodeWarrior PSP's builds are one version run one
-    way: a copy of any is offered as the first."""
+    are one version run two ways: a copy of either is offered as both. CodeWarrior PSP's builds and SN's EE-GCC 2.95.3
+    builds (114 and 136) are one version run one way: a copy of any is offered as the first."""
     from decompnet.kits import owncompiler
 
     both = {"gcc-2.7.2-psx", "gcc-2.7.2-cdk-psx"}
@@ -581,7 +581,8 @@ def test_each_installed_pack_is_known_as_itself():
             if toolchains.installed(pack) is None or toolchains.get(pack).via_vm:
                 continue  # (a pack run in the local Linux VM keeps only its archives here: no program to read)
             got = [c.like for c in kit.compilers(toolchains.require(pack))]
-            known = "mwccpsp-3.0.1-b121" if pack.startswith("mwccpsp-3.0.1-") else pack
+            known = ("mwccpsp-3.0.1-b121" if pack.startswith("mwccpsp-3.0.1-")
+                     else "ee-gcc-2.95.3" if pack == "ee-gcc-2.95.3-114" else pack)
             assert got == [known] or (pack in both and set(got) == both), (pack, got)
             checked += 1
     if not checked:
