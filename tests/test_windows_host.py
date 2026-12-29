@@ -250,7 +250,8 @@ def test_terminate_tree_handles_pid_reuse_cycles_and_skips_own_process(monkeypat
 
     from decompnet.winprocess import terminate_tree
 
-    own_pid = os.getpid()
+    own_pid = 7000  # (the test run's real one could be one of those below)
+    monkeypatch.setattr(os, "getpid", lambda: own_pid)
     entries = [
         (0, 0),            # System Idle Process (self-parenting)
         (100, 50),         # target root

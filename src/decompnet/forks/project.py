@@ -54,7 +54,7 @@ STATE = ".decomp-wtf"
 # such a manifest may still say what as `set_aside_unimported`, which nothing reads any more.
 GAME, PROGRAM = "game", "program"
 SCOPES = (GAME, PROGRAM)
-_CONFIG_CACHE: dict[str, tuple] = {}  # objdiff.json path -> (stat key, parsed, units by name)
+_CONFIG_CACHE: dict[str, tuple] = {}  # objdiff.json path -> ForkProject._config_entry's answer
 _CONFIG_LOCK = threading.Lock()
 # A working copy (ForkProject.working_copy): what of the project is copied into it, and each copy made by this process
 # -> {file: the project's (mtime, size) when it was copied}

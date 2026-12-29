@@ -561,7 +561,8 @@ def test_a_failed_sync_waits_for_a_change_before_reads_and_the_autosave_try_it_a
     assert tries == ["f", "f", "f"]
     # and a minute later, however often it was read meanwhile (its game file may be back)
     clock = [time.monotonic()]
-    monkeypatch.setattr("decompnet.app.progress.time", SimpleNamespace(monotonic=lambda: clock[0], time=time.time))
+    monkeypatch.setattr("decompnet.app.progress.time", SimpleNamespace(monotonic=lambda: clock[0], time=time.time,
+                                                                     time_ns=time.time_ns))
     for _ in range(3):
         clock[0] += 25
         saves.Autosave(net).run_once()
@@ -1635,3 +1636,26 @@ def test_a_whole_second_filesystem_keeps_a_file_racy_for_its_full_clock_tick(pro
     clock[1] = mono_start + tick_seconds + 2.0
     assert not net.progress.sync("game", force=True)
     assert "src/f.c" not in net.progress.racy.get("game", {})
+
+
+@pytest.mark.parametrize("last_sync", ["restart, then a write", "restart, then a read", "another function's write"])
+def test_a_same_tick_edit_is_caught_whichever_way_the_last_sync_went(project, monkeypatch, last_sync):
+    """#478: a first sync after a restart, with or without something to write, and a sync that writes only another
+    function's file must each keep f racy."""
+    net, folder, _ = project
+    _fake_clock(monkeypatch, time.time_ns())
+    if last_sync == "restart, then a write":
+        net.progress = Progress(net)
+    with net.store.tx() as db:
+        db.execute("UPDATE functions SET status='matched',matched_source='good original',matched_at=1 WHERE name='f'")
+    assert net.progress.sync("game", force=True)
+    if last_sync == "restart, then a read":
+        net.progress = Progress(net)
+        assert not net.progress.sync("game", force=True)
+    elif last_sync == "another function's write":
+        with net.store.tx() as db:
+            db.execute("UPDATE functions SET best_source='local g attempt',best_score=10 WHERE name='g'")
+        assert net.progress.sync("game", force=True)
+    _same_size_same_tick_write(folder / "src/f.c", b"fail")
+    assert net.progress.sync("game", force=True)
+    assert net._function("f", "game")["status"] == "open"

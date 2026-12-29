@@ -399,12 +399,10 @@ class Permuter:
         if d is None:
             return None
         if d.score < best:
-            if not self.net.progress.applying and self.net.progress.revisions.get(slug, 0) != revision:
-                raise NetworkError("Progress changed while this attempt compiled. Read the function again and "
-                                   "retry with the updated project.")
             # Only an improving variant writes to the database: skip judging()'s two forced folder walks on
-            # discarded variants. If syncing on entry to judging() pulls an earlier edit, re-compile and re-score
-            # this one variant against the updated project inside judging() instead of dropping a valid improvement.
+            # discarded variants. If progress changed since the compile started, or syncing on entry to judging()
+            # pulls an earlier edit, re-compile and re-score this one variant against the updated project inside
+            # judging() instead of dropping a valid improvement.
             with self.net.progress.judging(slug):
                 if not self.net.progress.applying and self.net.progress.revisions.get(slug, 0) != revision:
                     proj = self.net.project_row(slug)

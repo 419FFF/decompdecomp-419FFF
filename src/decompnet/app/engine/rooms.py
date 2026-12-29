@@ -19,7 +19,7 @@ class RoomMixin:
     def link_project(self, slug: str, info: dict, client=None, start: bool = True, *, sync: bool = True):
         from ..collab import Link
 
-        proj = self._project(slug) if sync else self._project(slug, sync=False)
+        proj = self._project(slug, sync=sync)
         cfg = json.loads(proj["config"])  # a copy of its own: changed below
         old_link = cfg.get("link") or {}
         same_room = old_link.get("room") == info.get("room") and (

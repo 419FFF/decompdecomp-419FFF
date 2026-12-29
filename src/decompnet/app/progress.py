@@ -59,11 +59,6 @@ def _subsecond_tick_ns() -> int:
 SUBSECOND_TICK_NS = _subsecond_tick_ns()
 
 
-def _now_ns() -> int:
-    time_ns = getattr(time, "time_ns", None)
-    return time_ns() if time_ns is not None else int(time.time() * ONE_SECOND_NS)
-
-
 def _tick_ns(mtime_ns: int) -> int:
     if mtime_ns % TWO_SECOND_NS == 0:
         return TWO_SECOND_NS
@@ -597,7 +592,7 @@ class Progress:
         entries = self.racy.get(slug)
         if not entries:
             return True
-        now_ns = _now_ns()
+        now_ns = time.time_ns()
         now_mono = time.monotonic()
         still_racy: dict[str, _RacyFile] = {}
         for name, entry in entries.items():
@@ -904,7 +899,7 @@ class Progress:
                         if cached_signature is not None and published is not None:
                             touched, written = published
                             expected = self._expected_signature(folder, cached_signature, touched)
-                            verify_ns = _now_ns()
+                            verify_ns = time.time_ns()
                             verify_mono = time.monotonic()
                             acknowledged = (expected == signature
                                             and self._touched_acknowledged(folder, touched, baseline))
@@ -912,7 +907,7 @@ class Progress:
                                 racy = self._racy_after_touched(slug, signature, touched, written, baseline.disk.files,
                                                                 verify_ns, verify_mono)
                         else:
-                            verify_ns = _now_ns()
+                            verify_ns = time.time_ns()
                             verify_mono = time.monotonic()
                             acknowledged = (baseline is not None
                                             and _Snapshot.of(_read(folder)).files == baseline.disk.files)
@@ -1074,7 +1069,7 @@ class Progress:
             result = self._publish_changes(slug, proj, folder, baseline, dirty, config_key)
             if result is not None:
                 return result
-        read_ns = _now_ns()
+        read_ns = time.time_ns()
         read_mono = time.monotonic()
         disk = _read(folder)
         snapshot = _Snapshot.of(disk)
@@ -1085,7 +1080,7 @@ class Progress:
             result = self._publish_changes(slug, proj, folder, baseline, dirty, config_key)
             if result is not None:
                 return result
-            read_ns = _now_ns()
+            read_ns = time.time_ns()
             read_mono = time.monotonic()
             disk = _read(folder)
             snapshot = _Snapshot.of(disk)

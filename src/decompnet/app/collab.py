@@ -653,7 +653,7 @@ class Link:
                  *, sync: bool = True):
         self.net, self.slug, self.url, self.room, self.token, self.member = net, slug, url.rstrip("/"), room, token, member
         self.client = client or httpx.Client(timeout=httpx.Timeout(60, connect=15))
-        proj = net.project_row(slug) if sync else net.project_row(slug, sync=False)
+        proj = net.project_row(slug, sync=sync)
         try:
             self.project_id = proj["id"]
         except (KeyError, IndexError, TypeError):
@@ -675,7 +675,7 @@ class Link:
         self._stop = threading.Event()
         self._lock = threading.Lock()
         self._saved_progress_lock = threading.RLock()
-        self.fork = bool(net.fork_slug(slug) if sync else net.fork_slug(slug, sync=False))  # a git source tree: follows the host's commits (forkroom.py)
+        self.fork = bool(net.fork_slug(slug, sync=sync))  # a git source tree: follows the host's commits (forkroom.py)
         self.head = info.get("head", "")
 
     # -- transport

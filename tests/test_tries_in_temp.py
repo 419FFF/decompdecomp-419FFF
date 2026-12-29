@@ -154,9 +154,11 @@ def test_trying_compilers_that_do_not_match_writes_nothing_in_the_project(demo):
 
 
 def test_a_recipes_preview_writes_nothing_in_the_project(demo):
+    _, source, revision = compile_tools.snapshot(demo.engine, demo.slug, demo.name)
+    recipe = {"name": "near", "edits": [{"old": source, "new": demo.near}]}
     start = demo.files()
-    result = compile_tools.preview(demo.engine, demo.agent, demo.slug, demo.name, demo.near)
-    assert not result["matched"], result["text"]
+    said = compile_tools.try_recipes(demo.net, demo.agent, demo.slug, demo.name, revision, [recipe])
+    assert "\nnear: " in said, said
     assert demo.changed(start) == set()
 
 

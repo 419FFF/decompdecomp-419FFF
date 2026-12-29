@@ -24,7 +24,7 @@ def net(tmp_path, monkeypatch):
     monkeypatch.setattr(net,'on_match',lambda *args:None)
     monkeypatch.setattr(net.progress,'sync',lambda *args,**kw:None)
     monkeypatch.setattr(trial.toolchains,'installed',lambda tc:object())
-    monkeypatch.setattr(net,'_project',lambda slug:net.store.one('SELECT * FROM projects WHERE slug=?',slug))
+    monkeypatch.setattr(net,'_project',lambda slug,sync=True:net.store.one('SELECT * FROM projects WHERE slug=?',slug))
     return net
 
 

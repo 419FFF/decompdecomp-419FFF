@@ -100,6 +100,27 @@ def test_small_functions_within_floor_qualify_for_background_permutation(tmp_pat
     assert got == ["large_in", "small_in"]
 
 
+def test_a_permuter_variant_is_scored_again_when_progress_changed_while_it_compiled(tmp_path, monkeypatch):
+    """It was refused, and an improvement or a match with it."""
+    net, _ = _rom_project(tmp_path)
+    net.progress.sync("game", force=True)
+    agent, _ = net.local_agent("permuter")
+    compiles = []
+
+    def compiled(*_):
+        compiles.append(1)
+        if len(compiles) == 1:
+            net.progress.revisions["game"] = net.progress.revisions.get("game", 0) + 1
+        return SimpleNamespace(ok=True, obj=object(), log="")
+
+    monkeypatch.setattr(net, "_compile", compiled)
+    monkeypatch.setattr(net, "_evaluate", lambda *_: (object(), None, []))
+    monkeypatch.setattr(net, "_target_obj", lambda *_: object())
+    monkeypatch.setattr("decompnet.scoring.diff", lambda *_: DiffResult(40, 1000, [], False))
+    assert net.permuter._score(agent, net.project_row("game"), net._function("f", "game"), "better", 100, None) == 40
+    assert len(compiles) == 2 and net._function("f", "game")["best_score"] == 40
+
+
 def test_rom_permuter_score_skips_progress_judging_on_discarded_variants(tmp_path, monkeypatch):
     net, _ = _rom_project(tmp_path)
     net.progress.sync("game", force=True)

@@ -235,7 +235,8 @@ def find(disc, boot: str, main: tuple[int, int], ram: tuple[int, int] = RAM) -> 
 def add_to_config(config: Path, workdir: Path, image: str, found: list[tuple[str, bytes, int, int]], log=print) -> str:
     """The overlays `find` found, each appended to a working copy of the program's image, as a code segment of its
     own at the address it's loaded at, in splat's config. An overlay may say its sections (a fifth item: (offset,
-    splat's kind) each, code first); else all of it from its code's start is code. Returns the image splat reads."""
+    splat's kind) each, in the overlay's order); else all of it from its code's start is code. Returns the image
+    splat reads."""
     import hashlib
 
     import yaml

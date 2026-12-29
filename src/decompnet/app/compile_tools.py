@@ -319,7 +319,7 @@ def _trial_batch(engine, agent, slug, function, source, candidates):
 
     proj, fp, _ = engine.work(slug)
     fn = engine._fn(slug, function)
-    for src in (([source] if source is not None else []) + list(candidates)):
+    for src in (source, *candidates):
         definition(engine, fn, src)
         if _CHEAT.search(_strip_comments(src)):
             raise NetworkError('Inline assembly and binary includes are not allowed.')
@@ -327,8 +327,7 @@ def _trial_batch(engine, agent, slug, function, source, candidates):
     symbol = engine._meta(fn).get('symbol') or fn['name']
     names = engine._names(engine._meta(fn), fn)
     _claim(engine, agent, fn)
-    _, first_after, path, before = engine._place(proj, fp, unit, fn,
-                                                 source if source is not None else candidates[0], names)
+    _, after, path, before = engine._place(proj, fp, unit, fn, source, names)
     raw = path.read_bytes()
     ok, log = _fresh_build(engine, proj, fp, unit)
     if not ok:
@@ -339,22 +338,15 @@ def _trial_batch(engine, agent, slug, function, source, candidates):
     except (ObjdiffError, ForkError) as exc:
         yield {'text': f'Baseline comparison failed: {exc}', 'score': None, 'matched': False}, None
         return
-    if source is not None:
-        baseline_result = _score_diff(engine, proj, fp, unit, fn, baseline)
-        parked = first_after != before  # in an #if the build leaves out: placed, it goes where the build sees it
-        if baseline_result['score'] is None and not parked:
-            yield baseline_result, None
-            return
-    else:
-        baseline_result, parked = None, False
+    baseline_result = _score_diff(engine, proj, fp, unit, fn, baseline)
+    parked = after != before  # in an #if the build leaves out: placed, it goes where the build sees it
+    if baseline_result['score'] is None and not parked:
+        yield baseline_result, None
+        return
     held = engine._held(proj, unit.name, before)
     protected = {n for n, pct in baseline.unit_scores.items() if pct is not None and pct >= 100 and n not in held}
     # Place every candidate against the untouched original file before anything overwrites it.
-    if source is None:
-        placed = {candidates[0]: first_after,
-                  **{cand: engine._place(proj, fp, unit, fn, cand, names)[1] for cand in candidates[1:]}}
-    else:
-        placed = {cand: engine._place(proj, fp, unit, fn, cand, names)[1] for cand in candidates}
+    placed = {cand: engine._place(proj, fp, unit, fn, cand, names)[1] for cand in candidates}
     written = False
 
     def mark_written():
@@ -367,20 +359,12 @@ def _trial_batch(engine, agent, slug, function, source, candidates):
 
     try:
         if parked:
-            baseline_result = _evaluate_candidate(engine, agent, proj, fp, unit, fn, symbol, path, first_after,
-                                                  baseline, protected, on_write=mark_written)
+            baseline_result = _evaluate_candidate(engine, agent, proj, fp, unit, fn, symbol, path, after, baseline,
+                                                  protected, on_write=mark_written)
         yield baseline_result, evaluate
     finally:
         if written:
             _restore_unit(engine, proj, fp, unit, path, raw)
-
-
-def preview(engine, agent, slug, function, source):
-    """Measure without bookkeeping or publication, restoring source and outputs on every exit."""
-    with _locked(engine, slug, function), _trial_batch(engine, agent, slug, function, None, [source]) as (baseline, evaluate):
-        if evaluate is None:
-            return baseline
-        return evaluate(source)
 
 
 def _compact(result, preview_only=False):
@@ -439,8 +423,6 @@ def try_recipes(net, agent, slug, function, revision, recipes, apply=False):
         fn, source, current = snapshot(engine, slug, function)
         if revision != current:
             raise NetworkError('Stale revision: get function_brief again before trying recipes.')
-        from .forkengine import _CHEAT, _strip_comments
-
         variants, names, seen = [], set(), {source}
         for recipe in recipes:
             if not isinstance(recipe, dict) or set(recipe) != {'name', 'edits'}:
@@ -450,8 +432,6 @@ def try_recipes(net, agent, slug, function, revision, recipes, apply=False):
                 raise NetworkError('Recipe names must be unique nonempty single lines of at most 80 characters.')
             names.add(name)
             candidate = definition(engine, fn, patch(source, recipe['edits']))
-            if _CHEAT.search(_strip_comments(candidate)):
-                raise NetworkError('Inline assembly and binary includes are not allowed.')
             if candidate in seen:
                 raise NetworkError('Each recipe must produce a distinct, changed definition.')
             seen.add(candidate)

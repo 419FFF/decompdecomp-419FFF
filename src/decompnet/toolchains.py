@@ -256,10 +256,6 @@ def spaceless(folder: Path) -> Path:
     return link
 
 
-_FINGERPRINT_LOCK = threading.Lock()
-_FINGERPRINTS: dict[tuple[str, bool, str], str] = {}  # (tid, linux, platform) -> fingerprint
-
-
 def path(tid: str, linux: bool | None = None, *, vm: bool | None = None) -> Path:
     """Where a toolchain is installed; VM and WSL copies are separate from native installations."""
     tc = None
@@ -333,23 +329,6 @@ def fingerprint(tc: Toolchain, linux: bool = False) -> str:
     return hashlib.sha256(json.dumps(entry, sort_keys=True).encode()).hexdigest()[:16]
 
 
-_FINGERPRINT = fingerprint
-
-
-def _entry_fingerprint(tc: Toolchain, linux: bool) -> str:
-    """Cached fingerprint for an unpatched registry entry on the current platform."""
-    if registry is not _REGISTRY or fingerprint is not _FINGERPRINT:
-        return fingerprint(tc, linux)
-    key = (tc.id, linux, current_platform())
-    with _FINGERPRINT_LOCK:
-        hit = _FINGERPRINTS.get(key)
-    if hit is None:
-        hit = fingerprint(tc, linux)
-        with _FINGERPRINT_LOCK:
-            _FINGERPRINTS[key] = hit
-    return hit
-
-
 def changed(tid: str, manifest: dict, where: Path | None = None) -> bool:
     """Whether toolchains.toml's entry changed since this install: a pack moved its Windows SDK into a toolchain of its
     own, and an install that kept the SDK inside would have built without the SDK's new folder. An install
@@ -360,7 +339,7 @@ def changed(tid: str, manifest: dict, where: Path | None = None) -> bool:
     if tc is None:  # (a project names a toolchain decompdecomp doesn't have: known())
         return False
     linux = bool(manifest.get("wsl") or manifest.get("linux_vm"))
-    now = _entry_fingerprint(tc, linux)
+    now = fingerprint(tc, linux)
     if "fingerprint" in manifest:
         return manifest["fingerprint"] != now
     if "parts" not in manifest:  # (not one install() wrote)

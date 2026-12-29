@@ -826,9 +826,6 @@ class Manager:
         and they carry on when it starts again). Its function is free at once, not when its thread notices (an API
         helper waits on its model meanwhile, and its claim showed up as a "connected agent")."""
         by = BY_QUIT if sid is None else by
-        if sid is None:
-            with self._lock:
-                self._down = True
         for s in list(self.sessions.values()):
             if sid not in (None, s.id):
                 continue

@@ -145,7 +145,7 @@ class Core(Network):
         return consoles.of(self.cfg(proj))
 
     def project_row(self, slug: str, *, sync: bool = True):
-        return self._project(slug) if sync else self._project(slug, sync=False)
+        return self._project(slug, sync=sync)
 
     def recheck(self, slug: str, log=print, only_if_updated: bool = False) -> str | None:
         """Look at a project again with what this version of decompdecomp knows: its console's work for projects made
@@ -178,7 +178,7 @@ class Core(Network):
     def fork_slug(self, project: str | None, *, sync: bool = True) -> str | None:
         """The slug when `project` is a fork of a public decomp, else None."""
         try:
-            proj = self._project(project) if sync else self._project(project, sync=False)
+            proj = self._project(project, sync=sync)
         except NetworkError:
             return None
         return proj["slug"] if self.cfg(proj).get("kind") == "fork" else None
