@@ -562,12 +562,12 @@ def compile_source(cfg: CompilerConfig, context_header: str, source: str, truste
     Agents' C (not `trusted`) is checked first. C++ is tried for what doesn't compile as C when the toolchain
     builds both.
 
-    A compile that runs on the host (sandbox none or bwrap) works in the chosen compile folder when there is
-    one, and reads its headers from the cache instead of copying them into the work folder. A chosen folder that
-    can't be used is said once in the log and passed over, and one that fails while the compile sets itself up
-    there is done once in the app's own folder - our own setup only, never a compiler that failed (that
-    could be the C's fault). A WSL compile always works in WSL's /dev/shm (wsl.shm). WSL and the Linux runner keep
-    their per-compile copy of the headers (see _setup_compile)."""
+    A compile works in the chosen compile folder when there is one (a WSL compile always works in WSL's /dev/shm,
+    wsl.shm), and one that runs on the host (sandbox none or bwrap) reads its headers from the cache instead of
+    copying them into the work folder. A chosen folder that can't be used is said once in the log and passed over,
+    and one that fails while the compile sets itself up there is done once in the app's own folder - our own setup
+    only, never a compiler that failed (that could be the C's fault). WSL and the Linux runner keep their
+    per-compile copy of the headers (see _setup_compile)."""
     if not trusted:
         try:
             check_source(source)
@@ -575,7 +575,7 @@ def compile_source(cfg: CompilerConfig, context_header: str, source: str, truste
             return CompileResult(False, None, f"rejected: {e}")
     files = _read_headers(cfg, context_header)
     mode = _sandbox_mode(cfg)
-    parent = wsl.shm() if mode == "wsl" else chosen_compile_dir() if mode in ("none", "bwrap") else None
+    parent = wsl.shm() if mode == "wsl" else chosen_compile_dir()
     try:
         stack, work, bind = _setup_compile(cfg, files, parent)
     except OSError as e:
