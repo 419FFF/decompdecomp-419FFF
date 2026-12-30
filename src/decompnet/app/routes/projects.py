@@ -70,6 +70,7 @@ def register(app: App) -> None:
         return out
 
     profile_jobs = {}
+    compiler_jobs: dict[str, str] = {}
 
     def p_compiler_default_test(slug, request, data):
         from .. import compiler_default_test as trial
@@ -105,10 +106,16 @@ def register(app: App) -> None:
                                  cleanup(net, slug, log=log, source_profile=data.get("profile")))}
 
     def p_compiler(slug, request, data):
-        if net.fork_slug(slug) and "auto" not in data:  # its source files each have a compiler (DS)
+        if net.fork_slug(slug) and "auto" not in data:  # its source files each have a compiler (PC, DS, GC/Wii)
             tc = str(data.get("toolchain", ""))
-            if not str(data.get("ranges") or "").strip():  # the whole game: every file, one at a time
-                return {"job": jobs.start("compiler", lambda log: net.forks.set_compiler_everywhere(slug, tc, log))}
+            if not str(data.get("ranges") or "").strip():  # the whole game: one running switch per project
+                with jobs._lock:
+                    previous = compiler_jobs.get(slug)
+                    if previous and jobs.jobs.get(previous, {}).get("state") == "running":
+                        return {"job": previous}
+                    jid = jobs.start("compiler", lambda log: net.forks.set_compiler_everywhere(slug, tc, log))
+                    compiler_jobs[slug] = jid
+                    return {"job": jid}
             said = net.forks.set_compiler_ranges(slug, parse_ranges(str(data["ranges"])), None if data.get("remove") else tc)
             return net.overview(slug) | {"said": said, "reopened": []}
         reopened = []

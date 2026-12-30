@@ -59,7 +59,7 @@ from decompnet.hostenv import NO_WINDOW
 
 from ... import kits, toolchains, wine
 from ...arch import x86 as x86_arch
-from ...forks.project import FORBIDDEN_PARTS, NOT_SEARCHED, ForkError, ForkProject, mark_ninja_stale
+from ...forks.project import FORBIDDEN_PARTS, NOT_SEARCHED, ForkError, ForkProject, mark_ninja_stale, write_whole
 from ...kits.visualcpp import VC14_BUILDS, VISUAL_STUDIO, product_name, rich_version
 from .. import compiler_name
 from . import debuginfo
@@ -1320,16 +1320,20 @@ def _analyse_x64(pe: PE, found: list[dict]) -> list[Function]:
         known = sorted((a, e) for a, (_, e, _) in extents.items() if sec.va <= a < sec.va + sec.loaded_size)
         bounds = [tables[sec.va], *(x for a, e in known for x in (a, e)), sec.va + sec.loaded_size]
         for lo, hi in zip(bounds[::2], bounds[1::2]):
-            _sweep(md, pe, lo, hi, ordered, extents, data)
+            if lo < hi:
+                _sweep(md, pe, lo, hi, ordered, extents, data, starts)
     names = {}
     for start in extents:
         r = rows.get(start, {})
         base = r.get("name", "")
         named = r.get("source") in ("IMPORTED", "USER_DEFINED") and _IDENT.fullmatch(base) and base != "entry"
         names[start] = base if named else f"func_{start:08X}"
+    used_names = set(names.values())
     for start in extents:  # an import thunk by its import's name, once
-        if (name := import_thunk(pe, start)) is not None and name not in names.values():
+        if (name := import_thunk(pe, start)) is not None and name not in used_names:
+            used_names.discard(names[start])
             names[start] = name
+            used_names.add(name)
     return [Function(start, end - start, names[start],
                      _relocations(md, pe, start, code_end, end, entries, names, thunks))
             for start, (code_end, end, entries) in sorted(extents.items())]
@@ -1350,12 +1354,15 @@ def _whole_register(ins, reg: int) -> str | None:
     return _WHOLE_REGISTER.get(name, name.rstrip("bdw") if name[:1] == "r" and name[1:2].isdigit() else name)
 
 
-def _code_references_x64(md, pe: PE, start: int, code_end: int, starts: set[int], data: dict[int, int]) -> None:
+def _code_references_x64(md, pe: PE, start: int, code_end: int, starts: set[int], data: dict[int, int],
+                         known: set[int] = frozenset()) -> None:
     """What a 64-bit function's code (`start` to `code_end`) says about the code sections: the functions it calls,
     jumps to or takes the address of (`lea rcx, [rip + f]`, a callback) into `starts`, and the data it reads there
     into `data` (its start -> its end): a read through rip (`mov eax, [rip + x]`), or a table, an address taken with
     lea and read through with an index (`lea rax, [rip + t]; mov eax, [rax + rdx*4]`) or read through __ImageBase.
-    A compiler can put such a table past the function's .pdata end: it isn't a function."""
+    A compiler can put such a table past the function's .pdata end: it isn't a function. `known`, when given, holds
+    earlier function starts so callers like _sweep can collect only this function's new starts without copying a
+    60,000-entry set on every leaf function."""
     held: set[int] = set()  # (the registers holding __ImageBase)
     taken: dict[str, int] = {}  # register -> the code address a lea put in it, until it's written or read through
     in_code = (lambda at: (s := pe.section_at(at)) is not None and s.code)
@@ -1371,10 +1378,10 @@ def _code_references_x64(md, pe: PE, start: int, code_end: int, starts: set[int]
                     data[at] = max(data.get(at, at), at + op.size)
             elif (base := _whole_register(ins, op.mem.base)) in taken and op.mem.index != x86.X86_REG_INVALID:
                 at = taken.pop(base)
-                data[at] = max(data.get(at, at), _table_end_x64(pe, at, op.mem.scale, starts))
+                data[at] = max(data.get(at, at), _table_end_x64(pe, at, op.mem.scale, starts, known))
             elif op.mem.base in held and op.mem.index != x86.X86_REG_INVALID and ins.disp_size == 4 and \
                     in_code(at := pe.image_base + (op.mem.disp & 0xFFFFFFFF)) and not start <= at < code_end:
-                data[at] = max(data.get(at, at), _table_end_x64(pe, at, op.mem.scale, starts))
+                data[at] = max(data.get(at, at), _table_end_x64(pe, at, op.mem.scale, starts, known))
         ops = ins.operands
         _image_base_registers(ins, pe, held)
         _, written = ins.regs_access()
@@ -1386,14 +1393,14 @@ def _code_references_x64(md, pe: PE, start: int, code_end: int, starts: set[int]
     starts.update(taken.values())
 
 
-def _table_end_x64(pe: PE, at: int, scale: int, starts: set[int]) -> int:
+def _table_end_x64(pe: PE, at: int, scale: int, starts: set[int], known: set[int] = frozenset()) -> int:
     """Where a table at `at` read with this scale ends: its entries are addresses in the code (8 bytes), or RVAs or
     offsets from the table into it (4 bytes), up to one that isn't or a function's start. A byte table's end isn't
     known: up to the next function's start (`at` itself here: _sweep goes on from the next start)."""
     if scale not in (4, 8):
         return at
     end = at
-    while not (end != at and end in starts) and len(raw := pe.read(end, scale)) == scale:
+    while not (end != at and (end in starts or end in known)) and len(raw := pe.read(end, scale)) == scale:
         value = struct.unpack("<Q" if scale == 8 else "<I", raw)[0]
         targets = [value] if scale == 8 else [pe.image_base + value, at + struct.unpack("<i", raw)[0]]
         if not any((s := pe.section_at(v)) is not None and s.code and not at <= v <= end for v in targets):
@@ -1402,13 +1409,16 @@ def _table_end_x64(pe: PE, at: int, scale: int, starts: set[int]) -> int:
     return end
 
 
-def _sweep(md, pe: PE, lo: int, hi: int, ordered: list[int], extents: dict, data: dict[int, int]) -> None:
+def _sweep(md, pe: PE, lo: int, hi: int, ordered: list[int], extents: dict, data: dict[int, int],
+           starts: set[int] | None = None) -> None:
     """The functions between `lo` and `hi` (between two of .pdata's), one after another, into `extents`: each from
     its start (past the padding before it) to its last instruction and its tables, or up to the next of `ordered`
     (the starts known and where the data the code reads starts, sorted). The data (`data`: start -> end) is no
     function's: the sweep goes on after it, or from the next start when its end isn't known. What each function it
-    finds calls and reads joins them (_code_references_x64), as the .pdata functions' did."""
-    starts = set(ordered) - set(data)
+    finds calls and reads joins them (_code_references_x64), as the .pdata functions' did. Sharing `starts` across
+    calls avoids rebuilding `set(ordered) - set(data)` for every gap between 60,000 .pdata functions."""
+    if starts is None:
+        starts = set(ordered) - set(data)
     at = lo
     while at < hi:
         if at in data:
@@ -1428,7 +1438,8 @@ def _sweep(md, pe: PE, lo: int, hi: int, ordered: list[int], extents: dict, data
         while at < hi and (ins := next(_disasm(md, pe.read(at, MAX_INSTRUCTION_BYTES), at), None)) is not None \
                 and ins.id == x86.X86_INS_NOP and at not in starts:
             at += ins.size
-            at += len(pe.read(at, hi - at)) - len(pe.read(at, hi - at).lstrip(b"\xcc\x90\x00"))
+            rest = pe.read(at, hi - at)
+            at += len(rest) - len(rest.lstrip(b"\xcc\x90\x00"))
         if at >= hi:
             return
         k = bisect.bisect_right(ordered, at)
@@ -1441,10 +1452,11 @@ def _sweep(md, pe: PE, lo: int, hi: int, ordered: list[int], extents: dict, data
             continue
         extents[at] = (code_end, end, entries)
         # what a function .pdata doesn't have reads and calls (a leaf's constant past its ret): as the others'
-        called, read = set(starts), {}
-        _code_references_x64(md, pe, at, code_end, called, read)
-        for new in called - starts:
-            if new not in data:
+        called: set[int] = set()
+        read: dict[int, int] = {}
+        _code_references_x64(md, pe, at, code_end, called, read, starts)
+        for new in called:
+            if new not in starts and new not in data:
                 starts.add(new)
                 bisect.insort(ordered, new)
         for d, d_end in read.items():
@@ -2828,19 +2840,27 @@ def file_compilers(root: Path, version: str) -> dict[str, str]:
 
 
 def _write_compilers(path: Path, found: dict[str, str]) -> None:
-    tmp = path.with_suffix(".tmp")  # a build reading it meanwhile sees the old map or the new one, never half
-    tmp.write_text(json.dumps(dict(sorted(found.items())), indent=2) + "\n", encoding="utf-8")
-    tmp.replace(path)
+    write_whole(path, json.dumps(dict(sorted(found.items())), indent=2) + "\n")
     if len(path.parents) > 2:
         mark_ninja_stale(path.parents[2], path)
 
 
 def set_file_compiler(root: Path, version: str, source: str, compiler: str, default: str) -> None:
     """Build `source` with `compiler` ("MSVC/7.1"); the project's own (`default`) needs no line."""
+    set_file_compilers(root, version, {source: compiler}, default)
+
+
+def set_file_compilers(root: Path, version: str, changes: dict[str, str], default: str) -> None:
+    """Build each source in `changes` with its compiler, in one atomic write."""
+    if not changes:
+        return
     found = file_compilers(root, version)
-    found.pop(source, None)
-    if compiler.removeprefix("MSVC/") != default.removeprefix("MSVC/"):
-        found[source] = compiler.removeprefix("MSVC/")
+    own = default.removeprefix("MSVC/")
+    for source, compiler in changes.items():
+        found.pop(source, None)
+        ver = compiler.removeprefix("MSVC/")
+        if ver != own:
+            found[source] = ver
     _write_compilers(compilers_file(root, version), found)
 
 
@@ -2909,10 +2929,10 @@ def set_own_compiler(root: Path, manifest: dict, compiler: str, sources: list[st
     path = compilers_file(root, version)
     _write_compilers(path, {s: v for s, v in has.items() if v != new})
     cfg = root / "tools" / "configure.py"
-    cfg.write_text(re.sub(r'^MSVC_VERSION = "[^"]*"', f'MSVC_VERSION = "{new}"', cfg.read_text(encoding="utf-8"),
-                          count=1, flags=re.M), encoding="utf-8")
+    write_whole(cfg, re.sub(r'^MSVC_VERSION = "[^"]*"', f'MSVC_VERSION = "{new}"', cfg.read_text(encoding="utf-8"),
+                            count=1, flags=re.M))
     mark_ninja_stale(root, path, cfg)
-    (root / ".decomp.wtf.json").write_text(json.dumps({**manifest, "compiler": compiler}, indent=2), encoding="utf-8")
+    write_whole(root / ".decomp.wtf.json", json.dumps({**manifest, "compiler": compiler}, indent=2))
     return [path.relative_to(root).as_posix(), "tools/configure.py", ".decomp.wtf.json"]
 
 

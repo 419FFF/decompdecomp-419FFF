@@ -347,6 +347,25 @@ def test_a_2017_copy_finds_the_windows_sdk_beside_it_and_says_when_it_cant(tmp_p
     assert said.startswith("Visual C++ 2017 (19.16.27023.0); it has no 64-bit compiler") and "Windows SDK" not in said
 
 
+def test_a_2012_copy_finds_windows_kits_8_0_and_flat_include_layout(tmp_path):
+    """Visual C++ 2012 ships with Windows Kits 8.0 whose headers sit directly under Include/{um,shared}
+    rather than under a version subfolder; 8.1 uses the same flat layout and is preferred when both exist."""
+    kit = kits.get("visualcpp")
+    copy = make_vc(tmp_path / "vs11" / "VC", "17.0.50522.1", "bin")
+    assert "no Windows SDK" in kit.verify(copy)
+    inc80 = tmp_path / "vs11" / "Windows Kits" / "8.0" / "Include"
+    for sub in ("um", "shared"):
+        (inc80 / sub).mkdir(parents=True)
+    [own] = kit.compilers(copy)
+    assert own.includes[1:] == (inc80 / "um", inc80 / "shared")
+    assert "Windows SDK" not in kit.verify(copy)
+    inc81 = tmp_path / "vs11" / "Windows Kits" / "8.1" / "Include"
+    for sub in ("um", "shared"):
+        (inc81 / sub).mkdir(parents=True)
+    [own_81] = kit.compilers(copy)
+    assert own_81.includes[1:] == (inc81 / "um", inc81 / "shared")
+
+
 def test_setup_lists_every_kit_a_console_takes():
     """The Compilers & tools page shows what /api/state sends: the compilers, the tools and the consoles' packs and
     kits (app/engine TOOLS). A kit missing from it can't be set up at all."""

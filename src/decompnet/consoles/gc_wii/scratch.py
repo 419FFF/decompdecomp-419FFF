@@ -429,10 +429,7 @@ def _read(path: Path) -> str:
 
 def _write(path: Path, text: str) -> None:
     """Write a project file in one step: a build reading it meanwhile sees the old text or the new one, never half."""
-    tmp = path.with_suffix(".tmp")
-    with open(tmp, "w", encoding="utf-8", newline="") as f:
-        f.write(text)
-    tmp.replace(path)
+    write_whole(path, text, newline="")
     if path.name == "configure.py":
         mark_ninja_stale(path.parent, path)
 
@@ -523,13 +520,25 @@ def _with_compiler(entry: str, compiler: str | None) -> str:
 def set_file_compiler(root: Path, source_dir: str, source: str, compiler: str, own: str) -> None:
     """Make configure.py build `source` with `compiler`, in one atomic write; the project's own (`own`) needs no
     keyword, since every library of a project decompdecomp made builds with config.linker_version."""
+    set_file_compilers(root, source_dir, {source: compiler}, own)
+
+
+def set_file_compilers(root: Path, source_dir: str, changes: dict[str, str], own: str) -> None:
+    """Make configure.py build each source in `changes` with its compiler, in one atomic write."""
+    if not changes:
+        return
     path = root / "configure.py"
     text = _configure(root)
-    span = _entry(text, object_name(source_dir, source))
-    if span is None:
-        raise ForkError(f"{source} isn't one of the project's source files: configure.py doesn't build it")
-    entry = _with_compiler(text[span[0]:span[1]], None if compiler == own else compiler)
-    _write(path, text[:span[0]] + entry + text[span[1]:])
+    edits: list[tuple[int, int, str]] = []
+    for source, compiler in changes.items():
+        span = _entry(text, object_name(source_dir, source))
+        if span is None:
+            raise ForkError(f"{source} isn't one of the project's source files: configure.py doesn't build it")
+        edits.append((span[0], span[1], compiler))
+    for start, end, compiler in sorted(edits, reverse=True):
+        entry = _with_compiler(text[start:end], None if compiler == own else compiler)
+        text = text[:start] + entry + text[end:]
+    _write(path, text)
 
 
 def set_own_compiler(root: Path, source_dir: str, compiler: str, own: str, sources: list[str]) -> None:

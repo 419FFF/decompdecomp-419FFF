@@ -243,6 +243,18 @@ class NintendoDS(Console):
         scratch.set_file_compiler(fp.root, manifest["version"], source, compiler, manifest.get("compiler", self.usual))
         return scratch.compilers_file(fp.root, manifest["version"]).relative_to(fp.root).as_posix()
 
+    def set_file_compilers(self, fp, changes: dict[str, str]) -> list[str]:
+        from ...forks.project import ForkError
+        from . import scratch
+
+        manifest = fp.manifest or {}
+        if "version" not in manifest:
+            raise ForkError("this project's own build sets its compilers")
+        if not changes:
+            return []
+        scratch.set_file_compilers(fp.root, manifest["version"], changes, manifest.get("compiler", self.usual))
+        return [scratch.compilers_file(fp.root, manifest["version"]).relative_to(fp.root).as_posix()]
+
     def shared_inputs(self, fp, unit) -> tuple[set[str], object]:
         """ds-decomp's symbols.txt and delinks.txt: a unit has nothing from them but its target object. In a project
         decompdecomp made, file_compilers.json and what the build writes from these too."""

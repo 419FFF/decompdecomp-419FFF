@@ -551,6 +551,16 @@ class Console:
         that says so, relative to the project (to commit)."""
         raise RomError(f"{self.name} projects set their compilers in their own build")
 
+    def set_file_compilers(self, fp, changes: dict[str, str]) -> list[str]:
+        """Make the project build several source files with their compilers (`{source: compiler}`) in one write where
+        the console supports it; falls back to set_file_compiler one by one. Returns the relative paths changed."""
+        changed: list[str] = []
+        for source, compiler in changes.items():
+            rel = self.set_file_compiler(fp, source, compiler)
+            if rel not in changed:
+                changed.append(rel)
+        return changed
+
     def program_compilers(self, fp) -> list[tuple[str, int, str, bool]]:
         """What the game's program itself says built it, where its files each have a compiler: (one of `compilers`
         to build them with, how many of its files, in words, whether it's installed), most files first; [] where it

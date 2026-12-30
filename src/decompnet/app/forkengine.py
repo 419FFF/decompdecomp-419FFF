@@ -44,7 +44,18 @@ from ..forks import (
     unresolved,
 )
 from ..forks.objdiff import MappingConflict, ObjdiffError
-from ..forks.project import EDITABLE, GAME, PROGRAM, SCOPES, STATE, ForkError, ForkProject, keep_going, project_macro
+from ..forks.project import (
+    EDITABLE,
+    GAME,
+    PROGRAM,
+    SCOPES,
+    STATE,
+    ForkError,
+    ForkProject,
+    keep_going,
+    project_macro,
+    replace_file,
+)
 from ..hostenv import NO_WINDOW, shown_path
 from ..network import (
     GAME_CODE,
@@ -1662,14 +1673,14 @@ class ForkEngine:
     @staticmethod
     def _write_preserving_mode(path: Path, data: bytes) -> None:
         """Atomically replace `path` with `data` while keeping its permission bits (e.g. 0o755 on configure.py)."""
-        tmp = path.with_name(f".{path.name}.restore.tmp")
+        tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.restore.tmp")
         try:
             tmp.write_bytes(data)
             try:
                 shutil.copymode(path, tmp)
             except OSError:
                 pass
-            os.replace(tmp, path)
+            replace_file(tmp, path)
         finally:
             tmp.unlink(missing_ok=True)
 
@@ -1811,9 +1822,12 @@ class ForkEngine:
                 nonlocal conf_dirty
                 if not conf_dirty:
                     backup.parent.mkdir(parents=True, exist_ok=True)
-                    tmp = backup.with_name(f"{backup.name}.tmp")
-                    tmp.write_bytes(raw_original)
-                    os.replace(tmp, backup)
+                    tmp = backup.with_name(f"{backup.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+                    try:
+                        tmp.write_bytes(raw_original)
+                        replace_file(tmp, backup)
+                    finally:
+                        tmp.unlink(missing_ok=True)
                     conf_dirty = True
                 conf.write_bytes(fp.marked_matching(original, sources, cfg.get("version"))
                                  .encode("utf-8", errors="surrogateescape"))
@@ -5273,6 +5287,155 @@ class ForkEngine:
                            "check": "confirmed", "said": f"{p['file']}: its matched functions match with it"}
                           for p in parts]}
 
+    def _switch_sources(self, slug: str, sources: list[str], compiler: str, *,
+                        set_own: bool = False, log=print) -> tuple[int, list[str]]:
+        """Switch every source file in `sources` to `compiler` in one batched build, keeping each file's previous
+        compiler when it fails to build or breaks a matched function. Switching file by file ran configure.py and
+        committed once per file (hours on a multi-thousand-file PC game); batching writes the map once, builds in
+        parallel, reverts only files that fail or regress, and commits once."""
+        proj, fp, cfg = self.get(slug)
+        console = consoles.get(cfg.get("platform"))
+        if console.file_compiler(fp, "") is None:
+            raise NetworkError("this project's own build sets its compilers")
+        if compiler not in {c.id for c in console.project_compilers(fp)}:
+            raise NetworkError(f"{compiler!r} isn't one of this project's compilers")
+        with self._tree(proj).exclusive():
+            previous = {s: console.file_compiler(fp, s) for s in sources}
+            units_by_source = {s: fp.units_for(s) for s in sources}
+            to_switch = [s for s in sources if previous[s] is not None and units_by_source[s] and previous[s] != compiler]
+            if not to_switch:
+                if set_own:
+                    with self._build_locks[proj["id"]]:
+                        changed = console.set_own_compiler(fp, compiler, sources)
+                    self.net.bump_generation(proj["id"])
+                    self._commit_paths(proj, fp, changed,
+                                       f"Build the game with {compiler}\n\nChosen in decompdecomp's project "
+                                       "settings; 0 source files keep the compiler they had.")
+                    self.net._update_cfg(slug, lambda c: c.update(compiler=compiler))
+                return len(sources), []
+
+            # Only files with matched functions can regress a match; read their baselines before changing compilers
+            # (zero configure.py reruns while build.ninja still holds the old compiler).
+            matched_units = {r["unit"] for r in self.net.store.all(
+                "SELECT DISTINCT unit FROM functions WHERE project_id=? AND status='matched'", proj["id"])}
+            matched_units |= {uname for (pid, uname), (_, _, scores) in self._scores.items()
+                              if pid == proj["id"] and any((pct or 0) >= 100 for pct in scores.values())}
+            before: dict[str, dict[str, float]] = {}
+            texts: dict[str, str] = {}
+            for s in to_switch:
+                if not any(u.name in matched_units for u in units_by_source[s]):
+                    continue
+                text = (fp.root / s).read_text(errors="replace", encoding="utf-8")
+                texts[s] = text
+                for u in units_by_source[s]:
+                    before[u.name] = self._baseline(proj, fp, u, text)[0] or {}
+
+            log(f"switching {len(to_switch)} source file{'s' if len(to_switch) != 1 else ''} to "
+                f"{consoles.compiler_name(compiler)}")
+            committed = False
+            with self._build_locks[proj["id"]]:
+                changed_map = console.set_file_compilers(fp, {s: compiler for s in to_switch})
+            try:
+                all_units = [u for s in to_switch for u in units_by_source[s]]
+                unit_logs: dict[str, str] = {}
+                broken_units: set[str] = set()
+                # Large whole-game switches run one parallel `ninja -k 0 all_source` (avoids Windows' 32 KB argv cap);
+                # smaller switches build only the affected units in chunks of 64.
+                if set_own and len(to_switch) == len(sources) and len(all_units) > 64:
+                    failed_targets: list[str] = []
+                    ok_all, build_log = self._build_all(proj, fp, failed=failed_targets)
+                    broken_units = fp.failed_units(failed_targets)
+                    if not ok_all and not failed_targets:
+                        broken_units = {u.name for u in all_units}
+                    for u in all_units:
+                        if u.name in broken_units:
+                            unit_logs[u.name] = build_log
+                else:
+                    for i in range(0, len(all_units), 64):
+                        batch = all_units[i:i + 64]
+                        results = self._build_units(proj, fp, batch)
+                        for u, res in zip(batch, results):
+                            if isinstance(res, Exception):
+                                broken_units.add(u.name)
+                                unit_logs[u.name] = str(res)
+                            elif not res[0]:
+                                broken_units.add(u.name)
+                                unit_logs[u.name] = res[1]
+
+                stayed_map: dict[str, str] = {}
+                kept_after: dict[str, tuple[str, dict[str, dict[str, float]]]] = {}
+                for n, s in enumerate(to_switch, 1):
+                    us = units_by_source[s]
+                    failed_u = [u for u in us if u.name in broken_units or u.base is None or not u.base.exists()]
+                    if failed_u:
+                        why_log = unit_logs.get(failed_u[0].name, "")
+                        stayed_map[s] = (f"{s} stays with {consoles.compiler_name(previous[s])}: "
+                                         f"the file doesn't build with it:\n{_tail(why_log)}")
+                    elif s in texts or len(to_switch) <= 64:
+                        after: dict[str, dict[str, float]] = {}
+                        broken_fns: list[str] = []
+                        for u in us:
+                            try:
+                                after[u.name] = fp.diff(u, None).unit_scores
+                            except (ObjdiffError, ForkError):
+                                after[u.name] = {}
+                            if u.name in before:
+                                broken_fns += [fn for fn, pct in before[u.name].items()
+                                               if (pct or 0) >= 100 and (after[u.name].get(fn) or 0) < 100]
+                        if broken_fns or not all(after.values()):
+                            why = (f"{', '.join(sorted(broken_fns)[:8])} no longer match with it" if broken_fns
+                                   else "the file doesn't build with it:\n")
+                            stayed_map[s] = f"{s} stays with {consoles.compiler_name(previous[s])}: {why}"
+                        else:
+                            text = texts.get(s) or (fp.root / s).read_text(errors="replace", encoding="utf-8")
+                            kept_after[s] = (text, after)
+                    if n % 100 == 0 or n == len(to_switch):
+                        log(f"{n} of {len(to_switch)} source files tried, {len(stayed_map)} kept their compiler")
+
+                if stayed_map:
+                    with self._build_locks[proj["id"]]:
+                        console.set_file_compilers(fp, {s: previous[s] for s in stayed_map})
+
+                if set_own:
+                    with self._build_locks[proj["id"]]:
+                        changed = console.set_own_compiler(fp, compiler, sources)
+                else:
+                    changed = changed_map if len(stayed_map) < len(to_switch) else []
+
+                if stayed_map:
+                    stayed_units = [u for s in stayed_map for u in units_by_source[s]]
+                    for i in range(0, len(stayed_units), 64):
+                        self._build_units(proj, fp, stayed_units[i:i + 64])
+
+                switched_units = {u.name for s in to_switch if s not in stayed_map for u in units_by_source[s]}
+                self._scores = {k: v for k, v in self._scores.items()
+                                if k[0] != proj["id"] or k[1] not in switched_units}
+                self.net.bump_generation(proj["id"])
+                if set_own:
+                    self._commit_paths(proj, fp, changed,
+                                       f"Build the game with {compiler}\n\nChosen in decompdecomp's project "
+                                       f"settings; {len(stayed_map)} source files keep the compiler they had.")
+                    self.net._update_cfg(slug, lambda c: c.update(compiler=compiler))
+                elif changed:
+                    switched_n = len(to_switch) - len(stayed_map)
+                    self._commit_paths(proj, fp, changed,
+                                       f"Build {switched_n} source file{'s' if switched_n != 1 else ''} with "
+                                       f"{compiler}\n\nChosen in decompdecomp's project settings.")
+                committed = True
+                for s, (text, after) in kept_after.items():
+                    for u in units_by_source[s]:
+                        self._keep_scores(proj, u, text, after[u.name])
+                        self._apply_scores(proj, u.name, after[u.name], text=text)
+                return len(sources) - len(stayed_map), list(stayed_map.values())
+            except Exception:
+                if not committed:
+                    try:
+                        with self._build_locks[proj["id"]]:
+                            console.set_file_compilers(fp, {s: previous[s] for s in to_switch})
+                    except Exception:
+                        pass
+                raise
+
     def set_compiler_ranges(self, slug: str, ranges: list[list[int]], compiler: str | None) -> str:
         """The Settings panel's "only for these address ranges", where each source file has a compiler: the files
         whose code is in them get `compiler` (None: the project's own again), each only when its matches hold."""
@@ -5285,44 +5448,34 @@ class ForkEngine:
                        if any(a < e and s < b for a, b in ranges for s, e in spans))
         if not files:
             raise NetworkError("no source file's code is in those ranges")
-        done, stayed = [], []
-        for f in files:
-            try:
-                self.set_file_compiler_by_hand(slug, f, compiler or own)
-                done.append(f)
-            except NetworkError as e:
-                stayed.append(str(e))
-        if not done:
+        target = compiler or own
+        if len(files) == 1 or type(self).set_file_compiler_by_hand is not ForkEngine.set_file_compiler_by_hand:
+            done, stayed = [], []
+            for f in files:
+                try:
+                    self.set_file_compiler_by_hand(slug, f, target)
+                    done.append(f)
+                except NetworkError as e:
+                    stayed.append(str(e))
+            switched = len(done)
+        else:
+            switched, stayed = self._switch_sources(slug, files, target, log=lambda *_: None)
+        if not switched:
             raise NetworkError("; ".join(stayed[:4]))
-        said = f"{len(done)} source file{'s' if len(done) != 1 else ''} built with {consoles.compiler_name(compiler or own)}"
+        said = f"{switched} source file{'s' if switched != 1 else ''} built with {consoles.compiler_name(target)}"
         return said + (f"; {len(stayed)} stay as they were ({stayed[0]})" if stayed else "") + "."
 
     def set_compiler_everywhere(self, slug: str, compiler: str, log=print) -> dict:
-        """The Settings panel's compiler for the whole game, where each source file has one: every file switches,
-        one at a time and only when its matches hold (a minute or two: it's a job), and then it's the project's
-        own, the files that stayed keeping theirs."""
-        proj, fp, cfg = self.get(slug)
+        """The Settings panel's compiler for the whole game, where each source file has one: every file switches
+        only when it builds and its matches hold, and then it's the project's own, the files that stayed keeping
+        theirs."""
+        _, fp, cfg = self.get(slug)
         console = consoles.get(cfg.get("platform"))
         if console.file_compiler(fp, "") is None:
             raise NetworkError("this project's own build sets its compilers")
-        if compiler not in {c.id for c in console.project_compilers(fp)}:
-            raise NetworkError(f"{compiler!r} isn't one of this project's compilers")
         sources = sorted({u.source for u in fp.units() if u.source})
-        stayed = []
-        for n, source in enumerate(sources, 1):
-            try:
-                self.set_file_compiler_by_hand(slug, source, compiler)
-            except NetworkError as e:
-                stayed.append(str(e))
-            if n % 20 == 0 or n == len(sources):
-                log(f"{n} of {len(sources)} source files tried, {len(stayed)} kept their compiler")
-        with self._tree(proj).exclusive(), self._build_locks[proj["id"]]:
-            changed = console.set_own_compiler(fp, compiler, sources)
-            self.net.bump_generation(proj["id"])
-            self._commit_paths(proj, fp, changed, f"Build the game with {compiler}\n\nChosen in decompdecomp's project "
-                                                  f"settings; {len(stayed)} source files keep the compiler they had.")
-        self.net._update_cfg(slug, lambda c: c.update(compiler=compiler))
-        return {"switched": len(sources) - len(stayed), "stayed": stayed[:20]}
+        switched, stayed = self._switch_sources(slug, sources, compiler, set_own=True, log=log)
+        return {"switched": switched, "stayed": stayed[:20]}
 
     def file_scores(self, slug: str, source: str, compiler: str) -> tuple[dict[str, float], dict[str, float]]:
         """Every function of a source file, its match % built with the file's own compiler and with `compiler`, the

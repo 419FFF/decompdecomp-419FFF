@@ -15,6 +15,7 @@ from collections import Counter
 from datetime import datetime, timezone
 from html import escape
 
+from ..forks.project import replace_file, write_whole
 from ..network import IN_BUILD, SET_ASIDE, NetworkError
 from . import site_config
 
@@ -164,7 +165,7 @@ def update(net, proj, folder, initial, best, details=None):
     text = _replace(text, "visuals", visuals)
     encoded = text.encode("utf-8")
     if not path.exists() or path.read_bytes() != encoded:
-        path.write_bytes(encoded)
+        write_whole(path, text, newline="")
     svg = _card(
         states,
         counts,
@@ -177,7 +178,7 @@ def update(net, proj, folder, initial, best, details=None):
         rebuild_verified=summary["rebuild_verified"],
     )
     if not image.exists() or image.read_text(encoding="utf-8") != svg:
-        image.write_text(svg, encoding="utf-8")
+        write_whole(image, svg)
     _write_summary(summary_path, summary)
 
 
@@ -197,7 +198,7 @@ def _write_summary(summary_path, summary: dict) -> None:
         raise NetworkError("Progress paths cannot use symbolic links. Replace the link and try again.")
     try:
         tmp.write_text(encoded, encoding="utf-8")
-        tmp.replace(summary_path)
+        replace_file(tmp, summary_path)
     finally:
         tmp.unlink(missing_ok=True)
 

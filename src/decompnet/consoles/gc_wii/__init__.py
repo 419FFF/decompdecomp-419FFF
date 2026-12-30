@@ -214,6 +214,20 @@ class GameCube(Console):
         scratch.set_file_compiler(fp.root, fp.src_dir(), source, compiler, own)
         return "configure.py"
 
+    def set_file_compilers(self, fp, changes: dict[str, str]) -> list[str]:
+        """Write several source files' CodeWarrior versions into configure.py in one atomic write."""
+        from ...forks.project import ForkError
+        from . import scratch
+
+        manifest = fp.manifest or {}
+        if not _from_scratch(manifest):
+            raise ForkError("this project's own build sets its compilers")
+        if not changes:
+            return []
+        own = scratch.configured_compiler(fp.root) or manifest.get("compiler") or self.usual
+        scratch.set_file_compilers(fp.root, fp.src_dir(), changes, own)
+        return ["configure.py"]
+
     def shared_inputs(self, fp, unit) -> tuple[set[str], object]:
         """dtk's symbols.txt and splits.txt: a unit has nothing from them but its target object."""
         return {p.relative_to(fp.root).as_posix() for name in ("symbols.txt", "splits.txt")

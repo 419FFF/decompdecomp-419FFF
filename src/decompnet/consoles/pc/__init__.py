@@ -432,6 +432,16 @@ class WindowsPC(Console):
                                   manifest.get("compiler", f"MSVC/{scratch.MSVC_DEFAULT}"))
         return scratch.compilers_file(fp.root, manifest["version"]).relative_to(fp.root).as_posix()
 
+    def set_file_compilers(self, fp, changes: dict[str, str]) -> list[str]:
+        from . import scratch
+
+        manifest = fp.manifest or {}
+        if not changes:
+            return []
+        scratch.set_file_compilers(fp.root, manifest["version"], changes,
+                                   manifest.get("compiler", f"MSVC/{scratch.MSVC_DEFAULT}"))
+        return [scratch.compilers_file(fp.root, manifest["version"]).relative_to(fp.root).as_posix()]
+
     def file_flags(self, fp, source: str) -> list[str] | None:
         from . import scratch
 

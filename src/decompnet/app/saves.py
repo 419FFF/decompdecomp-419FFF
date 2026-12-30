@@ -29,7 +29,7 @@ from contextlib import nullcontext
 from pathlib import Path
 
 from .. import compiler, consoles, toolchains
-from ..forks.project import STATE
+from ..forks.project import STATE, write_whole
 from ..hostenv import NO_WINDOW, stop_process_tree
 from ..network import CLAIM_ORDERS, IN_BUILD, SET_ASIDE, SET_ASIDE_META, NetworkError
 from ..scoring import percent_text
@@ -217,9 +217,7 @@ def _publish(folder: Path, files: dict[str, str], previous: dict[str, str] | Non
         if path.exists() and path.read_text(encoding="utf-8") == text:
             continue
         path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_name(path.name + ".tmp")
-        temporary.write_text(text, encoding="utf-8")
-        temporary.replace(path)
+        write_whole(path, text)
     return True
 
 
@@ -663,26 +661,32 @@ def project_repo_url(net, proj) -> str | None:
 
 
 def refresh_readme_if_present(net, slug: str) -> bool:
-    """Refresh an already-saved progress README (e.g. after linking or unlinking a showcase slug)."""
-    proj = net.store.one("SELECT * FROM projects WHERE slug=?", slug)
-    if proj is None:
-        return False
-    folder = save_folder(net, slug)
-    readme_path = folder / "README.md"
-    if not readme_path.exists() or readme_path.is_symlink() or readme_path.is_dir():
-        return False
-    try:
-        chosen = bool(net.cfg(proj).get("progress_folder") or net.cfg(proj).get("save_folder"))
-        _check_progress_folder(folder, chosen=chosen)
-        best_count = net.store.one(
-            "SELECT COUNT(*) AS n FROM functions WHERE project_id=? AND status='open' AND size > 0 "
-            "AND best_source IS NOT NULL AND best_score IS NOT NULL",
-            proj["id"],
-        )["n"]
-        save_readme.update(net, proj, folder, readme_path.read_text(encoding="utf-8"), int(best_count))
-        return True
-    except (NetworkError, OSError):
-        return False
+    """Refresh an already-saved progress README (e.g. after linking or unlinking a showcase slug).
+
+    Takes the progress folder's per-project lock so an in-flight background Progress.sync() with a stale
+    project row cannot overwrite the newly linked or unlinked README."""
+    progress = getattr(net, "progress", None)
+    lock = progress._project_lock(slug) if progress is not None and hasattr(progress, "_project_lock") else nullcontext()
+    with lock:
+        proj = net.store.one("SELECT * FROM projects WHERE slug=?", slug)
+        if proj is None:
+            return False
+        folder = save_folder(net, slug)
+        readme_path = folder / "README.md"
+        if not readme_path.exists() or readme_path.is_symlink() or readme_path.is_dir():
+            return False
+        try:
+            chosen = bool(net.cfg(proj).get("progress_folder") or net.cfg(proj).get("save_folder"))
+            _check_progress_folder(folder, chosen=chosen)
+            best_count = net.store.one(
+                "SELECT COUNT(*) AS n FROM functions WHERE project_id=? AND status='open' AND size > 0 "
+                "AND best_source IS NOT NULL AND best_score IS NOT NULL",
+                proj["id"],
+            )["n"]
+            save_readme.update(net, proj, folder, readme_path.read_text(encoding="utf-8"), int(best_count))
+            return True
+        except (NetworkError, OSError):
+            return False
 
 
 def build_showcase_snapshot(net, proj, *, include_models: bool = False) -> dict:

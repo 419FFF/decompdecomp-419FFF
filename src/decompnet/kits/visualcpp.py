@@ -33,9 +33,9 @@ from pathlib import Path
 from . import Kit, OwnCompiler, file_version, find, folders
 
 WINE_FROM = 19  # the first compiler (c2.dll's file version, cl.exe's: 2015's is 19.0) wibo can't run
-SDKS = {  # compilers (c2.dll's major: cl.exe's) -> (Windows Kits folder, the include folders it gives)
-    range(19, 99): ("10", ("ucrt", "um", "shared")),  # 2015 and newer
-    range(17, 19): ("8.1", ("um", "shared")),  # 2012 and 2013
+SDKS = {  # compilers (c2.dll's major: cl.exe's) -> (Windows Kits folders in order, the include folders it gives)
+    range(19, 99): (("10",), ("ucrt", "um", "shared")),  # 2015 and newer
+    range(17, 19): (("8.1", "8.0"), ("um", "shared")),  # 2012 and 2013
 }
 C2 = ("c2.dll", "c2.exe", "cl.exe")  # (the files that hold the compiler's version, in order)
 FIRST = 9  # the first 32-bit cl (Visual C++ 2.0); 8.x is Visual C++ 1.x, 16-bit
@@ -215,13 +215,18 @@ class VisualCpp(Kit):
         wanted = next((v for r, v in SDKS.items() if major in r), None)
         if wanted is None:
             return []
-        kit, subs = wanted
+        kits_wanted, subs = wanted
         for up in folder.parents[:6]:
-            inc = find(up, f"Windows Kits/{kit}/Include", dirs=True)
-            for version in _children(inc):  # (the newest first)
-                found = [d for s in subs if (d := find(version, s, dirs=True)) is not None]
-                if len(found) == len(subs):
-                    return found
+            for kit in kits_wanted:
+                inc = find(up, f"Windows Kits/{kit}/Include", dirs=True)
+                if inc is None:
+                    continue
+                # Windows 10 puts headers under Include/<version>/{ucrt,um,shared}; 8.0 and 8.1 put {um,shared}
+                # directly under Include/ (or under a version subfolder in repackaged kits).
+                for base in (*_children(inc), inc):
+                    found = [d for s in subs if (d := find(base, s, dirs=True)) is not None]
+                    if len(found) == len(subs):
+                        return found
         return []
 
     def compilers(self, folder: Path, taken: dict[str, str] | None = None) -> list[OwnCompiler]:

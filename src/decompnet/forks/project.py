@@ -144,20 +144,29 @@ class Unit:
     auto: bool = False  # split off by dtk because no file covers it (auto_00_80003100_text)
 
 
-def write_whole(path: Path, text: str) -> None:
+def replace_file(src: Path, dst: Path) -> None:
+    """Atomically move `src` over `dst`, retrying briefly on Windows when a reader or scanner holds `dst` open."""
+    for wait in (0.01, 0.05, 0.1, 0.2, 0.5, 1.0, None):
+        try:
+            os.replace(src, dst)
+            return
+        except OSError as e:
+            # Windows raises PermissionError (WinError 5) or sharing violation (WinError 32) while another handle
+            # reads `dst` (e.g. a running ninja/configure or Windows Defender); retry only those transient locks.
+            if not isinstance(e, PermissionError) and getattr(e, "winerror", None) != 32:
+                raise
+            if wait is None:
+                raise
+            time.sleep(wait)
+
+
+def write_whole(path: Path, text: str, *, newline: str | None = None) -> None:
     """Write a file whole or not at all, by moving a new one over it: a reader in another thread sees the old text or
     the new, never half. Windows refuses the move while a reader has the file open, so it's tried again for a moment."""
     tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     try:
-        tmp.write_text(text, encoding="utf-8")
-        for wait in (0.01, 0.05, 0.2, None):
-            try:
-                os.replace(tmp, path)
-                return
-            except PermissionError:
-                if wait is None:
-                    raise
-                time.sleep(wait)
+        tmp.write_text(text, encoding="utf-8", newline=newline)
+        replace_file(tmp, path)
     finally:
         tmp.unlink(missing_ok=True)
 

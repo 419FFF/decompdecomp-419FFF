@@ -685,3 +685,45 @@ def test_readme_embeds_showcase_card_only_when_slug_is_configured_and_refreshes_
             assert unlinked.endswith("## Custom Notes\nKeep these research notes.\n")
     finally:
         manager.shutdown()
+
+
+def test_refresh_readme_waits_for_in_flight_progress_sync_lock(tmp_path, monkeypatch):
+    """Linking a showcase slug while Progress.sync() is mid-flight waits for the per-project progress lock
+    so the stale sync cannot overwrite the freshly linked README card."""
+    monkeypatch.setenv("DECOMP_SITE_PROJECTS_URL", "https://decompdecomp.xyz/api/projects")
+    net, root = _seed_rom_project(tmp_path / "rm")
+    saves.save(net, "sample-rom")
+    readme_path = root / "progress" / "README.md"
+    stale_proj = net.store.one("SELECT * FROM projects WHERE slug=?", "sample-rom")
+
+    # Simulate a showcase slug saved in SQLite while a background Progress.sync() holds the project lock
+    # with a stale `proj` row and writes README.md just before releasing the lock.
+    with net.store.tx() as db:
+        cfg = json.loads(stale_proj["config"])
+        cfg["showcase"] = {"slug": "sample-rom-live"}
+        db.execute("UPDATE projects SET config=? WHERE id=?", (json.dumps(cfg), stale_proj["id"]))
+
+    holding, done = threading.Event(), threading.Event()
+    result = {"ok": False}
+
+    def stale_sync():
+        with net.progress._project_lock("sample-rom"):
+            holding.set()
+            time.sleep(0.15)
+            save_readme.update(net, stale_proj, root / "progress", readme_path.read_text(encoding="utf-8"), 1)
+
+    def refresh():
+        result["ok"] = saves.refresh_readme_if_present(net, "sample-rom")
+        done.set()
+
+    t_sync = threading.Thread(target=stale_sync)
+    t_sync.start()
+    assert holding.wait(timeout=2)
+    t_refresh = threading.Thread(target=refresh)
+    t_refresh.start()
+    t_sync.join(timeout=3)
+    t_refresh.join(timeout=3)
+    assert done.is_set() and result["ok"] is True
+    final_readme = readme_path.read_text(encoding="utf-8")
+    assert "[![Sample ROM progress](https://decompdecomp.xyz/api/card/sample-rom-live)](https://decompdecomp.xyz/projects/sample-rom-live)" in final_readme
+

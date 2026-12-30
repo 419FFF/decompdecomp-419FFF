@@ -18,7 +18,6 @@ from __future__ import annotations
 import bisect
 import hashlib
 import json
-import os
 import re
 import shutil
 import struct
@@ -33,7 +32,7 @@ from capstone import x86
 
 from decompnet.hostenv import NO_WINDOW
 
-from ...forks.project import ForkError
+from ...forks.project import ForkError, write_whole
 
 PT_LOAD = 1
 PT_SCE_RELRO = 0x61000010  # loader-mapped, file-backed read-only data (including GOT slots)
@@ -182,9 +181,7 @@ def clang_path() -> Path | None:
 
 def write_atomic(path: Path, text: str) -> None:
     """Write beside the file and rename: the app and agents can act on the same project at once."""
-    tmp = path.with_name(f"{path.name}.tmp{os.getpid()}")
-    tmp.write_text(text, encoding="utf-8")
-    os.replace(tmp, path)
+    write_whole(path, text)
 
 
 def game_info(path: Path) -> dict:
