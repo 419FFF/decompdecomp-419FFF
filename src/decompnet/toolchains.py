@@ -321,13 +321,22 @@ def _unbuilt(tid: str, linux: bool | None) -> bool:
     return not ghidra_decompiler(path(tid, linux), LINUX if linux else None).is_file()
 
 
-def fingerprint(tc: Toolchain, linux: bool = False) -> str:
+def fingerprint(tc: Toolchain, linux: bool = False, parts: list[dict] | None = None) -> str:
     """What an install of this entry holds, as a short hash: its parts (archives, hashes, where each goes) and what
-    else INSTALLED_FROM names. Its name and description don't change an install."""
-    parts = tc.linux_parts() if linux else tc.parts_for()
+    else INSTALLED_FROM names. Its name and description don't change an install. `parts`: these, not the entry's."""
+    if parts is None:
+        parts = tc.linux_parts() if linux else tc.parts_for()
     entry = {"parts": [{k: v for k, v in p.items() if k != "platforms"} for p in parts],
              **{k: getattr(tc, k) for k in INSTALLED_FROM}}
     return hashlib.sha256(json.dumps(entry, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def _fingerprint_as_downloaded(tc: Toolchain, linux: bool, manifest: dict) -> str:
+    """The entry's fingerprint with each archive's address as the install recorded it, where the archive is the same
+    one (by its SHA-256): an archive moved to another address leaves an install as good as it was."""
+    had = {p["sha256"]: p["url"] for p in manifest.get("parts", []) if p.get("sha256") and p.get("url")}
+    parts = tc.linux_parts() if linux else tc.parts_for()
+    return fingerprint(tc, linux, [{**p, "url": had.get(p.get("sha256"), p["url"])} if "url" in p else p for p in parts])
 
 
 def changed(tid: str, manifest: dict, where: Path | None = None) -> bool:
@@ -342,7 +351,16 @@ def changed(tid: str, manifest: dict, where: Path | None = None) -> bool:
     linux = bool(manifest.get("wsl") or manifest.get("linux_vm"))
     now = fingerprint(tc, linux)
     if "fingerprint" in manifest:
-        return manifest["fingerprint"] != now
+        if manifest["fingerprint"] == now:
+            return False
+        if manifest["fingerprint"] != _fingerprint_as_downloaded(tc, linux, manifest):
+            return True
+        try:  # (only where an archive is downloaded from moved: the install is the entry's as it is now)
+            if where is not None:
+                _write_manifest(where, {**manifest, "fingerprint": now})
+        except OSError:
+            pass
+        return False
     if "parts" not in manifest:  # (not one install() wrote)
         return False
     parts = tc.linux_parts() if linux else tc.parts_for()
