@@ -190,7 +190,7 @@ def test_a_file_whose_data_differs_says_what_and_stays_unlinked(fork):
     status = net.forks.file_status(slug, "src/math.c")
     assert "not linked yet" in status and "2/2 functions match" in status and "gCount" in status, status
     res = net.forks.link(slug, log=lambda *_: None)
-    assert res["linked"] == [] and "FAILED" in res["failed"]["src/math.c"], res
+    assert res["linked"] == [] and "src/math.c" not in res["failed"], res
     assert fp.link_states()["src/math.c"][0] == "NonMatching" and fp.verify()[0]
-    assert "The last try to link it failed" in net.forks.file_status(slug, "src/math.c")
+    assert "gCount" in net.forks.file_status(slug, "src/math.c")
     assert net.forks.file_status(slug, "sub").startswith("## src/math.c")

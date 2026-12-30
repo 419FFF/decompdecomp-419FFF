@@ -16,6 +16,11 @@ Compilers: Sony's ee-gcc 2.9x (most games), Metrowerks for PS2, or SN Systems' c
 decides per file. Games started from scratch get one picked from the code itself (CodeWarrior leaves `nop` in
 the delay slot of nearly every `jr $ra`, GCC fills it; CodeWarrior 2.x moves registers without `daddu`), then
 among the GCCs by compiling drafts with each. Notes in the program (".comment") can come from one library only.
+SN Systems' EE-GCC 2.95.3 came in builds that don't make the same code: build 114 saves `$ra` with `sq`, as SN's
+2.95.2 does, and build 136 with `sd` (in another save order), so every function that saves `$ra` differs between
+them; leaf functions make the same code. The game's own saves say which kind built it: `sq $ra` is 114's or 2.95.2's
+(`ee-gcc-2.95.3-114`, `ee-gcc-2.95.2`), `sd $ra` is 136's (`ee-gcc-2.95.3`). When right C won't match a function
+that saves `$ra` and the project's compiler is the other kind, try_compiler(function, "<the other id>").
 If nothing matches although the C is right, the compiler may be another one: try_compiler(function, compiler,
 flags) tests one without recording anything (try several), then suggest(compiler, flags, function, ranges, source)
 the one that matches: it's checked again, and refused if it doesn't match. Games can mix compilers (GTA San Andreas: EE-GCC

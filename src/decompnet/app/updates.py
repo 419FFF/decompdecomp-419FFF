@@ -21,15 +21,43 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Callable
 from pathlib import Path
 
 from decompnet.hostenv import NO_WINDOW, find_uv
 
 from .. import __version__, toolchains
-from . import edition, window
+from . import edition, site_config, window
 
 REPO = "decompteam/decompdecomp"
 RECHECK = {"release": 3 * 3600, "branch": 15 * 60}  # GitHub allows 60 unauthenticated API calls an hour
+SITE_CONFIG_TIMEOUT = 3.5  # short bounded wait when an update check pulls release notes from the feed
+SITE_CONFIG_RECENT = 30  # don't double-fetch when the feed was just refreshed moments ago
+
+_SETTINGS_CHECK: Callable[[], bool] | None = None
+
+
+def configure_checking(fn: Callable[[], bool] | None) -> None:
+    """Wire the running server's `check_updates` setting so update checks and site_config honor it."""
+    global _SETTINGS_CHECK
+    _SETTINGS_CHECK = fn
+
+
+def _check_updates_setting() -> bool:
+    if _SETTINGS_CHECK is not None:
+        return bool(_SETTINGS_CHECK())
+    try:
+        data = json.loads((edition.home_dir() / ".decomp" / "settings.json").read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            return data.get("check_updates", True) is not False
+    except (OSError, ValueError):
+        pass
+    return True
+
+
+def checking() -> bool:
+    """Whether "Look for updates" is enabled (the user setting and DECOMP_UPDATES env var)."""
+    return _check_updates_setting() and os.environ.get("DECOMP_UPDATES") != "off"
 
 
 def info_file() -> Path:
@@ -97,6 +125,33 @@ def _first_line(message: str) -> str:
     return (message or "").strip().splitlines()[0][:140] if (message or "").strip() else ""
 
 
+def _release_notes(latest: str, default_link: str) -> tuple[list[str], str]:
+    """Release highlights and link from site_config when its latest_update matches `latest`."""
+    upd = site_config.latest_update()
+    if upd and upd.get("version") and version_key(upd["version"]) == version_key(latest):
+        return list(upd.get("notes") or []), upd.get("url") or default_link
+    return [], default_link
+
+
+def _enrich_release(info: dict) -> dict:
+    """Attach site_config release notes and link to a cached release update if the feed arrived later."""
+    if not info.get("available") or (info.get("current") or {}).get("channel") != "release":
+        return info
+    latest = (info.get("latest") or {}).get("version") or ""
+    if not latest:
+        return info
+    cur_link = info.get("link") or ""
+    notes, link = _release_notes(latest, cur_link)
+    if not notes and link == cur_link:
+        return info
+    out = dict(info)
+    if notes:
+        out["notes"] = notes
+    if link:
+        out["link"] = link
+    return out
+
+
 def _check_release(cur: dict) -> dict:
     text = _get(f"https://raw.githubusercontent.com/{cur['repo']}/main/site/public/install.sh").decode("utf-8", "replace")
     m = re.search(r'^VERSION="([^"]+)"', text, re.M)
@@ -105,8 +160,17 @@ def _check_release(cur: dict) -> dict:
     latest = m.group(1)
     newer = version_key(latest) > version_key(cur["version"])
     spec = f"decompnet @ https://github.com/{cur['repo']}/archive/refs/tags/v{latest}.tar.gz"
+    notes: list[str] = []
+    link = f"https://github.com/{cur['repo']}/commits/main"
+    if newer:
+        notes, link = _release_notes(latest, link)
+        if not notes and checking() and site_config.enabled() and not site_config.is_fresh(max_age=SITE_CONFIG_RECENT):
+            # The GUI checks 4s after start, before watch_updates's 20s initial feed fetch: wait briefly
+            # for the feed now so the update dialog gets release notes on the first check.
+            site_config.refresh(force=True, timeout=SITE_CONFIG_TIMEOUT)
+            notes, link = _release_notes(latest, link)
     return {"available": newer, "latest": {"version": latest, "commit": "", "date": None},
-            "notes": [], "link": f"https://github.com/{cur['repo']}/commits/main", "spec": spec}
+            "notes": notes, "link": link, "spec": spec}
 
 
 def _branch_version(repo: str, sha: str) -> str:
@@ -281,7 +345,8 @@ class Updater:
         channel = installed()["channel"]
         if refresh or cur is None or time.time() - cur.get("checked", 0) > RECHECK[channel]:
             self.last = cur = check()
-        return {**cur, "job": {k: (v[-200:] if k == "log" else v) for k, v in self.job.items()}}
+        enriched = _enrich_release(cur)
+        return {**enriched, "job": {k: (v[-200:] if k == "log" else v) for k, v in self.job.items()}}
 
     def apply(self, channel: str = "", branch: str = "", wanted=None) -> None:
         """Install the update in the background, then restart into it. `channel` (and `branch`): another source

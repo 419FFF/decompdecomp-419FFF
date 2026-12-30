@@ -138,15 +138,25 @@ class WindowsPC(Console):
 
     def describe(self) -> dict:
         """With the pack each Visual C++ version's games build with (by what the Rich header or the linker names; "":
-        none), and where 2015 and newer's builds start, for the drop zone (home.js pcPack): no numbers of its own. A
-        64-bit game's pack is `pack_x64`, whichever version built it (the packs have one 64-bit compiler)."""
-        from ...kits.visualcpp import VC14_BUILDS, VISUAL_STUDIO
-        from .scratch import MSVC_DEFAULT, X64_DEFAULT, X86, Build, compiler_pack
+        none), and where 2015 and newer's builds start, for the drop zone (home.js pcVersion/pcPack): no numbers of
+        its own. A 64-bit game's pack is `pack_x64`, whichever version built it (the packs have one 64-bit compiler).
+        `own_versions`: the versions, for each processor, the user has a copy of; a game of one builds with that copy
+        and no pack, unless the packs have its exact build (`pack_builds`; scratch.own_copy)."""
+        from ... import kits
+        from ...kits.visualcpp import VC14_BUILDS, VISUAL_STUDIO, rich_version
+        from .scratch import MSVC_DEFAULT, RICH_BUILDS, RICH_BUILDS_X64, X64_DEFAULT, X86, Build, compiler_pack
 
-        return {**super().describe(), "vc14_builds": [list(b) for b in VC14_BUILDS],
+        base = super().describe()
+        compilers = [c if c["pack"] is not None else {**c, "pack": compiler_pack(c["id"].removeprefix("MSVC/"))}
+                     for c in base["compilers"]]
+        own = [(c.version.endswith(X64_SUFFIX), rich_version(c.build)[0]) for c in kits.compilers(self.kits) if c.build]
+        return {**base, "compilers": compilers, "vc14_builds": [list(b) for b in VC14_BUILDS],
                 "pack_by_version": {"": compiler_pack(MSVC_DEFAULT),
                                     **{v: compiler_pack(Build(X86, v, None).pack_version) for v in VISUAL_STUDIO}},
-                "pack_x64": compiler_pack(X64_DEFAULT)}
+                "pack_x64": compiler_pack(X64_DEFAULT),
+                "own_versions": {target: sorted({v for x64, v in own if x64 == (target == "x64")})
+                                 for target in ("x86", "x64")},
+                "pack_builds": {"x86": [list(b) for b in RICH_BUILDS], "x64": [list(b) for b in RICH_BUILDS_X64]}}
 
     def sniff(self, head: bytes, file) -> bool:
         """Any Windows program, 64-bit ones too: the import says exactly why one it can't start can't start."""
@@ -203,7 +213,7 @@ class WindowsPC(Console):
         from ... import kits
 
         return tuple(Compiler(f"MSVC/{c.version}", c.name, "your own copy",
-                              target="x64" if c.version.endswith(X64_SUFFIX) else "x86")
+                              target="x64" if c.version.endswith(X64_SUFFIX) else "x86", pack="")
                      for c in kits.compilers(self.kits))
 
     def build_env(self) -> dict[str, str]:
@@ -421,6 +431,16 @@ class WindowsPC(Console):
         scratch.set_file_compiler(fp.root, manifest["version"], source, compiler,
                                   manifest.get("compiler", f"MSVC/{scratch.MSVC_DEFAULT}"))
         return scratch.compilers_file(fp.root, manifest["version"]).relative_to(fp.root).as_posix()
+
+    def set_file_compilers(self, fp, changes: dict[str, str]) -> list[str]:
+        from . import scratch
+
+        manifest = fp.manifest or {}
+        if not changes:
+            return []
+        scratch.set_file_compilers(fp.root, manifest["version"], changes,
+                                   manifest.get("compiler", f"MSVC/{scratch.MSVC_DEFAULT}"))
+        return [scratch.compilers_file(fp.root, manifest["version"]).relative_to(fp.root).as_posix()]
 
     def file_flags(self, fp, source: str) -> list[str] | None:
         from . import scratch

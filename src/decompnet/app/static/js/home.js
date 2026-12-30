@@ -1,6 +1,36 @@
 "use strict";  // each script is strict on its own (see base.js)
 /* ------------------------------------------------------------------ home */
 let picked = null;
+let consentPack = "";
+const importWatchers = new Map();  // jid -> { id, kind, title, heading, name, started, job, cancelling, polling }
+let uploadingImport = null;        // { title, name, started } while uploading before { job } returns
+let failedImportId = null;         // jid currently shown in #dropError (dismissed via #errBack)
+let dropDetached = false;          // user chose "Import another file" while an import runs in the sidebar
+let busyTimer = null;              // single 1s interval updating #busyTime while #dropBusy is shown
+let attachToken = 0;               // guards async showImportJob/attachImportJob fetches against rapid navigation
+
+const SITE_NOTICE_KEY = "decomp-site-notice-dismissed";
+/* Optional live announcement from decompdecomp.xyz (/api/app-config), dismissible per announcement id. */
+function renderSiteNotice() {
+  const box = $("siteNotice");
+  if (!box) return;
+  const ann = S.st && S.st.site_announcement;
+  if (!ann || !ann.message) { box.hidden = true; return; }
+  const key = `${ann.id || 0}:${ann.message}`;
+  try { if (localStorage.getItem(SITE_NOTICE_KEY) === key) { box.hidden = true; return; } } catch { /* storage off */ }
+  const toneClass = ann.tone === "warning" ? "bad" : ann.tone === "info" ? "info" : "highlight";
+  box.className = `notice ${toneClass}`;
+  box.hidden = false;
+  const link = ann.link_url && /^https:\/\//i.test(ann.link_url)
+    ? ` <a href="${esc(ann.link_url)}" target="_blank" rel="noopener">${esc(ann.link_label || "Details")} →</a>`
+    : "";
+  setHtml(box, `<span>${esc(ann.message)}${link}</span>
+    <button class="ghost small-btn" type="button" id="siteNoticeOk">Dismiss</button>`);
+  $("siteNoticeOk").onclick = () => {
+    box.hidden = true;
+    try { localStorage.setItem(SITE_NOTICE_KEY, key); } catch { /* storage off */ }
+  };
+}
 
 /* Once, after this version's first start: the old `decomp mcp` entries it took out of the agents' settings
    (app/cleanup.py), each a sentence from the app, until the user dismisses them. Those entries started decompdecomp
@@ -19,13 +49,7 @@ function renderBridgesNotice() {
   };
 }
 
-async function showHome() {
-  show("home");
-  resetDrop();
-  loadState().catch(() => {});  // the version and the compiler lists: the projects don't wait for them
-  let projects;
-  try { projects = S.projects = await api("/api/projects"); } catch { projects = S.projects || []; }
-  renderNav();
+function renderHomeCards(projects) {
   const box = $("projects");
   box.innerHTML = "";
   $("recent").hidden = !projects.length;
@@ -65,6 +89,51 @@ async function showHome() {
   requestAnimationFrame(() => { for (const [a, pct] of meters) a.querySelector(".meter i").style.width = pct + "%"; });
 }
 
+async function loadHomeProjects() {
+  loadState().catch(() => {});  // the version and the compiler lists: the projects don't wait for them
+  try {
+    const got = await api("/api/projects?since=");
+    if (Array.isArray(got)) S.projects = got;
+    else {
+      S.projects = got.projects || [];
+      if (Array.isArray(got.importing)) S.importing = got.importing;
+    }
+  } catch { /* keep S.projects and S.importing */ }
+  if (!(S.importing || []).some((p) => p.kind === "import" && p.state === "running")) dropDetached = false;
+  renderNav();
+  renderHomeCards(S.projects || []);
+}
+
+async function showHome() {
+  show("home");
+  if (uploadingImport) {
+    $("dropIdle").hidden = true;
+    $("dropPicked").hidden = true;
+    $("dropError").hidden = true;
+    $("dropBusy").hidden = false;
+    startBusyTimer();
+  } else if (S.focusedImport) {
+    const watcher = importWatchers.get(S.focusedImport);
+    if (watcher && watcher.polling) renderBusyImport(watcher);
+    else if (failedImportId === S.focusedImport) {
+      $("dropIdle").hidden = true;
+      $("dropPicked").hidden = true;
+      $("dropBusy").hidden = true;
+      $("dropError").hidden = false;
+    } else {
+      attachImportJob(S.focusedImport);
+    }
+  } else if (!picked) {
+    resetDrop();
+  }
+  await loadHomeProjects();
+  if (!uploadingImport && !picked && !S.focusedImport && !dropDetached && !$("home").hidden
+      && (location.hash === "" || location.hash === "#/")) {
+    const running = (S.importing || []).find((p) => p.kind === "import" && p.state === "running");
+    if (running) attachImportJob(running.id);
+  }
+}
+
 /* A project whose folder was deleted from the computer: its database records can still be removed here. */
 function missingProjectHtml(p) {
   return `<div class="cc-top"><span class="plat">${esc(p.platform_short || p.platform_name || "?")}</span><span class="grow"></span><span class="swatch pc-${colourOf(p.slug)}" aria-hidden="true"></span></div>
@@ -89,10 +158,17 @@ function removeMissingProject(p) {
 
 function resetDrop() {
   picked = null;
+  consentPack = "";
+  failedImportId = null;
+  stopBusyTimer();
   $("dropIdle").hidden = false;
   $("dropPicked").hidden = true;
   $("dropBusy").hidden = true;
   $("dropError").hidden = true;
+  if ($("impWork")) $("impWork").hidden = true;
+  if ($("impUp")) $("impUp").hidden = true;
+  if ($("busyCancel")) { $("busyCancel").hidden = true; $("busyCancel").disabled = false; $("busyCancel").textContent = "Cancel import"; }
+  if ($("busyOther")) $("busyOther").hidden = true;
   $("own").checked = false;
   $("analyse").disabled = true;
   $("file").value = "";
@@ -178,19 +254,33 @@ const CW_PACK = {
 const cwPack = (id) => CW_PACK[id] || ((tc) => ({ title: tc?.name || id, note: CW_PACK.msvc2015.note,
   text: `Install ${tc?.name || id}: ${tc?.description || ""} It's proprietary software, kept by the decomp community: `
     + "only if you accept that." }))((S.st?.toolchains || []).find((t) => t.id === id));
+const proprietaryPack = (id) => id && (CW_PACK[id] || (S.st?.toolchains || []).some((t) => t.id === id && t.license === "proprietary")) ? id : "";
 // the pack the game's program asks for (a PC game's Visual C++: pcPack), else its console's first
 const packOf = (info) => {
-  const id = info?.pack || consoleOf(info?.platform)?.packs[0];
-  return CW_PACK[id] || (S.st?.toolchains || []).some((t) => t.id === id && t.license === "proprietary") ? id : "";
+  const id = info?.pack !== undefined ? info.pack : consoleOf(info?.platform)?.packs[0];
+  return proprietaryPack(id);
 };
+const chosenCompiler = (info) => {
+  const row = $("compilerRow"), pick = $("compilerPick");
+  const tc = row && !row.hidden && pick ? pick.value : "";
+  if (!tc) return null;
+  const shown = info?.platform === "gcwii" ? [consoleOf("gc"), consoleOf("wii")].filter(Boolean) : [consoleOf(info?.platform)].filter(Boolean);
+  return shown.flatMap((c) => c.compilers || []).find((c) => c.id === tc) || null;
+};
+// the pack the currently chosen compiler needs ("" for a user's own kit copy), else the program's pack
+function selectedPack(info) {
+  const chosen = chosenCompiler(info);
+  if (chosen && chosen.pack !== undefined && chosen.pack !== null) return chosen.pack === "" ? "" : proprietaryPack(chosen.pack);
+  return packOf(info);
+}
 
-/* Which Visual C++ pack a 32-bit Windows program needs, from the head bytes the drop has read: scratch.describe in
-   short, and the pack its version builds with the server's (the PC console's pack_by_version, its 2015-and-newer
-   builds' vc14_builds), so a new pack needs nothing here. A game of 2005-2010 was offered the 6.0-7.1 pack, and its
+/* Which Visual C++ built a Windows program, from the head bytes the drop has read: scratch.describe in short. The
+   pack that version builds with is the server's (the PC console's pack_by_version, its 2015-and-newer builds'
+   vc14_builds), so a new pack needs nothing here. A game of 2005-2010 was offered the 6.0-7.1 pack, and its
    import then asked for 2005-2010's. Its Rich header
    counts the files each tool built (product id << 16 | build, XORed with its key): the compiler whose build is also
    the linker's built the game's own code, else the version that built the most files; without a Rich header, the
-   linker's version says. (tests/test_pc_debug.py keeps these ids scratch.RICH_COMPILERS' and RICH_LINKERS'.) */
+   linker's version says. (tests/test_gui.py keeps these ids scratch.RICH_COMPILERS' and RICH_LINKERS'.) */
 const RICH_COMPILERS = {  // version -> its compilers' product ids (whole-program ones too), as [from, to) ranges
   "6.0": [[0x0a, 0x0c], [0x15, 0x19], [0x23, 0x25], [0x30, 0x36]], "7.0": [[0x1c, 0x1e], [0x39, 0x3b], [0x2b, 0x2d], [0x41, 0x45]],
   "7.1": [[0x4c, 0x56], [0x5f, 0x69]], "8.0": [[0x6d, 0x77], [0x82, 0x83]], "9.0": [[0x83, 0x87], [0x89, 0x90]],
@@ -199,7 +289,7 @@ const RICH_COMPILERS = {  // version -> its compilers' product ids (whole-progra
 };
 const RICH_LINKERS = [0x04, 0x13, 0x1e, 0x20, 0x25, 0x28, 0x3c, 0x3d, 0x47, 0x56, 0x5a, 0x78, 0x91, 0x9d, 0xba, 0xcc,
   0xde, 0xf0, 0x102];
-function pcPack(head, pe) {
+function pcVersion(head, pe) {  // [version, build]; the build is null when only the linker's version says
   const pc = consoleOf("pc") || {};
   const word = (at) => new DataView(head.buffer).getUint32(at, true);
   const find = (bytes, from, to, back) => {
@@ -221,21 +311,25 @@ function pcPack(head, pe) {
     if (version) files.set(`${version} ${build}`, (files.get(`${version} ${build}`) || 0) + count);
   }
   const most = (counts) => [...counts].reduce((best, kv) => (kv[1] > best[1] ? kv : best))[0];
-  let version;
-  if (!files.size) {  // the linker's version: 6.0, 7.10, 8.0, 14.16...
+  if (!files.size) {  // the linker's version: 6.0, 7.10, 8.0, 14.16... (4.x's is 3.0 to 4.2)
     const major = head[pe + 24 + 2], minor = head[pe + 24 + 3];
-    version = major === 6 ? "6.0" : major === 7 ? (minor >= 10 ? "7.1" : "7.0")
-      : `${major}.${major === 14 ? Math.floor(minor / 10) : 0}`;
+    return [major === 3 ? "4.0" : major === 4 ? `4.${Math.min(Math.floor(minor / 10), 2)}` : major === 6 ? "6.0"
+      : major === 7 ? (minor >= 10 ? "7.1" : "7.0") : `${major}.${major === 14 ? Math.floor(minor / 10) : 0}`, null];
   }
-  else if ([...files.keys()].some((k) => linkers.has(+k.split(" ")[1])))
-    version = most([...files].filter(([k]) => linkers.has(+k.split(" ")[1]))).split(" ")[0];
-  else {
-    const byVersion = new Map();
-    for (const [k, n] of files) byVersion.set(k.split(" ")[0], (byVersion.get(k.split(" ")[0]) || 0) + n);
-    version = most(byVersion);
+  const linked = [...files].filter(([k]) => linkers.has(+k.split(" ")[1]));
+  if (linked.length) {
+    const [version, build] = most(linked).split(" ");
+    return [version, +build];
   }
-  const packs = pc.pack_by_version || {};
-  return packs[version] || packs[""] || "msvc";
+  const byVersion = new Map();
+  for (const [k, n] of files) byVersion.set(k.split(" ")[0], (byVersion.get(k.split(" ")[0]) || 0) + n);
+  const version = most(byVersion);  // its newest build that compiled a tenth of its files (scratch.MAIN_BUILD_SHARE)
+  return [version, Math.max(...[...files].filter(([k, n]) => k.split(" ")[0] === version && n * 10 >= byVersion.get(version))
+    .map(([k]) => +k.split(" ")[1]))];
+}
+function pcPack(version) {
+  const packs = consoleOf("pc")?.pack_by_version || {};
+  return packs[version] ?? (packs[""] || "msvc");
 }
 const MB = (n) => (n < 1048576 ? `${Math.max(1, Math.round(n / 1024))} KiB` : `${(n / 1048576).toFixed(n < 10485760 ? 1 : 0)} MiB`);
 
@@ -301,9 +395,13 @@ function identifyHead(head, file) {
     const imageBase = pe64 ? dv.getUint32(pe + 52, true) * 2 ** 32 + dv.getUint32(pe + 48, true)
       : dv.getUint32(pe + 52, true);
     const dll = (dv.getUint16(pe + 22, true) & 0x2000) !== 0;  // (its header says so, whatever the file's name)
+    const [version, build] = pcVersion(head, pe), target = pe64 ? "x64" : "x86";
+    // it builds with a copy of the user's own, unless the packs have its exact build (scratch.own_copy)
+    const own = !!consoleOf("pc")?.own_versions?.[target]?.includes(version)
+      && !(consoleOf("pc").pack_builds?.[target] || []).some(([v, b]) => v === version && b === build);
     return { ...base, platform: "win32", order: `${pe64 ? "64-bit " : ""}Windows program (${dll ? ".dll" : ".exe"})`, dll,
       entry: dv.getUint32(pe + 40, true) ? imageBase + dv.getUint32(pe + 40, true) : null,  // (a DLL can have none)
-      pack: pe64 ? consoleOf("pc")?.pack_x64 || "msvc2015" : pcPack(head, pe), target: pe64 ? "x64" : "x86" };
+      pack: own ? "" : pe64 ? consoleOf("pc")?.pack_x64 || "msvc2015" : pcPack(version), target, own };
   }
   if (text(0, 4) === "XEX2") return { ...base, platform: "xbox360", order: "Xbox 360 program (XEX)" };
   if (["LIVE", "PIRS"].includes(text(0, 4))) return { ...base, platform: "xbox360", order: "Xbox 360 package" };
@@ -428,22 +526,32 @@ async function pickFile(file, extras = []) {
     ? [["Game code", info.code || "—"], ["Region", info.region], ["Size", MB(info.size)], ["Format", info.order],
        ["Entry", hex8(info.entry)], ["Looks like", info.compiler === "IDO" ? "IDO" : "GCC (KMC)"]]
     : [["Platform", platformName(p)], ["Format", info.order], ["Size", MB(info.size)],
-       info.code ? ["Game ID", info.code] : ["Entry", info.entry != null ? hex8(info.entry) : p === "win32" ? "none" : "from the disc"],
+       info.code ? ["Game ID", info.code] : ["Entry", info.entry != null ? hex8(info.entry) : info.entry === null ? "none" : "from the disc"],
        ["Project", consoleOf(p)?.layout || ""], ...(picked.extras.length ? [["Function maps / debug symbols", picked.extras.map((f) => f.name).join(", ")]] : [])];
   $("romFacts").innerHTML = facts.map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join("");
   const level = platformStatus(p);
+  const label = platformStatusLabel(p);
+  const statusNote = platformStatusNote(p);
   $("romStatus").hidden = !level;
   $("romStatus").className = `plat-status ${level || ""}`;
+  const noteSuffix = statusNote ? ` ${esc(statusNote)}` : "";
   $("romStatus").innerHTML = level === "recommended"
-    ? `<b>★ Recommended platform.</b> The most tested path to a full decomp you can port and mod. ${TRY_AND_TELL}`
-    : `<b>Beta.</b> ${esc(platformName(p) || "This platform")} works, and needs more games tried on it. ${TRY_AND_TELL}`;
+    ? `<b>★ ${esc(label || "Recommended")} platform.</b> The most tested path to a full decomp you can port and mod.${noteSuffix} ${TRY_AND_TELL}`
+    : level === "supported"
+      ? `<b>${esc(label || "Supported")}.</b> ${esc(platformName(p) || "This platform")} is ready to decompile.${noteSuffix}`
+      : level === "new"
+        ? `<b>${esc(label || "New")}.</b> ${esc(platformName(p) || "This platform")} support was recently added.${noteSuffix} ${TRY_AND_TELL}`
+        : `<b>${esc(label || "Beta")}.</b> ${esc(platformName(p) || "This platform")} works, and needs more games tried on it.${noteSuffix} ${TRY_AND_TELL}`;
   if (consoleOf(p)?.games_in_folders && !info.dll) {  // a dropped .exe comes alone: its path brings its DLLs along
     $("romStatus").insertAdjacentHTML("beforeend", ` A dropped file comes alone: for the game's own DLLs too, <button class="link-btn" type="button" id="romByPath">use its path</button> (its folder, or the .exe) instead.`);
     $("romByPath").onclick = (e) => { e.stopPropagation(); resetDrop(); askPath(); };
   }
   setupCompilers(info);
   if (p === "win32") offerCompiler(head);
+  S.focusedImport = null;
   $("dropIdle").hidden = true;
+  $("dropBusy").hidden = true;
+  $("dropError").hidden = true;
   $("dropPicked").hidden = false;
   updateAnalyse();
 }
@@ -499,7 +607,8 @@ function compilerLine(box, found, where) {
 function setupCompilers(info) {
   const p = info.platform, select = $("compilerPick"), note = $("compilerNote");
   const con = consoleOf(p) || { mode: "", compilers: [], packs: [], default_compiler: "" };
-  $("compilerRow").hidden = false; note.hidden = true; $("mwConsent").hidden = true; $("mwAccept").checked = false;
+  $("compilerRow").hidden = false; note.hidden = true; $("mwConsent").hidden = true; $("mwAccept").checked = false; consentPack = "";
+  select.onchange = null;
   $("allCompilers").hidden = true;
   // where the import recognises library code: the project covers the game's own code, or the whole program
   $("scopeRow").hidden = !con.sets_aside; $("scopePick").value = "game";
@@ -528,12 +637,29 @@ function setupCompilers(info) {
     .map((v) => `<option value="${esc(v.id)}" ${chosen(c, v) ? "selected" : ""}>${esc(v.name)}</option>`).join("");
   select.innerHTML = shown.map((c) => `<optgroup label="${esc(c.name)}">${options(c)}</optgroup>`).join("")
     + (con.default_compiler ? "" : `<option value="" selected>Let decompdecomp pick (from the program itself)</option>`);
-  const pack = packOf(info);
+  select.value = con.default_compiler || "";
+  select.onchange = () => updatePackConsent(info);
+  updatePackConsent(info);
+}
+
+function updatePackConsent(info) {
+  const con = consoleOf(info?.platform) || {};
+  if (!info || con.mode === "rom") return;
+  const note = $("compilerNote"), chosen = chosenCompiler(info), pack = selectedPack(info);
+  const usingOwn = !pack && (chosen ? chosen.pack === "" : !!info.own);
   note.hidden = false;
-  note.textContent = con.import_error || con.import_note || (pack ? cwPack(pack).note : "This project uses its console's compiler. Install it in Compilers & tools before importing.");
-  if (!pack || con.import_error) return;
+  note.textContent = con.import_error || con.import_note || (pack ? cwPack(pack).note
+    : usingOwn ? "Uses your own configured compiler copy (nothing is downloaded)."
+    : "This project uses its console's compiler. Install it in Compilers & tools before importing.");
+  if (!pack || con.import_error) {
+    $("mwConsent").hidden = true; $("mwAccept").checked = false; consentPack = "";
+    updateAnalyse();
+    return;
+  }
   $("mwText").textContent = cwPack(pack).text;
+  if (consentPack !== pack) { $("mwAccept").checked = false; consentPack = pack; }
   $("mwConsent").hidden = !!(S.st?.toolchains || []).find((t) => t.id === pack && t.installed);
+  updateAnalyse();
 }
 
 /* The compilers of a game's console this computer doesn't have (every PlayStation's for a disc not read yet: a CHD
@@ -567,47 +693,295 @@ function fillCompilers(select, current, platform, only) {
   }).join("");
 }
 
-async function runImport(query, file, title, name = "") {
+const IMPORT_HEADING = {
+  import: (t) => (t ? `Analysing ${t}…` : "Analysing…"),
+  fork: (t) => (t ? `Forking ${t}…` : "Forking project…"),
+  restore: (t) => (t ? `Opening ${t}…` : "Opening saved project…"),
+  join: (t) => (t ? `Joining ${t}…` : "Joining room…"),
+};
+function importHeading(kind, title) {
+  return (IMPORT_HEADING[kind] || IMPORT_HEADING.import)(title);
+}
+function lastLogStep(lines) {
+  const last = (lines || []).filter((l) => String(l).trim()).pop();
+  return last ? String(last).trim().replace(/\s+/g, " ").slice(0, 120) : "starting";
+}
+function elapsedText(startedSec) {
+  if (!startedSec) return "";
+  const s = Math.max(0, Math.round(Date.now() / 1000 - startedSec));
+  return s >= 3 ? ` · ${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}` : "";
+}
+function isWatchingImport(jid) {
+  if (!jid) return false;
+  const h = location.hash || "#/";
+  if (h === `#/import/${jid}`) return true;
+  return (h === "#/" || h === "") && !$("home").hidden && S.focusedImport === jid;
+}
+function stopBusyTimer() {
+  if (busyTimer) { clearInterval(busyTimer); busyTimer = null; }
+  if ($("busyTime")) $("busyTime").textContent = "";
+}
+function updateBusyTime() {
+  const el = $("busyTime");
+  if (!el || $("dropBusy").hidden) { stopBusyTimer(); return; }
+  if (uploadingImport) { el.textContent = elapsedText(uploadingImport.started); return; }
+  const watcher = S.focusedImport && importWatchers.get(S.focusedImport);
+  if (watcher && watcher.started) el.textContent = elapsedText(watcher.started);
+  else stopBusyTimer();
+}
+function startBusyTimer() {
+  updateBusyTime();
+  if (!busyTimer) busyTimer = setInterval(updateBusyTime, 1000);
+}
+function renderBusyImport(watcher) {
   $("dropIdle").hidden = true;
   $("dropPicked").hidden = true;
+  $("dropError").hidden = true;
+  $("dropBusy").hidden = false;
+  $("busyTitle").textContent = watcher.heading || importHeading(watcher.kind, watcher.title);
+  const lines = watcher.job?.log || [];
+  $("busyStep").textContent = lastLogStep(lines);
+  const logEl = $("jobLog");
+  logEl.textContent = lines.join("\n");
+  if (logEl._followTail !== false) logEl.scrollTop = logEl.scrollHeight;
+  $("impUp").hidden = true;
+  $("impWork").hidden = false;
+  if ($("busyCancel")) {
+    $("busyCancel").hidden = false;
+    $("busyCancel").disabled = !!watcher.cancelling;
+    $("busyCancel").textContent = watcher.cancelling ? "Cancelling…" : "Cancel import";
+  }
+  if ($("busyOther")) $("busyOther").hidden = false;
+  startBusyTimer();
+}
+
+async function showImportJob(jid) {
+  show("home");
+  dropDetached = false;
+  loadHomeProjects();
+  await attachImportJob(jid);
+}
+
+async function attachImportJob(jid) {
+  const token = ++attachToken;
+  S.focusedImport = jid;
+  dropDetached = false;
+  const existing = importWatchers.get(jid);
+  const pending = (S.importing || []).find((p) => p.id === jid);
+  if (existing && existing.polling) {
+    renderBusyImport(existing);
+    markNav();
+    return;
+  }
+  $("dropIdle").hidden = true;
+  $("dropPicked").hidden = true;
+  $("dropError").hidden = true;
+  $("dropBusy").hidden = false;
+  $("busyTitle").textContent = importHeading(pending?.kind || "import", pending?.title || "");
+  $("busyStep").textContent = pending?.step || "loading…";
+  $("jobLog").textContent = "";
+  $("impUp").hidden = true;
+  $("impWork").hidden = false;
+  if ($("busyCancel")) { $("busyCancel").hidden = true; $("busyCancel").disabled = false; $("busyCancel").textContent = "Cancel import"; }
+  if ($("busyOther")) $("busyOther").hidden = false;
+  markNav();
+  let job;
+  try {
+    job = await api(`/api/job?id=${encodeURIComponent(jid)}`);
+  } catch (e) {
+    if (token !== attachToken || S.focusedImport !== jid) return;
+    S.focusedImport = null;
+    resetDrop();
+    loadNav();
+    if (location.hash === `#/import/${jid}`) location.hash = "#/";
+    toast(esc(e.message || "That import is no longer running."), "err");
+    return;
+  }
+  if (token !== attachToken || S.focusedImport !== jid || $("home").hidden) return;
+  const title = job.meta?.title || pending?.title || "";
+  const kind = job.kind || pending?.kind || "import";
+  if (job.state === "done") {
+    S.focusedImport = null;
+    resetDrop();
+    loadNav();
+    if (job.result?.slug) location.hash = `#/p/${job.result.slug}`;
+    else if (location.hash === `#/import/${jid}`) location.hash = "#/";
+    return;
+  }
+  if (job.state === "cancelled") {
+    S.focusedImport = null;
+    resetDrop();
+    loadNav();
+    if (location.hash === `#/import/${jid}`) location.hash = "#/";
+    toast("Import cancelled.");
+    return;
+  }
+  if (job.state === "error") {
+    const err = new Error(job.error || "The job failed. Try again.");
+    err.job = job;
+    importFailed(title || "the game", err, (job.log || []).join("\n"), jid);
+    markNav();
+    return;
+  }
+  const watcher = {
+    id: jid, kind, title, heading: importHeading(kind, title), name: title,
+    started: job.t || pending?.started || Date.now() / 1000,
+    job, cancelling: false, polling: false,
+  };
+  importWatchers.set(jid, watcher);
+  renderBusyImport(watcher);
+  markNav();
+  watchImportJob(jid, watcher, true);
+}
+
+async function watchImportJob(jid, info = {}, alreadyFetched = false) {
+  let watcher = importWatchers.get(jid);
+  if (!watcher) {
+    watcher = {
+      id: jid, kind: info.kind || "import", title: info.title || "", heading: info.heading || "",
+      name: info.name || info.title || "", started: info.started || Date.now() / 1000,
+      job: info.job || null, cancelling: false, polling: false,
+    };
+    importWatchers.set(jid, watcher);
+  } else {
+    if (info.heading && !watcher.heading) watcher.heading = info.heading;
+    if (info.title && !watcher.title) watcher.title = info.title;
+    if (info.name && !watcher.name) watcher.name = info.name;
+  }
+  if (watcher.polling) return null;
+  watcher.polling = true;
+  let waitFirst = alreadyFetched;
+  try {
+    for (;;) {
+      if (waitFirst) { waitFirst = false; await sleep(JOB_POLL_MS); }
+      const job = await api(`/api/job?id=${encodeURIComponent(jid)}`);
+      watcher.job = job;
+      if (job.kind) watcher.kind = job.kind;
+      if (job.t) watcher.started = job.t;
+      if (job.meta?.title) watcher.title = job.meta.title;
+      if (!watcher.heading) watcher.heading = importHeading(watcher.kind, watcher.title);
+      if (job.state === "running") {
+        if (isWatchingImport(jid)) renderBusyImport(watcher);
+        await sleep(JOB_POLL_MS);
+        continue;
+      }
+      watcher.polling = false;
+      importWatchers.delete(jid);
+      const watching = isWatchingImport(jid);
+      const label = watcher.title || watcher.name || "Project";
+      if (job.state === "done") {
+        if (S.focusedImport === jid) S.focusedImport = null;
+        if (watching) stopBusyTimer();
+        loadNav();
+        const slug = job.result?.slug;
+        if (watching) {
+          resetDrop();
+          if (slug) location.hash = `#/p/${slug}`;
+        } else {
+          toast(slug ? `Ready: <a class="link" href="#/p/${esc(slug)}">${esc(label)}</a>` : `Ready: ${esc(label)}`, "match");
+          if (!$("home").hidden && !$("dropIdle").hidden) loadHomeProjects();
+        }
+        return job.result;
+      }
+      if (job.state === "cancelled") {
+        if (S.focusedImport === jid) S.focusedImport = null;
+        if (watching) {
+          resetDrop();
+          if (location.hash === `#/import/${jid}`) location.hash = "#/";
+        }
+        loadNav();
+        toast("Import cancelled.");
+        return null;
+      }
+      if (watching) stopBusyTimer();
+      loadNav();
+      const err = new Error(job.error || "The job failed. Try again.");
+      err.job = job;
+      if (watching) {
+        importFailed(label, err, (job.log || []).join("\n"), jid);
+      } else {
+        if (S.focusedImport === jid) S.focusedImport = null;
+        const summary = String(err.message || "").split("\n")[0];
+        toast(`Couldn't import <a class="link" href="#/import/${esc(jid)}">${esc(label)}</a>: ${esc(summary)}`, "err");
+      }
+      return null;
+    }
+  } catch (e) {
+    watcher.polling = false;
+    importWatchers.delete(jid);
+    const watching = isWatchingImport(jid);
+    if (watching) {
+      stopBusyTimer();
+      importFailed(watcher.title || watcher.name || "the game", e, (watcher.job?.log || []).join("\n"), jid);
+    } else if (S.focusedImport === jid) {
+      S.focusedImport = null;
+    }
+    loadNav();
+    return null;
+  }
+}
+
+async function runImport(query, file, title, name = "", meta = {}) {
+  const cleanTitle = (meta.title || "").trim() || name.replace(/\.[^.]*$/, "") || title.replace(/^\w+ |…$/g, "");
+  const cleanPlat = (meta.platform_short || "").trim();
+  let fullQuery = query;
+  if (cleanTitle && !/(?:^|&)title=/.test(fullQuery)) fullQuery += `&title=${encodeURIComponent(cleanTitle)}`;
+  if (cleanPlat && !/(?:^|&)platform_short=/.test(fullQuery)) fullQuery += `&platform_short=${encodeURIComponent(cleanPlat)}`;
+  dropDetached = false;
+  S.focusedImport = null;
+  failedImportId = null;
+  uploadingImport = { title, name, started: Date.now() / 1000 };
+  $("dropIdle").hidden = true;
+  $("dropPicked").hidden = true;
+  $("dropError").hidden = true;
   $("dropBusy").hidden = false;
   $("busyTitle").textContent = title;
   $("busyStep").textContent = "starting";
   $("jobLog").textContent = "";
   $("impUp").hidden = !(file instanceof Blob);
   $("impWork").hidden = file instanceof Blob;
-  const t0 = Date.now();
-  const tick = setInterval(() => {
-    const s = Math.round((Date.now() - t0) / 1000);
-    $("busyTime").textContent = s >= 3 ? ` · ${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}` : "";
-  }, 1000);
+  if ($("busyCancel")) { $("busyCancel").hidden = true; $("busyCancel").disabled = false; $("busyCancel").textContent = "Cancel import"; }
+  if ($("busyOther")) $("busyOther").hidden = true;
+  startBusyTimer();
+  let started;
   try {
-    let started;
     if (file instanceof Blob) {
-      started = await uploadFile(`/api/import?${query}&name=${encodeURIComponent(name || file.name || "game.bin")}`, file,
+      started = await uploadFile(`/api/import?${fullQuery}&name=${encodeURIComponent(name || file.name || "game.bin")}`, file,
         (p) => { $("impUp").firstElementChild.style.width = (p * 100).toFixed(1) + "%"; $("busyTitle").textContent = p < 1 ? `Copying ${title.replace(/^\w+ /, "")} into decompdecomp… ${(p * 100).toFixed(0)}%` : title; });
     } else {
-      started = await api(`/api/import?${query}`, { method: "POST", raw: file ?? new ArrayBuffer(0) });
+      started = await api(`/api/import?${fullQuery}`, { method: "POST", raw: file ?? new ArrayBuffer(0) });
     }
-    $("impUp").hidden = true;
-    $("impWork").hidden = false;
-    const res = await followJob(started.job, $("jobLog"), (log) => {
-      const last = log.filter((l) => l.trim()).pop();
-      if (last) $("busyStep").textContent = last.trim().replace(/\s+/g, " ").slice(0, 120);
-    });
-    loadNav();
-    location.hash = `#/p/${res.slug}`;
   } catch (e) {
-    importFailed(name || title.replace(/^\w+ |…$/g, ""), e, $("jobLog").textContent);
-  } finally { clearInterval(tick); $("busyTime").textContent = ""; $("impWork").hidden = true; }
+    uploadingImport = null;
+    stopBusyTimer();
+    $("impWork").hidden = true;
+    importFailed(name || cleanTitle, e, $("jobLog").textContent, null);
+    return;
+  }
+  uploadingImport = null;
+  const jid = started.job;
+  S.focusedImport = jid;
+  const watcher = {
+    id: jid, kind: "import", title: cleanTitle, heading: title, name: name || cleanTitle,
+    started: Date.now() / 1000, job: null, cancelling: false, polling: false,
+  };
+  importWatchers.set(jid, watcher);
+  if (isWatchingImport(jid)) renderBusyImport(watcher);
+  loadNav();
+  return watchImportJob(jid, watcher, false);
 }
 
 /* A failed import stays on screen with what happened, ready to report: a toast is gone before it's read. */
-function importFailed(name, e, logText) {
+function importFailed(name, e, logText, jid = null) {
   const job = e.job || {};
   const log = (job.log ? job.log.join("\n") : logText || "").trim();
+  failedImportId = jid || null;
+  if (failedImportId) S.focusedImport = failedImportId;
+  stopBusyTimer();
   $("dropIdle").hidden = true; $("dropPicked").hidden = true; $("dropBusy").hidden = true;
   $("dropError").hidden = false;
+  if ($("impWork")) $("impWork").hidden = true;
+  if ($("impUp")) $("impUp").hidden = true;
   $("errName").textContent = name || "the game";
   $("errMsg").textContent = e.message;
   $("errLog").textContent = [log, job.trace].filter(Boolean).join("\n\n") || "(nothing was logged)";
@@ -625,11 +999,50 @@ function importFailed(name, e, logText) {
     else toast("Couldn't reach the clipboard: select the text under What happened instead", "err");
   };
 }
-$("errBack").onclick = (e) => { e.stopPropagation(); resetDrop(); };
+$("errBack").onclick = async (e) => {
+  e.stopPropagation();
+  const jid = failedImportId;
+  failedImportId = null;
+  S.focusedImport = null;
+  dropDetached = true;
+  resetDrop();
+  if (location.hash.startsWith("#/import/")) location.hash = "#/";
+  if (jid) {
+    try { await api("/api/job/dismiss", { method: "POST", body: { id: jid } }); } catch { /* ignore */ }
+    loadNav();
+  }
+};
+if ($("busyCancel")) {
+  $("busyCancel").onclick = async (e) => {
+    e.stopPropagation();
+    const jid = S.focusedImport;
+    const watcher = jid && importWatchers.get(jid);
+    if (!jid || !watcher || watcher.cancelling) return;
+    watcher.cancelling = true;
+    renderBusyImport(watcher);
+    try {
+      await api("/api/job/cancel", { method: "POST", body: { id: jid } });
+    } catch (err) {
+      watcher.cancelling = false;
+      renderBusyImport(watcher);
+      toast(esc(err.message), "err");
+    }
+  };
+}
+if ($("busyOther")) {
+  $("busyOther").onclick = (e) => {
+    e.stopPropagation();
+    S.focusedImport = null;
+    dropDetached = true;
+    resetDrop();
+    if (location.hash.startsWith("#/import/")) location.hash = "#/";
+    markNav();
+  };
+}
 
 async function ensureCodeWarrior() {
   if ($("mwConsent").hidden) return;
-  const id = packOf(picked?.info);
+  const id = selectedPack(picked?.info);
   if (!id) return;
   $("busyTitle").textContent = `Installing ${cwPack(id).title}…`;
   const { job } = await api("/api/toolchain", { method: "POST", body: { id, accept_license: true } });
@@ -644,7 +1057,7 @@ $("analyse").onclick = async () => {
   if (!$("mwConsent").hidden) {
     $("dropPicked").hidden = true; $("dropBusy").hidden = false; $("impUp").hidden = true;
     try { await ensureCodeWarrior(); } catch (e) {
-      importFailed(cwPack(packOf(picked.info)).title, e, $("jobLog").textContent);
+      importFailed(cwPack(selectedPack(picked.info)).title, e, $("jobLog").textContent);
       return;
     }
   }
@@ -655,7 +1068,10 @@ $("analyse").onclick = async () => {
   const extras = picked.extras.length ? `&extras=${encodeURIComponent(JSON.stringify(picked.extras.map((f) => [f.name, f.size])))}` : "";
   const chosen = Object.fromEntries([...$("importOptions").querySelectorAll("[data-option]")].map((s) => [s.dataset.option, s.value.trim()]).filter(([, v]) => v));
   const options = Object.keys(chosen).length ? `&options=${encodeURIComponent(JSON.stringify(chosen))}` : "";
-  runImport(`confirmed=1${tc ? `&toolchain=${encodeURIComponent(tc)}` : ""}${scope ? `&scope=${scope}` : ""}${options}${all}${extras}`, body, title, picked.name);
+  const gameTitle = picked.info.title || picked.name.replace(/\.[^.]*$/, "");
+  const platShort = consoleOf(picked.info.platform)?.short || "";
+  runImport(`confirmed=1${tc ? `&toolchain=${encodeURIComponent(tc)}` : ""}${scope ? `&scope=${scope}` : ""}${options}${all}${extras}`,
+    body, title, picked.name, { title: gameTitle, platform_short: platShort });
 };
 $("pathPick").onclick = (e) => { e.stopPropagation(); askPath(); };
 function askPath(why = "") {
@@ -683,12 +1099,15 @@ function askPath(why = "") {
     if (!path) return;
     const scope = asks ? $("ppScope").value : "";
     const update = $("ppUpdate").value.trim();
+    const pathTitle = path.replace(/[\\/]+$/, "").split(/[\\/]/).pop().replace(/\.[^.]*$/, "") || "";
     closeDialog();
     const options = update ? `&options=${encodeURIComponent(JSON.stringify({ title_update: update }))}` : "";
-    runImport(`confirmed=1&path=${encodeURIComponent(path)}${scope ? `&scope=${scope}` : ""}${options}`, undefined, "Analysing your game…");
+    runImport(`confirmed=1&path=${encodeURIComponent(path)}${scope ? `&scope=${scope}` : ""}${options}`,
+      undefined, pathTitle ? `Analysing ${pathTitle}…` : "Analysing your game…", pathTitle, { title: pathTitle });
   };
 }
-$("demoBtn").onclick = () => runImport("demo=1", undefined, "Opening Demo Quest 64…");
+$("demoBtn").onclick = () => runImport("demo=1", undefined, "Opening Demo Quest 64…", "Demo Quest 64",
+  { title: "Demo Quest 64", platform_short: "N64" });
 
 /* A "Choose…" button beside a path: the system's own chooser (app/picker.py) fills it in. Typing still works. */
 document.addEventListener("click", async (e) => {
@@ -729,8 +1148,14 @@ function renderRestore() {
   $("rsLog").hidden = !$("rsLog").textContent;
   if (message) showJobError($("rsLog"), message);
 }
-function openRestore() {
+function openRestore(prefillSource) {
   const running = restoreBusy();
+  const hasPrefill = typeof prefillSource === "string" && prefillSource.trim() !== "";
+  if (hasPrefill && !running) {
+    restoreInput = { ...restoreInput, source: prefillSource.trim() };
+    restoreError = "";
+    if (restoreJob && restoreJob.state !== "running") restoreJob = null;
+  }
   const body = dialog("Open a saved project", `<p class="muted">Your progress on a game, saved by decompdecomp (on this computer or another one): the matched C, notes, names and settings. The game itself is never in a save: you add your own copy, and decompdecomp checks it's the same game.</p>
     <label class="field"><span>The save: the project's <code>progress</code> folder (or the folder you saved to), or the git address you pushed it to</span><span class="pick-row"><input id="rsSource" class="mono" placeholder="/home/you/saves/my-game, or a git address"><button class="ghost small-btn" type="button" data-pick="folder" data-for="rsSource" data-title="The saved project's folder">Choose…</button></span></label>
     <label class="field"><span>Your copy of the game: its path on this computer</span><span class="pick-row"><input id="rsGame" class="mono" placeholder="/home/you/games/my-game.z64"><button class="ghost small-btn" type="button" data-pick="file" data-for="rsGame" data-title="Your copy of the game">Choose…</button></span></label>
@@ -774,6 +1199,7 @@ function openRestore() {
       const { job } = await api("/api/restore", { method: "POST", body: { source, path, confirmed: true } });
       restoreJob = { id: job, state: "running", log: [] };
       restoreStarting = false;
+      loadNav();
       if (restoreCancelling) await cancelRestore();
       renderRestore();
       await watchRestore(job);
@@ -783,6 +1209,7 @@ function openRestore() {
     }
   };
   renderRestore();
+  if (hasPrefill && !running && $("rsGame")?.focus) $("rsGame").focus();
   if (restoreJob?.state === "running") watchRestore(restoreJob.id);
 }
 
@@ -809,12 +1236,13 @@ async function watchRestore(id) {
         restoreCancelling = false;
         restoreError = "";
         renderRestore();
+        loadNav();
         if (job.state !== "done") return;
         restoreInput = { source: "", path: "", own: false };
         restoreJob = null; restoreError = "";
         toast(`Saved project opened: ${plural(job.result.matched || 0, "matched function")} back${job.result.lost && job.result.lost.length ? `; ${job.result.lost.length} no longer match` : ""}.`, "match");
         if (S.dialogKind === "restore") closeDialog();
-        loadNav(); location.hash = `#/p/${job.result.slug}`;
+        location.hash = `#/p/${job.result.slug}`;
         return;
       }
       renderRestore();

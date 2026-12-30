@@ -27,8 +27,7 @@ import sys
 from pathlib import Path
 
 from ... import toolchains
-from ...forks.project import ForkError, ForkProject, mark_ninja_stale
-from ...fsutil import replace_file
+from ...forks.project import ForkError, ForkProject, mark_ninja_stale, write_whole
 from ...hostenv import NO_WINDOW
 
 DS_DEFAULT = "2.0/sp1p5"
@@ -143,17 +142,28 @@ def file_compilers(root: Path, version: str) -> dict[str, str]:
         return {}
 
 
+def _write_compilers(root: Path, path: Path, found: dict[str, str]) -> None:
+    write_whole(path, json.dumps(dict(sorted(found.items())), indent=2) + "\n")
+    mark_ninja_stale(root, path)
+
+
 def set_file_compiler(root: Path, version: str, source: str, compiler: str, default: str) -> None:
     """Build `source` with `compiler` ("DS/1.2/sp4"); the project's own version (`default`) needs no line."""
+    set_file_compilers(root, version, {source: compiler}, default)
+
+
+def set_file_compilers(root: Path, version: str, changes: dict[str, str], default: str) -> None:
+    """Build each source in `changes` with its compiler, in one atomic write."""
+    if not changes:
+        return
     found = file_compilers(root, version)
-    found.pop(source, None)
-    if compiler.removeprefix("DS/") != default.removeprefix("DS/"):
-        found[source] = compiler.removeprefix("DS/")
-    path = compilers_file(root, version)
-    tmp = path.with_suffix(".tmp")  # a build reading it meanwhile sees the old map or the new one, never half
-    tmp.write_text(json.dumps(dict(sorted(found.items())), indent=2) + "\n", encoding="utf-8")
-    replace_file(tmp, path)
-    mark_ninja_stale(root, path)
+    own = default.removeprefix("DS/")
+    for source, compiler in changes.items():
+        found.pop(source, None)
+        ver = compiler.removeprefix("DS/")
+        if ver != own:
+            found[source] = ver
+    _write_compilers(root, compilers_file(root, version), found)
 
 
 _DELINK_FILE = re.compile(r"^(\S+):[ \t]*$", re.M)
@@ -179,14 +189,12 @@ def set_own_compiler(root: Path, manifest: dict, compiler: str, sources: list[st
     found = file_compilers(root, version)
     has = {s: found.get(s, old.removeprefix("DS/")) for s in sources}
     path = compilers_file(root, version)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps({s: v for s, v in sorted(has.items()) if v != new}, indent=2) + "\n", encoding="utf-8")
-    replace_file(tmp, path)
+    _write_compilers(root, path, {s: v for s, v in has.items() if v != new})
     cfg = root / "tools" / "configure.py"
-    cfg.write_text(re.sub(r'^MWCC_VERSION = "[^"]*"', f'MWCC_VERSION = "{new}"', cfg.read_text(encoding="utf-8"),
-                          count=1, flags=re.M), encoding="utf-8")
+    write_whole(cfg, re.sub(r'^MWCC_VERSION = "[^"]*"', f'MWCC_VERSION = "{new}"', cfg.read_text(encoding="utf-8"),
+                            count=1, flags=re.M))
     mark_ninja_stale(root, path, cfg)
-    (root / ".decomp.wtf.json").write_text(json.dumps({**manifest, "compiler": compiler}, indent=2), encoding="utf-8")
+    write_whole(root / ".decomp.wtf.json", json.dumps({**manifest, "compiler": compiler}, indent=2))
     return [path.relative_to(root).as_posix(), "tools/configure.py", ".decomp.wtf.json"]
 
 

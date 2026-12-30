@@ -589,7 +589,7 @@ def test_forkengine_split_file_supports_renamed_text_sections(tmp_path):
         build_all=lambda: None,
         report=lambda: {"units": []},
     )
-    db = SimpleNamespace(execute=lambda *args: None)
+    db = SimpleNamespace(execute=lambda *args: SimpleNamespace(fetchone=lambda: {"config": "{}"}))
     net = SimpleNamespace(links={}, store=SimpleNamespace(all=lambda *args: rows, tx=lambda: nullcontext(db)),
                           _event=lambda *args: None)
     eng = ForkEngine.__new__(ForkEngine)
@@ -607,6 +607,60 @@ def test_forkengine_split_file_supports_renamed_text_sections(tmp_path):
     assert "fn_80005E60" in (tmp_path / "src" / "auto" / "text_80005E60.c").read_text(encoding="utf-8")
     assert "fn_80005E60" not in src_old.read_text(encoding="utf-8")
     assert 'Object(NonMatching, "auto/text_80005E60.c")' in (tmp_path / "configure.py").read_text(encoding="utf-8")
+
+
+def _section_flags(root) -> dict[str, list[str]]:
+    """{source file: its extra_cflags} once configure.py has run, with stand-ins for what dtk-template's defines."""
+    from types import SimpleNamespace
+
+    def Object(completed, name, **options):  # noqa: N802  dtk-template's name
+        return SimpleNamespace(name=name, options={"extra_cflags": [], **options})
+    env = {"Object": Object, "NonMatching": False, "Matching": True, "cflags_base": [], "Path": lambda *p: root.joinpath(*p),
+           "config": SimpleNamespace(version="GABC01", linker_version="GC/1.3.2")}
+    text = (root / "configure.py").read_text(encoding="utf-8")
+    exec(text, env)
+    return {o.name: o.options["extra_cflags"] for lib in env["config"].libs for o in lib["objects"]}
+
+
+def test_configure_builds_each_file_into_the_code_section_its_code_is_in(tmp_path):
+    """#377: CodeWarrior puts code in .text, so a file whose code dtk has in .text3 is told that section, whoever
+    lists the file and whatever else its entry says; a .text file beside it isn't."""
+    from decompnet.consoles.gc_wii.scratch import _libs_block, set_file_compiler, tell_code_sections
+
+    config = tmp_path / "config" / "GABC01"
+    config.mkdir(parents=True)
+    splits, conf = config / "splits.txt", tmp_path / "configure.py"
+    low, high, split = "auto/text_80005E40.c", "auto/text_80100000.c", "auto/text_80005E60.c"
+    text3 = ['-pragma "section code_type \\".text3\\""']
+    before = _libs_block("GC/1.3.2", [low, high])
+    conf.write_text(before, encoding="utf-8")
+
+    splits.write_text(f"Sections:\n\t.text       type:code\n\n{high}:\n\t.text       start:0x80100000 end:0x80100040\n",
+                      encoding="utf-8")
+    assert tell_code_sections(tmp_path, "GABC01") == []
+    assert conf.read_text(encoding="utf-8") == before  # one code section: nothing to say
+
+    splits.write_text("Sections:\n\t.text3      type:code align:32\n\t.text       type:code align:32\n\n"
+                      f"{high}:\n\t.text       start:0x80100000 end:0x80100040\n\n"
+                      f"{low}:\n\t.text3      start:0x80005E40 end:0x80005E80\n\t.data       start:0x80200000 end:0x80200010\n",
+                      encoding="utf-8")
+    assert tell_code_sections(tmp_path, "GABC01") == [".text3"]
+    assert _section_flags(tmp_path) == {low: text3, high: []}
+    once = conf.read_text(encoding="utf-8")
+    assert tell_code_sections(tmp_path, "GABC01") == [] and conf.read_text(encoding="utf-8") == once
+
+    # a file added later, as split_file and start_files write one, and a compiler of its own
+    sp = dtksplits.Splits.parse(splits.read_text(encoding="utf-8"))
+    sp.files.append(dtksplits.FileSplit(split, {".text3": (0x80005E60, 0x80005E80)}))
+    splits.write_text(sp.render(), encoding="utf-8")
+    conf.write_text(dtksplits.add_objects(once, "main", [split]), encoding="utf-8")
+    set_file_compiler(tmp_path, "src", f"src/{low}", "GC/1.2.5", "GC/1.3.2")
+    assert _section_flags(tmp_path) == {low: text3, high: [], split: text3}
+
+    # code in both: one flag can't say it, so the file stays as it is
+    splits.write_text(splits.read_text(encoding="utf-8").replace(
+        f"{split}:\n", f"{split}:\n\t.text       start:0x80100040 end:0x80100080\n"), encoding="utf-8")
+    assert _section_flags(tmp_path)[split] == []
 
 
 def test_a_cyclic_link_order_has_dtk_say_which_sections_disagree(tmp_path, monkeypatch):

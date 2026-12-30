@@ -8,9 +8,10 @@ validated before its files or database state are changed.
 
 Change detection guarantee: a non-forced check compares the manifest's and the three folders' stats and may skip an
 in-place file edit until the one-second autosave; a forced check (judging, tools, routes, saves, the autosave) compares
-every file's name, size and mtime, so an editor's in-place write (which leaves its directory's mtime alone) is seen
-before code is judged or a write is acknowledged. A file hash in the baseline is always compared for every file a
-sync is about to write or remove.
+every file's name, size and mtime, and re-hashes any tracked file whose mtime fell in the sync's clock tick until that
+tick passes (#478), so an editor's in-place write (which leaves its directory's mtime alone, and in the same tick can
+keep its file's size and mtime too) is seen before code is judged or a write is acknowledged. A file hash in the
+baseline is always compared for every file a sync is about to write or remove.
 """
 
 from __future__ import annotations
@@ -38,6 +39,39 @@ CHECK_SECONDS = 0.25  # a non-forced check of an unchanged folder is this rare p
 # claimed a function anew. A user's action or a compile (forced) always tries again: a compiler installed meanwhile.
 RETRY_FAILED_SECONDS = 60
 PARTIAL_FUNCTIONS = 256  # more changed functions than this: one full query beats this many per-name lookups
+# A file whose mtime fell in the sync's clock tick can be edited in place to the same size in that same tick without
+# changing its stat (#478). Sub-second filesystems (NTFS's 15.6 ms tick, Linux's coarse kernel clock, exFAT's 10 ms)
+# need only a short margin; whole-second mtimes come from 1 s (HFS+, ext3) or 2 s (FAT32) clocks.
+ONE_SECOND_NS = 1_000_000_000
+TWO_SECOND_NS = 2_000_000_000
+
+
+def _subsecond_tick_ns() -> int:
+    coarse = getattr(time, "CLOCK_REALTIME_COARSE", None)
+    if coarse is not None:
+        try:
+            return max(10_000_000, int(time.clock_getres(coarse) * ONE_SECOND_NS) * 2)
+        except OSError:
+            pass
+    return 20_000_000
+
+
+SUBSECOND_TICK_NS = _subsecond_tick_ns()
+
+
+def _tick_ns(mtime_ns: int) -> int:
+    if mtime_ns % TWO_SECOND_NS == 0:
+        return TWO_SECOND_NS
+    if mtime_ns % ONE_SECOND_NS == 0:
+        return ONE_SECOND_NS
+    return SUBSECOND_TICK_NS
+
+
+def _tracked(name: str) -> bool:
+    """Paths `_read` reads: only these belong to the baseline and can hide a same-tick edit."""
+    return (name == saves.MANIFEST
+            or (name.startswith(("src/", "best/")) and name.endswith(".c"))
+            or (name.startswith("include/") and name.endswith(".h")))
 
 
 def _hash(text: str | None) -> str | None:
@@ -100,6 +134,14 @@ class _Dirty:
     metadata: bool = False
 
 
+@dataclass(frozen=True)
+class _RacyFile:
+    """A tracked file whose mtime fell in a sync's clock tick and is re-hashed until that tick passes (#478)."""
+    mtime_ns: int
+    digest: str | None
+    seen_mono: float
+
+
 class _FolderChanged(Exception):
     """The folder moved while a sync was applying its contribution; its transaction must roll back."""
 
@@ -142,7 +184,7 @@ def _repair(net, pid: int, folder: Path, disk: dict[str, str], report) -> dict[s
         layout = {saves._source_file(entry["name"]) for entry in entries
                   if isinstance(entry, dict) and isinstance(entry.get("size"), int) and entry["size"] > 0}
         empty_files = {saves._source_file(entry["name"]) for entry in entries
-                       if isinstance(entry, dict) and entry.get("size") == 0 and isinstance(entry.get("name"), str)}
+                       if _no_bytes(entry) and isinstance(entry.get("name"), str)}
     except (ValueError, TypeError, KeyError, AttributeError):
         return disk
     if not isinstance(entries, list) or not entries:
@@ -173,6 +215,11 @@ def _repair(net, pid: int, folder: Path, disk: dict[str, str], report) -> dict[s
 
 # #158: spimdisasm names a piece that starts at a jump target by its label, `.L80129B10`, and the app saves it so.
 NAME = re.compile(r"[A-Za-z_]\w*|\.L[0-9A-F]+")
+
+
+def _no_bytes(entry) -> bool:
+    """Whether a layout entry's size is 0 (#297). JSON's false equals 0 too, but it's a mistake that check_layout refuses."""
+    return isinstance(entry, dict) and type(entry.get("size")) is int and entry["size"] == 0
 
 
 def check_layout(entries: list, *, room: bool = False) -> dict[str, dict]:
@@ -221,7 +268,7 @@ def _manifest(files: dict[str, str], cfg: dict, known_names=()) -> dict:
         # #297: an older split could save an entry with no bytes. A save writes none now, but a project already saved
         # with one must still open: leave it out here (and its source files below), and say which, instead of
         # refusing the whole folder.
-        empty = [f for f in entries if isinstance(f, dict) and f.get("size") == 0]
+        empty = [f for f in entries if _no_bytes(f)]
         if empty:
             shown = ", ".join(str(f.get("name")) for f in empty[:8]) + (", ..." if len(empty) > 8 else "")
             log.warning("progress layout: leaving out %d function(s) with no bytes (size 0): %s", len(empty), shown)
@@ -249,8 +296,8 @@ def _manifest(files: dict[str, str], cfg: dict, known_names=()) -> dict:
                     or any(key in item and not isinstance(item[key], str) for key in ("asm_code", "asm_twin"))
                     or "not_c" in item and (not isinstance(item["not_c"], dict)
                         or any(not isinstance(value, dict)
-                               or not all(isinstance(value.get(field), str if field != "t" else (int, float))
-                                          for field in ("model", "why", "t"))
+                               or not all(isinstance(value.get(field), str) for field in ("model", "why"))
+                               or type(value.get("t")) not in (int, float)
                                for value in item["not_c"].values()))):
                 raise ValueError(f"set_aside entry {item.get('name')!r} is malformed")
         if "" not in (manifest.get("headers") or {}):
@@ -410,7 +457,9 @@ class Progress:
         self.errors: dict[str, str] = {}
         self.signatures: dict[str, tuple] = {}  # slug -> every file's stat after the last acknowledged sync
         self.stamps: dict[str, tuple] = {}  # slug -> the cheap directory/manifest stat a non-forced check compares
-        self.published: dict[str, set[str]] = {}  # slug -> the files a sync just wrote or removed
+        self.racy: dict[str, dict[str, _RacyFile]] = {}  # slug -> tracked files still in a sync's clock tick (#478)
+        self.published: dict[str, tuple[set[str], set[str]]] = {}  # slug -> (touched, written) from the last sync
+        self.observed: dict[str, tuple[int, float, dict[str, str]]] = {}  # slug -> (read_ns, mono, digests) from _read
         self.baselines: dict[int, _Baseline | None] = {}
         self.states: dict[int, _State | None] = {}
         self.sync_changes: dict[str, int] = {}  # kept for restore, which drops every in-memory trace of a project
@@ -505,6 +554,65 @@ class Progress:
                 return False
             if _hash(text) != baseline.disk.files.get(name):
                 return False
+        return True
+
+    @staticmethod
+    def _racy_files(signature: tuple, digests: dict[str, str], checked_ns: int, seen_mono: float,
+                    names: set[str] | None = None) -> dict[str, _RacyFile]:
+        """Tracked files in `signature` whose mtime is still within one clock tick of `checked_ns` (#478)."""
+        racy: dict[str, _RacyFile] = {}
+        for item in signature:
+            if len(item) != 4:
+                continue
+            name, mtime_ns, _, mode = item
+            if (names is not None and name not in names) or not _tracked(name) or not stat.S_ISREG(mode):
+                continue
+            if mtime_ns >= checked_ns - _tick_ns(mtime_ns):
+                racy[name] = _RacyFile(mtime_ns, digests.get(name), seen_mono)
+        return racy
+
+    def _racy_after_touched(self, slug: str, signature: tuple, touched: set[str], written: set[str],
+                            digests: dict[str, str], verify_ns: int, seen_mono: float) -> dict[str, _RacyFile]:
+        """Files still racy after an incremental sync or pull: untouched racy entries that still exist, plus any
+        touched file whose mtime is within a tick of the sync or of what it just wrote (#478)."""
+        by_name = {item[0]: item for item in signature if len(item) == 4}
+        racy: dict[str, _RacyFile] = {}
+        for name, entry in (self.racy.get(slug) or {}).items():
+            if name not in touched and name in by_name:
+                racy[name] = _RacyFile(by_name[name][1], digests.get(name), entry.seen_mono)
+        written_mtimes = [by_name[name][1] for name in written
+                          if name in by_name and _tracked(name) and stat.S_ISREG(by_name[name][3])]
+        cutoff_ns = min(verify_ns, max(written_mtimes)) if written_mtimes else verify_ns
+        racy.update(self._racy_files(signature, digests, cutoff_ns, seen_mono, names=touched))
+        return racy
+
+    def _racy_clean(self, slug: str, folder: Path) -> bool:
+        """Whether every tracked file whose mtime fell in a sync's clock tick still holds the bytes recorded for it.
+
+        Drops entries once the clock has moved past their tick so later forced syncs do no reads at all (#478)."""
+        entries = self.racy.get(slug)
+        if not entries:
+            return True
+        now_ns = time.time_ns()
+        now_mono = time.monotonic()
+        still_racy: dict[str, _RacyFile] = {}
+        for name, entry in entries.items():
+            path = folder / name
+            try:
+                if path.is_symlink() or not path.is_file():
+                    return False
+                text = path.read_text(encoding="utf-8")
+            except (OSError, UnicodeError):
+                return False
+            if _hash(text) != entry.digest:
+                return False
+            tick = _tick_ns(entry.mtime_ns)
+            if entry.mtime_ns >= now_ns - tick or (now_mono - entry.seen_mono) * ONE_SECOND_NS < tick:
+                still_racy[name] = entry
+        if still_racy:
+            self.racy[slug] = still_racy
+        else:
+            self.racy.pop(slug, None)
         return True
 
     def _state(self, project_id: int) -> _State | None:
@@ -661,8 +769,8 @@ class Progress:
             self.baselines.pop(project_id, None)
             self.states.pop(project_id, None)
             for cache in (self.disk, self.projected, self.checked, self.results, self.revisions,
-                          self.signatures, self.stamps, self.published, self.sync_changes, self.errors, self.blocked,
-                          self.failed, self.used):
+                          self.signatures, self.stamps, self.racy, self.published, self.observed, self.sync_changes,
+                          self.errors, self.blocked, self.failed, self.used):
                 cache.pop(slug, None)
 
     @contextmanager
@@ -686,6 +794,9 @@ class Progress:
                 saves._remember_revision(self.net, slug, json.loads(rendered[saves.MANIFEST]))
                 self._remember(project_id, _read(folder), rendered,
                                _config_key(proj, self.net.cfg(proj)), dirty.token, dirty_tokens)
+                self.signatures.pop(slug, None)
+                self.stamps.pop(slug, None)
+                self.racy.pop(slug, None)
                 self.revisions[slug] = self.revisions.get(slug, 0) + 1
             finally:
                 self.local.busy = False
@@ -766,11 +877,12 @@ class Progress:
                             return False
                         if force:
                             signature = self._signature(folder)
-                            if signature == self.signatures.get(slug):
+                            if signature == self.signatures.get(slug) and self._racy_clean(slug, folder):
                                 self.checked[slug] = time.monotonic()
                                 self.stamps[slug] = self._stamp(folder)
                                 return False
                 cached_signature = self.signatures.get(slug)
+                self.observed.pop(slug, None)
                 result = self._sync(slug, logger)
                 self.checked[slug] = time.monotonic()
                 self.sync_changes[slug] = self.net.store.conn.total_changes
@@ -779,24 +891,46 @@ class Progress:
                     # After a real write, make sure the folder is exactly what this sync rendered and wrote. An edit
                     # that arrived meanwhile must not be acknowledged (and so missed forever) by the cache.
                     signature = self._signature(folder)
-                    touched = self.published.pop(slug, None)
+                    published = self.published.pop(slug, None)
+                    observed = self.observed.pop(slug, None)
                     acknowledged = True
+                    racy: dict[str, _RacyFile] = {}
                     if result:
                         baseline = self._baseline(proj["id"])
-                        if cached_signature is not None and touched is not None:
+                        if cached_signature is not None and published is not None:
+                            touched, written = published
                             expected = self._expected_signature(folder, cached_signature, touched)
+                            verify_ns = time.time_ns()
+                            verify_mono = time.monotonic()
                             acknowledged = (expected == signature
                                             and self._touched_acknowledged(folder, touched, baseline))
+                            if acknowledged:
+                                racy = self._racy_after_touched(slug, signature, touched, written, baseline.disk.files,
+                                                                verify_ns, verify_mono)
                         else:
+                            verify_ns = time.time_ns()
+                            verify_mono = time.monotonic()
                             acknowledged = (baseline is not None
                                             and _Snapshot.of(_read(folder)).files == baseline.disk.files)
+                            if acknowledged:
+                                racy = self._racy_files(signature, baseline.disk.files, verify_ns, verify_mono)
+                    elif observed is not None:
+                        read_ns, read_mono, digests = observed
+                        racy = self._racy_files(signature, digests, read_ns, read_mono)
+                    elif cached_signature == signature:
+                        racy = dict(self.racy.get(slug) or {})
                     stable = signature == self._signature(folder)
                     if acknowledged and stable:
                         self.signatures[slug] = signature
                         self.stamps[slug] = self._stamp(folder)
+                        if racy:
+                            self.racy[slug] = racy
+                        else:
+                            self.racy.pop(slug, None)
                     else:
                         self.signatures.pop(slug, None)
                         self.stamps.pop(slug, None)
+                        self.racy.pop(slug, None)
                 if not self.blocked.get(slug):
                     self.errors.pop(slug, None)
                 self.failed.pop(slug, None)
@@ -815,6 +949,8 @@ class Progress:
                 self._failed(slug)
                 raise
             finally:
+                self.published.pop(slug, None)
+                self.observed.pop(slug, None)
                 self.local.busy = False
 
     def _failed(self, slug: str) -> None:
@@ -846,7 +982,8 @@ class Progress:
             saves._remember_revision(net, slug, json.loads(changes[saves.MANIFEST]))
         disk = _read(folder)
         proj = net._project(slug)
-        self.published[slug] = set(changes) | set(removed)
+        written = set(changes) | set(removed)
+        self.published[slug] = (written, written)
         self._remember(proj["id"], disk, rendered, _config_key(proj, net.cfg(proj)),
                        dirty.token, dirty_tokens)
         return bool(changes or removed)
@@ -901,7 +1038,8 @@ class Progress:
             return None
         if saves.MANIFEST in changes:
             saves._remember_revision(net, slug, json.loads(changes[saves.MANIFEST]))
-        self.published[slug] = set(changes) | set(removed)
+        written = set(changes) | set(removed)
+        self.published[slug] = (written, written)
         self._remember_changes(pid, {**changes, **removed}, files[saves.MANIFEST], config_key,
                                dirty.token, dirty_tokens)
         return bool(changes or removed)
@@ -926,22 +1064,28 @@ class Progress:
         config_changed = state is not None and (state.config_key is None or config_key != state.config_key)
         baseline = self._baseline(pid)
         signature = self._signature(folder)
-        if baseline is not None and self.signatures.get(slug) == signature:
+        if baseline is not None and self.signatures.get(slug) == signature and self._racy_clean(slug, folder):
             if not db_changed and not config_changed:
                 return False
             result = self._publish_changes(slug, proj, folder, baseline, dirty, config_key)
             if result is not None:
                 return result
+        read_ns = time.time_ns()
+        read_mono = time.monotonic()
         disk = _read(folder)
         snapshot = _Snapshot.of(disk)
+        self.observed[slug] = (read_ns, read_mono, snapshot.files)
         if baseline is not None and snapshot.files == baseline.disk.files:
             if not db_changed and not config_changed:
                 return False
             result = self._publish_changes(slug, proj, folder, baseline, dirty, config_key)
             if result is not None:
                 return result
+            read_ns = time.time_ns()
+            read_mono = time.monotonic()
             disk = _read(folder)
             snapshot = _Snapshot.of(disk)
+            self.observed[slug] = (read_ns, read_mono, snapshot.files)
         before = baseline.disk if baseline is not None else None
         if saves.MANIFEST not in disk and (before is not None or cfg.get("progress_folder")
                                            or disk or (folder / ".git").exists()):
@@ -956,7 +1100,7 @@ class Progress:
                 raw_layout = json.loads(disk[saves.MANIFEST]).get("layout") or []
             except (ValueError, TypeError, AttributeError):
                 raw_layout = []  # _manifest below says what's wrong with it
-            had_empty = any(isinstance(entry, dict) and entry.get("size") == 0 for entry in raw_layout)
+            had_empty = any(map(_no_bytes, raw_layout))
             manifest = _manifest(disk, cfg, known_names)
             if had_empty:
                 # #297: the merge below starts from the folder's manifest; write the filtered one there too, or the
@@ -1135,7 +1279,8 @@ class Progress:
             except _FolderChanged:
                 return False
             self.revisions[slug] = self.revisions.get(slug, 0) + 1
-            self.published[slug] = set(pending) | set(removed)
+            written = set(pending) | set(removed)
+            self.published[slug] = (written | changed, written)
             disk = _read(folder)
             known_names = {row["name"] for row in net.store.all(
                 "SELECT name FROM functions WHERE project_id=?", pid)}

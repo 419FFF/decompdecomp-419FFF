@@ -1,0 +1,956 @@
+{
+  "schema_version": 1,
+  "consoles": [
+    {
+      "id": "n64",
+      "name": "Nintendo 64",
+      "short": "N64",
+      "aliases": [],
+      "status": "recommended",
+      "arch": "mips",
+      "mode": "rom",
+      "judge": "link and compare",
+      "layout": "splat",
+      "image_ext": ".z64",
+      "import_note": "",
+      "features": [
+        "boundaries",
+        "classes",
+        "compiler_map",
+        "export",
+        "structs"
+      ],
+      "compilers": [
+        {
+          "id": "gcc-2.7.2-kmc",
+          "name": "KMC GCC 2.7.2",
+          "built": "many third-party N64 games",
+          "target": ""
+        },
+        {
+          "id": "ido-7.1",
+          "name": "IDO 7.1",
+          "built": "most later first-party N64 games",
+          "target": ""
+        },
+        {
+          "id": "ido-5.3",
+          "name": "IDO 5.3",
+          "built": "early N64 games (1996-97)",
+          "target": ""
+        }
+      ]
+    },
+    {
+      "id": "il2cpp",
+      "name": "Unity IL2CPP",
+      "short": "IL2CPP",
+      "aliases": [],
+      "status": "beta",
+      "arch": "x86",
+      "mode": "project",
+      "judge": "objdiff",
+      "layout": "il2cpp",
+      "image_ext": "",
+      "import_note": "",
+      "features": [
+        "classes",
+        "structs"
+      ],
+      "compilers": [
+        {
+          "id": "MSVC",
+          "name": "Visual C++ (the version the game was built with)",
+          "built": "IL2CPP games",
+          "target": ""
+        }
+      ]
+    },
+    {
+      "id": "xbox360",
+      "name": "Xbox 360",
+      "short": "Xbox 360",
+      "aliases": [],
+      "status": "beta",
+      "arch": "ppc",
+      "mode": "project",
+      "judge": "objdiff",
+      "layout": "jeff",
+      "image_ext": "",
+      "import_note": "",
+      "features": [],
+      "compilers": [
+        {
+          "id": "X360/16.00.11886.00",
+          "name": "Visual C++ 16.00.11886 for Xbox 360",
+          "built": "games from 2010 on",
+          "target": ""
+        },
+        {
+          "id": "X360/14.00.2110",
+          "name": "Visual C++ 14.00.2110 for Xbox 360",
+          "built": "earlier games",
+          "target": ""
+        }
+      ]
+    },
+    {
+      "id": "xbox",
+      "name": "Xbox",
+      "short": "Xbox",
+      "aliases": [],
+      "status": "beta",
+      "arch": "x86",
+      "mode": "project",
+      "judge": "objdiff",
+      "layout": "Ghidra + objdiff",
+      "image_ext": "",
+      "import_note": "",
+      "features": [
+        "classes",
+        "rebuild_check",
+        "structs"
+      ],
+      "compilers": [
+        {
+          "id": "MSVC/7.1",
+          "name": "Visual C++ .NET 2003 (7.1)",
+          "built": "games made with the XDK from 2003 on",
+          "target": ""
+        },
+        {
+          "id": "MSVC/7.0",
+          "name": "Visual C++ .NET 2002 (7.0)",
+          "built": "games made with earlier XDKs",
+          "target": ""
+        }
+      ]
+    },
+    {
+      "id": "psp",
+      "name": "PlayStation Portable",
+      "short": "PSP",
+      "aliases": [],
+      "status": "beta",
+      "arch": "mips",
+      "mode": "rom",
+      "judge": "link and compare",
+      "layout": "splat",
+      "image_ext": ".bin",
+      "import_note": "",
+      "features": [
+        "boundaries",
+        "classes",
+        "compiler_map",
+        "export",
+        "structs"
+      ],
+      "compilers": [
+        {
+          "id": "psp-gcc-1.7.1",
+          "name": "PSP GCC 3.3.3 (SDK 1.7.1)",
+          "built": "PSP games built with the later SDKs' GCC (2005 on)",
+          "target": ""
+        },
+        {
+          "id": "psp-gcc-1.3.1",
+          "name": "PSP GCC 3.3.3 (SDK 1.3.1)",
+          "built": "launch-era PSP games built with the SDK's GCC (2004-2005)",
+          "target": ""
+        },
+        {
+          "id": "pspsnc-1.2.7503",
+          "name": "SNC 1.2 (SN Systems)",
+          "built": "PSP games built with SN Systems' ProDG (proprietary)",
+          "target": ""
+        },
+        {
+          "id": "mwccpsp-3.0.1-b219",
+          "name": "CodeWarrior PSP 3.0.1 b219",
+          "built": "PSP games built with CodeWarrior (2004-2006, proprietary)",
+          "target": ""
+        },
+        {
+          "id": "mwccpsp-3.0.1-b210",
+          "name": "CodeWarrior PSP 3.0.1 b210",
+          "built": "PSP games built with CodeWarrior (2004-2006, proprietary)",
+          "target": ""
+        },
+        {
+          "id": "mwccpsp-3.0.1-b205",
+          "name": "CodeWarrior PSP 3.0.1 b205",
+          "built": "PSP games built with CodeWarrior (2004-2006, proprietary)",
+          "target": ""
+        },
+        {
+          "id": "mwccpsp-3.0.1-b201",
+          "name": "CodeWarrior PSP 3.0.1 b201",
+          "built": "PSP games built with CodeWarrior (2004-2006, proprietary)",
+          "target": ""
+        },
+        {
+          "id": "mwccpsp-3.0.1-b192",
+          "name": "CodeWarrior PSP 3.0.1 b192",
+          "built": "PSP games built with CodeWarrior (2004-2006, proprietary)",
+          "target": ""
+        },
+        {
+          "id": "mwccpsp-3.0.1-b180",
+          "name": "CodeWarrior PSP 3.0.1 b180",
+          "built": "PSP games built with CodeWarrior (2004-2006, proprietary)",
+          "target": ""
+        },
+        {
+          "id": "mwccpsp-3.0.1-b151",
+          "name": "CodeWarrior PSP 3.0.1 b151",
+          "built": "PSP games built with CodeWarrior (2004-2006, proprietary)",
+          "target": ""
+        },
+        {
+          "id": "mwccpsp-3.0.1-b147",
+          "name": "CodeWarrior PSP 3.0.1 b147",
+          "built": "PSP games built with CodeWarrior (2004-2006, proprietary)",
+          "target": ""
+        },
+        {
+          "id": "mwccpsp-3.0.1-b139",
+          "name": "CodeWarrior PSP 3.0.1 b139",
+          "built": "PSP games built with CodeWarrior (2004-2006, proprietary)",
+          "target": ""
+        },
+        {
+          "id": "mwccpsp-3.0.1-b134",
+          "name": "CodeWarrior PSP 3.0.1 b134",
+          "built": "PSP games built with CodeWarrior (2004-2006, proprietary)",
+          "target": ""
+        },
+        {
+          "id": "mwccpsp-3.0.1-b121",
+          "name": "CodeWarrior PSP 3.0.1 b121",
+          "built": "PSP games built with CodeWarrior (2004-2006, proprietary)",
+          "target": ""
+        }
+      ]
+    },
+    {
+      "id": "ps",
+      "name": "PlayStation",
+      "short": "PS1",
+      "aliases": [
+        "psx"
+      ],
+      "status": "beta",
+      "arch": "mips",
+      "mode": "rom",
+      "judge": "link and compare",
+      "layout": "splat",
+      "image_ext": ".exe",
+      "import_note": "",
+      "features": [
+        "boundaries",
+        "classes",
+        "compiler_map",
+        "export",
+        "structs"
+      ],
+      "compilers": [
+        {
+          "id": "gcc-2.7.2-psx",
+          "name": "GCC 2.7.2 (PSY-Q 4.0-4.1)",
+          "built": "most PlayStation games (1996-1998)",
+          "target": ""
+        },
+        {
+          "id": "gcc-2.6.3-psx",
+          "name": "GCC 2.6.3 (early PSY-Q)",
+          "built": "early PlayStation games (1995-1996)",
+          "target": ""
+        },
+        {
+          "id": "gcc-2.5.7-psx",
+          "name": "GCC 2.5.7",
+          "built": "early PlayStation games (1995)",
+          "target": ""
+        },
+        {
+          "id": "gcc-2.6.0-psx",
+          "name": "GCC 2.6.0 (PSY-Q 3.3-3.5)",
+          "built": "early PlayStation games (1995-1996)",
+          "target": ""
+        },
+        {
+          "id": "gcc-2.7.2-cdk-psx",
+          "name": "GCC 2.7.2 CDK (PSY-Q 4.1)",
+          "built": "games that mixed the CDK with PSY-Q 4.3 (1997)",
+          "target": ""
+        },
+        {
+          "id": "gcc-2.8.0-psx",
+          "name": "GCC 2.8.0 (PSY-Q 4.3)",
+          "built": "PlayStation games of 1997-1998",
+          "target": ""
+        },
+        {
+          "id": "gcc-2.8.1-psx",
+          "name": "GCC 2.8.1 (PSY-Q 4.4)",
+          "built": "PlayStation games of 1998-1999",
+          "target": ""
+        },
+        {
+          "id": "gcc-2.91.66-psx",
+          "name": "EGCS 2.91.66 (PSY-Q 4.5)",
+          "built": "late PlayStation games (1999)",
+          "target": ""
+        },
+        {
+          "id": "gcc-2.95.2-psx",
+          "name": "GCC 2.95.2 (PSY-Q 4.6)",
+          "built": "late PlayStation games (1999-2000)",
+          "target": ""
+        }
+      ]
+    },
+    {
+      "id": "ps3",
+      "name": "PlayStation 3",
+      "short": "PS3",
+      "aliases": [],
+      "status": "beta",
+      "arch": "ppc64",
+      "mode": "rom",
+      "judge": "link and compare",
+      "layout": "descriptor + prologues",
+      "image_ext": ".elf",
+      "import_note": "",
+      "features": [
+        "boundaries"
+      ],
+      "compilers": [
+        {
+          "id": "ps3dev-gcc",
+          "name": "PS3 GCC (ps3dev)",
+          "built": "homebrew and the demo game (the free PPU GCC; not the period compiler retail games used)",
+          "target": ""
+        }
+      ]
+    },
+    {
+      "id": "ps2",
+      "name": "PlayStation 2",
+      "short": "PS2",
+      "aliases": [],
+      "status": "beta",
+      "arch": "mips",
+      "mode": "rom",
+      "judge": "link and compare",
+      "layout": "splat",
+      "image_ext": ".bin",
+      "import_note": "",
+      "features": [
+        "boundaries",
+        "classes",
+        "compiler_map",
+        "export",
+        "structs"
+      ],
+      "compilers": [
+        {
+          "id": "ee-gcc-2.96",
+          "name": "EE-GCC 2.96",
+          "built": "PlayStation 2 games (Sony's EE GCC)",
+          "target": ""
+        },
+        {
+          "id": "ee-gcc-2.9-991111",
+          "name": "EE-GCC 2.9",
+          "built": "launch-era PlayStation 2 games (the first SDK's GCC)",
+          "target": ""
+        },
+        {
+          "id": "ee-gcc-2.95.2",
+          "name": "EE-GCC 2.95.2 (SN)",
+          "built": "PlayStation 2 games built with SN Systems' ProDG",
+          "target": ""
+        },
+        {
+          "id": "ee-gcc-2.95.3-114",
+          "name": "EE-GCC 2.95.3 (SN 114)",
+          "built": "PlayStation 2 games built with SN Systems' ProDG 2.95.3 before its build 136 (the code saves $ra with sq)",
+          "target": ""
+        },
+        {
+          "id": "ee-gcc-2.95.3",
+          "name": "EE-GCC 2.95.3 (SN 136)",
+          "built": "later PlayStation 2 games built with SN Systems' ProDG",
+          "target": ""
+        },
+        {
+          "id": "ee-gcc-3.2",
+          "name": "EE-GCC 3.2",
+          "built": "late PlayStation 2 games (2003-2005)",
+          "target": ""
+        },
+        {
+          "id": "mwcps2-2.3.3",
+          "name": "CodeWarrior PS2 2.3.3",
+          "built": "PlayStation 2 games built with CodeWarrior (2000-2001, proprietary)",
+          "target": ""
+        },
+        {
+          "id": "mwcps2-3.0.1",
+          "name": "CodeWarrior PS2 3.0.1",
+          "built": "PlayStation 2 games built with CodeWarrior (2002-2005, proprietary)",
+          "target": ""
+        }
+      ]
+    },
+    {
+      "id": "ps4",
+      "name": "PlayStation 4",
+      "short": "PS4",
+      "aliases": [
+        "orbis"
+      ],
+      "status": "beta",
+      "arch": "x86_64",
+      "mode": "project",
+      "judge": "objdiff",
+      "layout": "Ghidra + objdiff",
+      "image_ext": "",
+      "import_note": "PS4 uses the free, pinned Clang 5.0.2 compiler. Install it in Compilers & tools before importing. No proprietary compiler is needed.",
+      "features": [],
+      "compilers": [
+        {
+          "id": "clang-5.0.2",
+          "name": "Clang 5.0.2 (Orbis era)",
+          "built": "PS4-era x86-64 programs; verify the compiler for each game",
+          "target": ""
+        }
+      ]
+    },
+    {
+      "id": "gba",
+      "name": "Game Boy Advance",
+      "short": "GBA",
+      "aliases": [],
+      "status": "beta",
+      "arch": "arm",
+      "mode": "rom",
+      "judge": "link and compare",
+      "layout": "luvdis",
+      "image_ext": ".gba",
+      "import_note": "",
+      "features": [
+        "boundaries",
+        "export"
+      ],
+      "compilers": [
+        {
+          "id": "agbcc",
+          "name": "agbcc",
+          "built": "most Game Boy Advance games (pret's rebuild of GCC 2.95)",
+          "target": ""
+        },
+        {
+          "id": "old_agbcc",
+          "name": "old_agbcc",
+          "built": "some early Game Boy Advance games, and the SDK's sound engine",
+          "target": ""
+        }
+      ]
+    },
+    {
+      "id": "gc",
+      "name": "GameCube",
+      "short": "GameCube",
+      "aliases": [],
+      "status": "beta",
+      "arch": "ppc",
+      "mode": "project",
+      "judge": "objdiff",
+      "layout": "dtk-template",
+      "image_ext": "",
+      "import_note": "",
+      "features": [
+        "rebuild_check"
+      ],
+      "compilers": [
+        {
+          "id": "GC/1.0",
+          "name": "CodeWarrior GC/1.0",
+          "built": "",
+          "target": ""
+        },
+        {
+          "id": "GC/1.1",
+          "name": "CodeWarrior GC/1.1",
+          "built": "",
+          "target": ""
+        },
+        {
+          "id": "GC/1.1p1",
+          "name": "CodeWarrior GC/1.1p1",
+          "built": "",
+          "target": ""
+        },
+        {
+          "id": "GC/1.2.5",
+          "name": "CodeWarrior GC/1.2.5",
+          "built": "",
+          "target": ""
+        },
+        {
+          "id": "GC/1.2.5n",
+          "name": "CodeWarrior GC/1.2.5n",
+          "built": "",
+          "target": ""
+        },
+        {
+          "id": "GC/1.3",
+          "name": "CodeWarrior GC/1.3",
+          "built": "",
+          "target": ""
+        },
+        {
+          "id": "GC/1.3.2",
+          "name": "CodeWarrior GC/1.3.2",
+          "built": "",
+          "target": ""
+        },
+        {
+          "id": "GC/1.3.2r",
+          "name": "CodeWarrior GC/1.3.2r",
+          "built": "",
+          "target": ""
+        },
+        {
+          "id": "GC/2.0",
+          "name": "CodeWarrior GC/2.0",
+          "built": "",
+          "target": ""
+        },
+        {
+          "id": "GC/2.0p1",
+          "name": "CodeWarrior GC/2.0p1",
+          "built": "",
+          "target": ""
+        },
+        {
+          "id": "GC/2.5",
+          "name": "CodeWarrior GC/2.5",
+          "built": "",
+          "target": ""
+        },
+        {
+          "id": "GC/2.6",
+          "name": "CodeWarrior GC/2.6",
+          "built": "",
+          "target": ""
+        },
+        {
+          "id": "GC/2.7",
+          "name": "CodeWarrior GC/2.7",
+          "built": "",
+          "target": ""
+        },
+        {
+          "id": "GC/3.0a3",
+          "name": "CodeWarrior GC/3.0a3",
+          "built": "",
+          "target": ""
+        },
+        {
+          "id": "GC/3.0a3.2",
+          "name": "CodeWarrior GC/3.0a3.2",
+          "built": "",
+          "target": ""
+        },
+        {
+          "id": "GC/3.0a3.3",
+          "name": "CodeWarrior GC/3.0a3.3",
+          "built": "",
+          "target": ""
+        },
+        {
+          "id": "GC/3.0a3.4",
+          "name": "CodeWarrior GC/3.0a3.4",
+          "built": "",
+          "target": ""
+        },
+        {
+          "id": "GC/3.0a5",
+          "name": "CodeWarrior GC/3.0a5",
+          "built": "",
+          "target": ""
+        },
+        {
+          "id": "GC/3.0a5.2",
+          "name": "CodeWarrior GC/3.0a5.2",
+          "built": "",
+          "target": ""
+        }
+      ]
+    },
+    {
+      "id": "wii",
+      "name": "Wii",
+      "short": "Wii",
+      "aliases": [],
+      "status": "beta",
+      "arch": "ppc",
+      "mode": "project",
+      "judge": "objdiff",
+      "layout": "dtk-template",
+      "image_ext": "",
+      "import_note": "",
+      "features": [
+        "rebuild_check"
+      ],
+      "compilers": [
+        {
+          "id": "Wii/0x4201_127",
+          "name": "CodeWarrior Wii/0x4201_127",
+          "built": "",
+          "target": ""
+        },
+        {
+          "id": "Wii/1.0RC1",
+          "name": "CodeWarrior Wii/1.0RC1",
+          "built": "",
+          "target": ""
+        },
+        {
+          "id": "Wii/1.0a",
+          "name": "CodeWarrior Wii/1.0a",
+          "built": "",
+          "target": ""
+        },
+        {
+          "id": "Wii/1.0",
+          "name": "CodeWarrior Wii/1.0",
+          "built": "",
+          "target": ""
+        },
+        {
+          "id": "Wii/1.1",
+          "name": "CodeWarrior Wii/1.1",
+          "built": "",
+          "target": ""
+        },
+        {
+          "id": "Wii/1.3",
+          "name": "CodeWarrior Wii/1.3",
+          "built": "",
+          "target": ""
+        },
+        {
+          "id": "Wii/1.5",
+          "name": "CodeWarrior Wii/1.5",
+          "built": "",
+          "target": ""
+        },
+        {
+          "id": "Wii/1.6",
+          "name": "CodeWarrior Wii/1.6",
+          "built": "",
+          "target": ""
+        },
+        {
+          "id": "Wii/1.7",
+          "name": "CodeWarrior Wii/1.7",
+          "built": "",
+          "target": ""
+        }
+      ]
+    },
+    {
+      "id": "pc",
+      "name": "Windows PC",
+      "short": "PC",
+      "aliases": [
+        "win32"
+      ],
+      "status": "beta",
+      "arch": "x86",
+      "mode": "project",
+      "judge": "objdiff",
+      "layout": "Ghidra + objdiff",
+      "image_ext": "",
+      "import_note": "",
+      "features": [
+        "classes",
+        "rebuild_check",
+        "structs"
+      ],
+      "compilers": [
+        {
+          "id": "MSVC/6.0",
+          "name": "Visual C++ 6.0",
+          "built": "",
+          "target": "x86"
+        },
+        {
+          "id": "MSVC/7.0",
+          "name": "Visual C++ .NET 2002 (7.0)",
+          "built": "",
+          "target": "x86"
+        },
+        {
+          "id": "MSVC/7.1",
+          "name": "Visual C++ .NET 2003 (7.1)",
+          "built": "",
+          "target": "x86"
+        },
+        {
+          "id": "MSVC/8.0",
+          "name": "Visual C++ 2005 (8.0)",
+          "built": "",
+          "target": "x86"
+        },
+        {
+          "id": "MSVC/8.0SP1",
+          "name": "Visual C++ 2005 SP1 (8.0)",
+          "built": "",
+          "target": "x86"
+        },
+        {
+          "id": "MSVC/9.0",
+          "name": "Visual C++ 2008 (9.0)",
+          "built": "",
+          "target": "x86"
+        },
+        {
+          "id": "MSVC/9.0SP1",
+          "name": "Visual C++ 2008 SP1 (9.0)",
+          "built": "",
+          "target": "x86"
+        },
+        {
+          "id": "MSVC/10.0",
+          "name": "Visual C++ 2010 (10.0)",
+          "built": "",
+          "target": "x86"
+        },
+        {
+          "id": "MSVC/10.0SP1",
+          "name": "Visual C++ 2010 SP1 (10.0)",
+          "built": "",
+          "target": "x86"
+        },
+        {
+          "id": "MSVC/14.16",
+          "name": "Visual C++ 2017 (14.16)",
+          "built": "",
+          "target": "x86"
+        },
+        {
+          "id": "MSVC/14.16-x64",
+          "name": "Visual C++ 2017 (14.16, 64-bit)",
+          "built": "",
+          "target": "x64"
+        }
+      ]
+    },
+    {
+      "id": "nds",
+      "name": "Nintendo DS",
+      "short": "DS",
+      "aliases": [],
+      "status": "beta",
+      "arch": "arm",
+      "mode": "project",
+      "judge": "objdiff",
+      "layout": "ds-decomp",
+      "image_ext": "",
+      "import_note": "",
+      "features": [
+        "boundaries",
+        "rebuild_check"
+      ],
+      "compilers": [
+        {
+          "id": "DS/1.2/b56",
+          "name": "CodeWarrior for DS 1.2/b56",
+          "built": "",
+          "target": ""
+        },
+        {
+          "id": "DS/1.2/base",
+          "name": "CodeWarrior for DS 1.2/base",
+          "built": "",
+          "target": ""
+        },
+        {
+          "id": "DS/1.2/sp2",
+          "name": "CodeWarrior for DS 1.2/sp2",
+          "built": "",
+          "target": ""
+        },
+        {
+          "id": "DS/1.2/sp2p3",
+          "name": "CodeWarrior for DS 1.2/sp2p3",
+          "built": "",
+          "target": ""
+        },
+        {
+          "id": "DS/1.2/sp3",
+          "name": "CodeWarrior for DS 1.2/sp3",
+          "built": "",
+          "target": ""
+        },
+        {
+          "id": "DS/1.2/sp4",
+          "name": "CodeWarrior for DS 1.2/sp4",
+          "built": "",
+          "target": ""
+        },
+        {
+          "id": "DS/2.0/base",
+          "name": "CodeWarrior for DS 2.0/base",
+          "built": "",
+          "target": ""
+        },
+        {
+          "id": "DS/2.0/sp1",
+          "name": "CodeWarrior for DS 2.0/sp1",
+          "built": "",
+          "target": ""
+        },
+        {
+          "id": "DS/2.0/sp1p2",
+          "name": "CodeWarrior for DS 2.0/sp1p2",
+          "built": "",
+          "target": ""
+        },
+        {
+          "id": "DS/2.0/sp1p5",
+          "name": "CodeWarrior for DS 2.0/sp1p5",
+          "built": "",
+          "target": ""
+        },
+        {
+          "id": "DS/2.0/sp1p6",
+          "name": "CodeWarrior for DS 2.0/sp1p6",
+          "built": "",
+          "target": ""
+        },
+        {
+          "id": "DS/2.0/sp1p7",
+          "name": "CodeWarrior for DS 2.0/sp1p7",
+          "built": "",
+          "target": ""
+        },
+        {
+          "id": "DS/2.0/sp2",
+          "name": "CodeWarrior for DS 2.0/sp2",
+          "built": "",
+          "target": ""
+        },
+        {
+          "id": "DS/2.0/sp2p2",
+          "name": "CodeWarrior for DS 2.0/sp2p2",
+          "built": "",
+          "target": ""
+        },
+        {
+          "id": "DS/2.0/sp2p3",
+          "name": "CodeWarrior for DS 2.0/sp2p3",
+          "built": "",
+          "target": ""
+        },
+        {
+          "id": "DS/2.0/sp2p4",
+          "name": "CodeWarrior for DS 2.0/sp2p4",
+          "built": "",
+          "target": ""
+        },
+        {
+          "id": "DS/dsi/1.1",
+          "name": "CodeWarrior for DS dsi/1.1",
+          "built": "",
+          "target": ""
+        },
+        {
+          "id": "DS/dsi/1.1p1",
+          "name": "CodeWarrior for DS dsi/1.1p1",
+          "built": "",
+          "target": ""
+        },
+        {
+          "id": "DS/dsi/1.2",
+          "name": "CodeWarrior for DS dsi/1.2",
+          "built": "",
+          "target": ""
+        },
+        {
+          "id": "DS/dsi/1.2p1",
+          "name": "CodeWarrior for DS dsi/1.2p1",
+          "built": "",
+          "target": ""
+        },
+        {
+          "id": "DS/dsi/1.2p2",
+          "name": "CodeWarrior for DS dsi/1.2p2",
+          "built": "",
+          "target": ""
+        },
+        {
+          "id": "DS/dsi/1.3",
+          "name": "CodeWarrior for DS dsi/1.3",
+          "built": "",
+          "target": ""
+        },
+        {
+          "id": "DS/dsi/1.3p1",
+          "name": "CodeWarrior for DS dsi/1.3p1",
+          "built": "",
+          "target": ""
+        },
+        {
+          "id": "DS/dsi/1.6sp1",
+          "name": "CodeWarrior for DS dsi/1.6sp1",
+          "built": "",
+          "target": ""
+        },
+        {
+          "id": "DS/dsi/1.6sp2",
+          "name": "CodeWarrior for DS dsi/1.6sp2",
+          "built": "",
+          "target": ""
+        }
+      ]
+    },
+    {
+      "id": "3ds",
+      "name": "Nintendo 3DS",
+      "short": "3DS",
+      "aliases": [],
+      "status": "public",
+      "arch": "arm",
+      "mode": "",
+      "judge": "objdiff",
+      "layout": "",
+      "image_ext": "",
+      "import_note": "",
+      "features": [
+        "boundaries"
+      ],
+      "compilers": []
+    },
+    {
+      "id": "switch",
+      "name": "Switch",
+      "short": "Switch",
+      "aliases": [],
+      "status": "public",
+      "arch": "aarch64",
+      "mode": "",
+      "judge": "objdiff",
+      "layout": "",
+      "image_ext": "",
+      "import_note": "",
+      "features": [],
+      "compilers": []
+    }
+  ]
+}

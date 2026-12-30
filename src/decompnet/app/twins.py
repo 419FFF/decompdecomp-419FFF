@@ -35,10 +35,11 @@ log = logging.getLogger("decompdecomp")
 IDENT = re.compile(r"^[A-Za-z_]\w*$")
 _MACHINE = {"EM_PPC": ("ppc", "big"), "EM_PPC64": ("ppc64", "big"), "EM_MIPS": ("mips", None), "EM_ARM": ("arm", "little"),
             "EM_X86_64": ("x86_64", "little")}
-_CACHE_VERSION = 6  # of twins.json: 2 added why code is hand-written assembly, 3 ARM's BIOS call stubs, 4 ARM's
+_CACHE_VERSION = 7  # of twins.json: 2 added why code is hand-written assembly, 3 ARM's BIOS call stubs, 4 ARM's
 # system instructions, 5 COFF objects (PC) and the C names of their symbols,
-# 6 Thumb's padding nop no longer a read of r8
-STALE_R8 = "reads r8 before saving it"  # what arm.piece said of a Thumb function's padding nop, and set it aside for
+# 6 Thumb's padding nop no longer a read of r8, 7 padding or constants after a final call no longer the function's end
+# What arm.piece said, before 6 and 7, of whole functions that were set aside for it
+STALE = ("reads r8 before saving it", "never returns")
 # A twin's code that didn't match isn't tried again for this long while neither function's code changes (the
 # same source gives the same result): every agent start's pass would otherwise redo hundreds of compiles (Mario
 # Party 6: about 900, 15 minutes beside the agents). After a while it's tried again: a header can have changed.
@@ -448,16 +449,16 @@ class Twins:
         return n
 
     def _reopen_stale(self, proj, prints) -> int:
-        """Functions set aside only because arm.piece took a Thumb padding nop for a read of r8 (#455: 736 in one
-        project) are open again once the check, worked out anew (`prints`), gives no reason. The reason is the one saved
-        in the function's own meta (asm_code), which the cache's new version doesn't touch. One an agent or the user
+        """Functions set aside only because arm.piece misread the padding or constants at their end (STALE;
+        #455: 736 in one project) are open again once the check, worked out anew (`prints`), gives no reason. The reason
+        is the one saved in the function's own meta (asm_code), which the cache's new version doesn't touch. One an agent or the user
         set aside has another asm_code (it only quotes this one), and a library function's `set_aside` stays."""
         again = []
-        rows = self.net.store.all("SELECT id, meta FROM functions WHERE project_id=? AND status='asm' AND meta LIKE ?",
-                                  proj["id"], f"%{STALE_R8}%")
+        rows = self.net.store.all("SELECT id, meta FROM functions WHERE project_id=? AND status='asm' "
+                                  "AND (meta LIKE ? OR meta LIKE ?)", proj["id"], *(f"%{why}%" for why in STALE))
         for r in rows:
             meta = json.loads(r["meta"] or "{}")
-            if (str(meta.get("asm_code")).startswith(STALE_R8) and not meta.get("set_aside")
+            if (str(meta.get("asm_code")).startswith(STALE) and not meta.get("set_aside")
                     and r["id"] in prints and not prints[r["id"]].asm):
                 kept = {k: v for k, v in meta.items() if k not in ("asm_code", "asm_twin", "not_c")}
                 again.append((json.dumps(kept), r["id"]))
@@ -465,8 +466,8 @@ class Twins:
             with self.net.store.tx() as db:
                 db.executemany("UPDATE functions SET status='open', meta=? WHERE id=? AND status='asm'", again)
                 self.net._event(db, proj["id"], None, "analysis",
-                                f"{len(again)} function{'' if len(again) == 1 else 's'} reopened: set aside for "
-                                "reading r8, which Thumb's padding nop is not")
+                                f"{len(again)} function{'' if len(again) == 1 else 's'} reopened: the check that "
+                                "set them aside had misread the padding or constants at a function's end")
         return len(again)
 
     def _set_aside_rom_asm(self, proj) -> int:

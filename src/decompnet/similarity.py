@@ -36,13 +36,6 @@ def mnemonics(lines: list[str]) -> list[str]:
     return [l.split(None, 1)[0].lower() for l in lines if l.strip()]
 
 
-def _cosine(a: Counter, b: Counter) -> float:
-    dot = sum(v * b.get(k, 0) for k, v in a.items())
-    na = math.sqrt(sum(v * v for v in a.values()))
-    nb = math.sqrt(sum(v * v for v in b.values()))
-    return dot / (na * nb) if na and nb else 0.0
-
-
 def score(a: list[str], b: list[str]) -> float:
     """0..1, 1 = the same instruction sequence."""
     if not a or not b:
@@ -52,14 +45,27 @@ def score(a: list[str], b: list[str]) -> float:
 
 def rank(target: list[str], candidates: dict[str, list[str]], top: int = 5, floor: float = 0.6) -> list[tuple[str, float]]:
     """The `top` candidates most similar to `target`, best first, at least `floor` similar."""
-    if len(target) < 4:  # tiny functions all look alike
+    n_target = len(target)
+    if n_target < 4:  # tiny functions all look alike
         return []
     th = Counter(target)
+    na = math.sqrt(sum(v * v for v in th.values()))
+    th_get = th.get
+    inv_min_ratio = 1 / 0.6
     rough = []
     for name, ops in candidates.items():
-        if not ops or not (0.6 <= len(ops) / len(target) <= 1 / 0.6):
+        n_ops = len(ops)
+        if not n_ops or not (0.6 <= n_ops / n_target <= inv_min_ratio):
             continue
-        c = _cosine(th, Counter(ops))
+        bh = Counter(ops)
+        dot = 0
+        nb_sq = 0
+        for k, v in bh.items():
+            nb_sq += v * v
+            tv = th_get(k, 0)
+            if tv:
+                dot += v * tv
+        c = dot / (na * math.sqrt(nb_sq)) if dot else 0.0
         if c >= floor:
             rough.append((c, name))
     rough.sort(reverse=True)

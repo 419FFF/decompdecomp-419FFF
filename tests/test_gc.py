@@ -8,6 +8,7 @@ where the `mwcc` toolchain was installed with its license accepted.
 
 import json
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -212,10 +213,12 @@ def test_an_editors_save_during_a_real_build_is_kept(linked, monkeypatch, during
             at = before.index("u32 fn_")
             path.write_text(f"{before[:at]}#ifndef _WIN32\n{before[at:]}#endif\n")
             assert "_WIN32" in path.read_text()
+        net.forks.work(slug)  # (its copy is made first: a save during that is part of the project)
         net.forks._scores.clear()  # (so the file is built as it is first)
         theirs = target.read_text() + "\n/* typed in an editor */\n"
         if during in ("header undone", "header again"):  # the database has a match the tree doesn't: measured without it
-            net.store.conn.execute("UPDATE functions SET status='matched' WHERE id=?", (other["id"],))
+            with net.store.tx() as db:
+                db.execute("UPDATE functions SET status='matched' WHERE id=?", (other["id"],))
         owner, method, nth = {"baseline": (net.forks, "_build_unit", 1), "compile": (net.forks, "_build_unit", 2),
                               "question": (net.forks, "_build_unit", 3), "rebuild": (net.forks, "_build_unit", 4), "game": (ForkProject, "verify", 1),
                               "edit": (ForkProject, "verify", 1), "header baseline": (net.forks, "_build_all", 1),
@@ -224,7 +227,7 @@ def test_an_editors_save_during_a_real_build_is_kept(linked, monkeypatch, during
                               "header undone": (net.forks, "_build_all", 3),
                               "header again": (net.forks, "_build_all", 4)}[during]
         saved = _saves_during(monkeypatch, owner, method, target, theirs, lambda n: n == nth)
-        with pytest.raises(NetworkError, match=target.name + " doesn't have"):
+        with pytest.raises(NetworkError, match=target.name + " was changed in the project"):
             if during.startswith("header"):
                 net.forks.edit_file(agent, slug, "include/common.h", "", "#define NOT_THEIRS 1")
             elif during == "edit":
@@ -235,7 +238,8 @@ def test_an_editors_save_during_a_real_build_is_kept(linked, monkeypatch, during
         assert fp.git("rev-parse", "HEAD")[1] == head  # nothing was committed as the agent's
     finally:
         monkeypatch.undo()
-        net.store.conn.execute("UPDATE functions SET status=? WHERE id=?", (other_status, other["id"]))
+        with net.store.tx() as db:
+            db.execute("UPDATE functions SET status=? WHERE id=?", (other_status, other["id"]))
         fp.git("checkout", "--", "src", "include")
         assert path.read_text() == before and fp.verify()[0]
 
@@ -248,7 +252,7 @@ def test_an_editors_save_while_the_best_attempt_is_really_built_is_kept(linked, 
             db.execute("UPDATE functions SET status='open', best_source=? WHERE name=?",
                        (code.replace("{", "{ /* tidier */", 1), name))
         saved = _saves_during(monkeypatch, net.forks, "_build_unit", path, theirs)
-        assert "doesn't have" in net.forks.function_diff(slug, name, "best")["error"]
+        assert "error" not in net.forks.function_diff(slug, name, "best")  # built in the copy: their file isn't touched
         assert saved and path.read_text() == theirs
     finally:
         monkeypatch.undo()
@@ -256,3 +260,81 @@ def test_an_editors_save_while_the_best_attempt_is_really_built_is_kept(linked, 
             db.execute("UPDATE functions SET status='matched' WHERE name=?", (name,))
         path.write_text(before)
         assert fp.verify()[0]
+
+
+@pytest.fixture(scope="module")
+def two_sections(gc, tmp_path_factory):
+    """The demo with game.c's code in a code section of its own before .text, as one GameCube game has (#377: dtk
+    calls both .text, so the import renames the first .text1)."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("demo_gc_build", DEMO / "build.py")
+    demo_build = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(demo_build)
+    work = tmp_path_factory.mktemp("two")
+    build = work / "build"
+    shutil.copytree(DOL.parent, build)
+    mw = toolchains.require("mwcc") / "GC" / "1.3.2"
+    wibo = [str(toolchains.binary("wibo"))] if sys.platform != "win32" else []
+
+    def run(*argv):
+        subprocess.run([str(a) for a in argv], cwd=build, check=True, capture_output=True)
+    run(*wibo, mw / "mwcceppc.exe", *demo_build.CFLAGS, "-pragma", 'section code_type ".text1"', "-i", "src/game", "-c",
+        "src/game/game.c", "-o", "game.o")
+    lcf = build / "demo.lcf"
+    lcf.write_text(lcf.read_text().replace(".text ALIGN(0x20):{}", ".text1 ALIGN(0x20):{}\n        .text ALIGN(0x20):{}"))
+    run(*wibo, mw / "mwldeppc.exe", "-fp", "hardware", "-nodefaults", "-lcf", "demo.lcf", "-o", "two.elf",
+        *(f"{name}.o" for name in ("crt0", "ppcrt", "main", "libc", "game", *demo_build.ZLIB_UNITS)))
+    run(toolchains.binary("dtk"), "elf2dol", "two.elf", "main.dol")
+    net = RomNetwork(work / "app.db", work)
+    slug = net.import_rom(build / "main.dol", confirmed=True, log=lambda *_: None)
+    with open(build / "two.elf", "rb") as f:
+        return net, slug, {s.name: s["st_value"] for s in ELFFile(f).get_section_by_name(".symtab").iter_symbols()
+                           if s["st_info"]["type"] == "STT_FUNC"}
+
+
+def test_code_in_a_second_code_section_matches_and_links_where_it_was(two_sections):
+    """#377: a match in either section is still one after the whole project is measured, and a finished file is
+    linked at its own address. Then the project as a decompdecomp before made it: its matches in .text1 were
+    reopened by every measure, and on_start brings them back."""
+    net, slug, syms = two_sections
+    fp = net.forks.get(slug)[1]
+    version = fp.manifest["version"]
+    agent, _ = net.local_agent("gc-sections")
+    libc = ROOT / "projects" / "demo-rom" / "src" / "libc.c"
+    names = {}
+    for source, name in ((GAME, "clamp_s32"), (GAME, "checksum_save"), (libc, "memset")):
+        names[name] = f"fn_{syms[name]:08X}"
+        code = csource.get(source.read_text(), name).replace(name + "(", names[name] + "(", 1).replace("size_t", "u32")
+        res = net.attempt(agent, names[name], code, slug)
+        assert res["matched"], res["text"]
+
+    def statuses():
+        return {name: net._function(auto, slug)["status"] for name, auto in names.items()}
+    net.forks.check(slug, log=lambda *_: None, build=True)
+    assert set(statuses().values()) == {"matched"}, statuses()
+
+    at = syms["checksum_save"]
+    for start in (min(a for a in syms.values() if a > at), at):  # (what follows it first: then it's alone in its file)
+        old = net.forks.file_status(slug, f"fn_{start:08X}").splitlines()[0][3:]
+        assert net.forks.split_file(agent, slug, old, f"0x{start:X}").startswith("✅")
+    net.forks.link(slug, log=lambda *_: None)
+    assert fp.unit(net._function(names["checksum_save"], slug)["unit"]).complete and fp.verify()[0]
+    with open(fp.root / "build" / version / "main.elf", "rb") as f:
+        elf = ELFFile(f)
+        sym = elf.get_section_by_name(".symtab").get_symbol_by_name(names["checksum_save"])[0]
+        assert (sym["st_value"], elf.get_section(sym["st_shndx"]).name) == (at, ".text1")
+
+    from decompnet.consoles.gc_wii.scratch import CODE_SECTIONS
+
+    conf = fp.root / "configure.py"
+    text = conf.read_text()
+    assert CODE_SECTIONS.strip() in text
+    conf.write_text(text.replace(CODE_SECTIONS.rstrip("\n"), "").replace("Object(Matching", "Object(NonMatching"))
+    assert fp.git("commit", "-qam", "as made before")[0]
+    fp.update_manifest(analysis=1)
+    net.forks.check(slug, log=lambda *_: None, build=True)
+    assert statuses() == {"clamp_s32": "open", "checksum_save": "open", "memset": "matched"}
+    net.console(net.project_row(slug)).on_start(net, slug, log=lambda *_: None)
+    assert set(statuses().values()) == {"matched"} and fp.manifest["analysis"] == 2
+    assert CODE_SECTIONS.strip() in conf.read_text() and fp.verify()[0]

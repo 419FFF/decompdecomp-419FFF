@@ -423,7 +423,8 @@ class ImportMixin:
         library's "MW MIPS C Compiler" note, and its own code is EE-GCC 2.96's. Getters of 3-5 instructions count:
         m2c's drafts of bigger functions are GCC-style and CodeWarrior never matches them, but `return p->x;` is the
         same C for every compiler, and each fills the return's delay slot its own way. Functions in a range another
-        compiler builds aren't asked. Returns compiler -> matches."""
+        compiler builds aren't asked. A compiler the program itself names (compiler_why) isn't replaced while it can't
+        be tried too. Returns compiler -> matches."""
         from concurrent.futures import ThreadPoolExecutor
 
         from ...compiler import compile_source
@@ -434,6 +435,12 @@ class ImportMixin:
         current = cfg["compiler"]["toolchain"]
         tcs = [t for t in compilers if toolchains.installed(t) is not None
                and all(toolchains.installed(d) is not None for d in toolchains.get(t).requires)]
+        rom = cfg["rom"]
+        if current not in tcs and rom.get("compiler_why") and current == consoles.of(cfg).default_compiler(rom, ""):
+            # it would count 0 untested, and lose to a compiler that only makes the same small functions (#480)
+            log(f"{consoles.compiler_name(current)}, which the program names, stays the project's compiler: it isn't among "
+                "the compilers this test can try")
+            return {}
         rows = [r for r in self.store.all("SELECT * FROM functions WHERE project_id=? AND n_insns BETWEEN 3 AND 30 "
                                           "ORDER BY vram", proj["id"])
                 if compiler_for(cfg, r["vram"])["toolchain"] == current]

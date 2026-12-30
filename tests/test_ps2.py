@@ -131,7 +131,8 @@ def test_wrong_code_does_not_match(ps2):
     net.release(agent, fn["name"], "", slug)
 
 
-OTHER_COMPILERS = ["ee-gcc-2.9-991111", "ee-gcc-2.95.2", "ee-gcc-2.95.3", "ee-gcc-3.2", "mwcps2-2.3.3", "mwcps2-3.0.1"]
+OTHER_COMPILERS = ["ee-gcc-2.9-991111", "ee-gcc-2.95.2", "ee-gcc-2.95.3-114", "ee-gcc-2.95.3", "ee-gcc-3.2",
+                   "mwcps2-2.3.3", "mwcps2-3.0.1"]
 
 
 @pytest.mark.parametrize("toolchain", OTHER_COMPILERS)
@@ -153,8 +154,16 @@ def test_games_built_with_other_compilers_match(toolchain, tmp_path):
     _match_every_function(net, slug, build / "demoq_ps2.elf")
 
 
-@pytest.mark.parametrize("toolchain", ["ee-gcc-2.96", *OTHER_COMPILERS])
-def test_the_import_finds_the_compiler(toolchain, tmp_path):
+# (what built the demo, what the import names it). SN's 2.95.3 build 114 saves $ra with sq as its 2.95.2 does, and
+# the demo keeps no note: with nothing to choose between them on small functions, the project stays on the 2.95.2 the
+# saves named (one function of the demo's 104 is 114's own code)
+FOUND = [("ee-gcc-2.96", "ee-gcc-2.96"), ("ee-gcc-2.9-991111", "ee-gcc-2.9-991111"), ("ee-gcc-2.95.2", "ee-gcc-2.95.2"),
+         ("ee-gcc-2.95.3-114", "ee-gcc-2.95.2"), ("ee-gcc-2.95.3", "ee-gcc-2.95.3"), ("ee-gcc-3.2", "ee-gcc-3.2"),
+         ("mwcps2-2.3.3", "mwcps2-2.3.3"), ("mwcps2-3.0.1", "mwcps2-3.0.1")]
+
+
+@pytest.mark.parametrize("toolchain, found", FOUND, ids=[built for built, _ in FOUND])
+def test_the_import_finds_the_compiler(toolchain, found, tmp_path):
     """Not told which compiler built it, the import works it out: CodeWarrior and its version, and SN's 2.95.2, from
     the code's style; the other GCCs by compiling drafts of small functions with each."""
     if toolchains.installed(toolchain) is None or toolchains.installed("m2c") is None:
@@ -164,7 +173,25 @@ def test_the_import_finds_the_compiler(toolchain, tmp_path):
         subprocess.run([sys.executable, str(DEMO / "build.py"), toolchain], check=True)
     net = RomNetwork(tmp_path / "app.db", tmp_path)
     slug = net.import_rom(build / "SLUS_999.99", confirmed=True, log=lambda *_: None)
-    assert net.overview(slug)["compiler"]["toolchain"] == toolchain
+    assert net.overview(slug)["compiler"]["toolchain"] == found
+
+
+def test_the_compiler_test_tells_sn_2_95_3_builds_apart(tmp_path):
+    """#480: a project on the wrong build of SN's 2.95.3 (picked at import: nothing tests it then). With both
+    installed, "Install all" runs the compiler test again: the builds differ in every function that calls another
+    (114 saves $ra with sq, 136 with sd), and the drafts that match name the one that built the game."""
+    builds = ("ee-gcc-2.95.3-114", "ee-gcc-2.95.3")
+    if any(toolchains.installed(t) is None for t in (*builds, "m2c", "wibo")):
+        pytest.skip("needs ee-gcc-2.95.3-114, ee-gcc-2.95.3, m2c and wibo")
+    for built in ("ee-gcc-2.95.3-114", "ee-gcc-2.95.3"):
+        wrong = "ee-gcc-2.95.3" if built == "ee-gcc-2.95.3-114" else "ee-gcc-2.95.3-114"
+        build = DEMO / "build" / built
+        if not (build / "SLUS_999.99").exists():
+            subprocess.run([sys.executable, str(DEMO / "build.py"), built], check=True)
+        net = RomNetwork(tmp_path / f"{built}.db", tmp_path / built)
+        slug = net.import_rom(build / "SLUS_999.99", confirmed=True, log=lambda *_: None, toolchain=wrong)
+        counts = net.test_compilers(slug, ["ee-gcc-2.95.3-114", "ee-gcc-2.95.3"], log=lambda *_: None)
+        assert counts[built] > counts[wrong] and net.overview(slug)["compiler"]["toolchain"] == built
 
 
 def test_a_librarys_note_does_not_name_the_compiler(monkeypatch):

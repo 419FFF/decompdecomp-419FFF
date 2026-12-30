@@ -622,10 +622,12 @@ def test_sn_ee_gcc_compiles_in_a_folder_with_a_space(toolchain, tmp_path, no_tem
     assert codes[:2] == codes[2:]
 
 
-def test_wsl_and_the_linux_runner_keep_their_copy_and_the_system_temp_folder(tmp_path, monkeypatch, no_temp_vars):
-    """A chosen compile folder and the header cache are for compiles that run on the host: WSL and the Linux
-    runner work on a copy in their own file system, and keep the per-compile header copy as it was."""
-    temp = _system_temp(monkeypatch, tmp_path)
+def test_wsl_works_in_its_memory_and_the_linux_runner_in_the_chosen_folder(tmp_path, monkeypatch, no_temp_vars):
+    """The header cache is for compiles that run on the host: WSL compiles in its own /dev/shm, the Linux runner in
+    the chosen compile folder, and both keep the per-compile header copy as it was."""
+    memory = tmp_path / "wsl-dev-shm"
+    memory.mkdir()
+    monkeypatch.setattr(wsl, "shm", lambda: str(memory))
     chosen = _chosen(tmp_path, "ram")
     headers = tmp_path / "include"
     headers.mkdir()
@@ -646,11 +648,11 @@ def test_wsl_and_the_linux_runner_keep_their_copy_and_the_system_temp_folder(tmp
         assert result.ok and result.obj == b"ok"
     assert len(captured) == 2
     for work, argv, bind, tmp_env, has_context, has_util in captured:
-        assert argv[0].endswith("/include") and bind is None and tmp_env is False
+        assert argv[0].endswith("/include") and bind is None
         assert has_context and has_util  # the headers were copied into the work folder, as before
-        assert work.parent == temp  # not the chosen folder
+    assert [(work.parent, tmp_env) for work, _, _, tmp_env, *_ in captured] == [(memory, True), (chosen, False)]
+    assert captured[0][1][0] == wsl.path(captured[0][0]) + "/include"  # in place: no second copy in WSL
     assert list(chosen.iterdir()) == []  # no cache built on the host for them
-    assert wsl.stage_dir().startswith("/tmp/decompnet-")  # (what argv[0] was built from)
 
 
 def test_m2c_works_in_the_chosen_folder_and_falls_back_when_it_cannot(tmp_path, monkeypatch, caplog, no_temp_vars):

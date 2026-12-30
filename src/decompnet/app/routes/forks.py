@@ -4,20 +4,37 @@
 
 from __future__ import annotations
 
+import http.client
+import urllib.error
 import uuid
 from pathlib import Path
 
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
+from ... import consoles
 from ...network import NetworkError
-from ..support import MAX_DISC
+from .. import site_config
+from ..support import MAX_DISC, clean_meta, source_title
 from . import App
 
 
 def register(app: App) -> None:
     net, mcp, jobs, settings, guard = app.net, app.mcp, app.jobs, app.settings, app.guard
     body, call, fail, autopilot, with_project = app.body, app.call, app.fail, app.autopilot, app.with_project
+
+    @mcp.custom_route("/api/community-projects", methods=["GET"])
+    async def api_community_projects(request: Request) -> Response:
+        """Approved community decomp repositories from decompdecomp.xyz, fetched only when the user clicks Browse."""
+        if (bad := guard(request)):
+            return bad
+        if not site_config.projects_enabled():
+            return JSONResponse({"projects": [], "error": "Community projects lookup is disabled."})
+        try:
+            projects = await call(site_config.fetch_community_projects)
+            return JSONResponse({"projects": projects, "error": None})
+        except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError, ValueError) as e:
+            return JSONResponse({"projects": [], "error": f"Couldn't load community projects: {e}"})
 
     @mcp.custom_route("/api/fork/policy", methods=["POST"])
     async def api_fork_policy(request: Request) -> Response:
@@ -35,14 +52,19 @@ def register(app: App) -> None:
         if (bad := guard(request, write=True)):
             return bad
         data = await body(request)
+        repo = str(data.get("repo", ""))
+        name = str(data.get("name") or "")
+        platform = str(data.get("platform") or "")
+        title = name.strip() or source_title(repo, "Forking project")
+        platform_short = consoles.get(platform).short if platform else ""
+        meta = clean_meta(title, platform_short)
 
         def work(log):
-            slug = net.forks.clone(str(data.get("repo", "")), name=str(data.get("name") or ""),
-                                   platform=str(data.get("platform") or ""), version=data.get("version") or None, log=log)
+            slug = net.forks.clone(repo, name=name, platform=platform, version=data.get("version") or None, log=log)
             settings.data["last_project"] = slug
             settings.save()
             return {"slug": slug}
-        return JSONResponse({"job": jobs.start("fork", work)})
+        return JSONResponse({"job": jobs.start("fork", work, meta=meta)})
 
     def fork_of(slug: str):
         if not net.fork_slug(slug):

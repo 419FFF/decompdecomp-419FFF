@@ -186,10 +186,10 @@ def test_saved_progress_retry_preserves_fork_mode(tmp_path, monkeypatch):
                    ("project", "Project", str(tmp_path), json.dumps(config)))
 
     class Net:
-        def project_row(self, _slug):
+        def project_row(self, _slug, sync=True):
             return store.one("SELECT * FROM projects WHERE slug='project'")
 
-        def fork_slug(self, _slug):
+        def fork_slug(self, _slug, sync=True):
             return "fork"
 
     net = Net()
@@ -300,10 +300,10 @@ def test_saved_progress_for_another_room_stays_there(tmp_path):
                    (pid, "old-room", "http://old-host", "saved_fn", "match", "int saved_fn(void) {}", None, 0))
 
     class Net:
-        def project_row(self, _slug):
+        def project_row(self, _slug, sync=True):
             return store.one("SELECT * FROM projects WHERE slug='project'")
 
-        def fork_slug(self, _slug):
+        def fork_slug(self, _slug, sync=True):
             return None
 
     net = Net()
@@ -332,7 +332,7 @@ def test_link_refresh_keeps_saved_progress_only_in_the_same_room(monkeypatch):
         store = Store()
         links = {}
 
-        def _project(self, _slug):
+        def _project(self, _slug, sync=True):
             return {"id": 1, "config": json.dumps(config)}
 
     class StubLink:

@@ -17,6 +17,7 @@ from elftools.elf.elffile import ELFFile
 
 from decompnet import toolchains
 from decompnet.app.engine import RomNetwork
+from decompnet.consoles.psp import PSP
 from decompnet.forks import csource
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -35,8 +36,8 @@ DEMOS = {
 
 def _ready(platform: str) -> bool:
     _, _, tc, _ = DEMOS[platform]
-    return (toolchains.installed(tc) is not None and toolchains.installed("binutils-mips") is not None
-            and shutil.which("ld.lld") is not None)
+    needs = PSP.demo_tools if platform == "psp" else (tc, "binutils-mips")
+    return all(toolchains.installed(t) is not None for t in needs) and shutil.which("ld.lld") is not None
 
 
 # the demo's C that doesn't match on a platform as it is: PSP GCC schedules entity_spawn's call of entity_default_hp
@@ -88,7 +89,7 @@ def matched(platform: str, skip: tuple[str, ...] = ()) -> list[str]:
 @pytest.mark.parametrize("platform", ["n64", "ps2", "psp"])
 def test_export_rebuilds_the_game(tmp_path, platform):
     if not _ready(platform):
-        pytest.skip(f"needs the {platform} toolchain and binutils-mips")
+        pytest.skip(f"needs the {platform} demo's tools and ld.lld")
     net, slug = _decompile(tmp_path, platform)
     out = net.export_rom(slug, log=lambda *_: None)
     assert out["identical"], out["log"]
@@ -123,7 +124,7 @@ def test_branches_into_another_function_and_data_named_by_its_address_link(tmp_p
     data by its address (D_088EA738) where the symbol has another name. Neither linked. On the PSP demo: a function
     split between a branch and its target, and a match that names g_entities by its address."""
     if not _ready("psp"):
-        pytest.skip("needs the psp toolchain and binutils-mips")
+        pytest.skip("needs the psp demo's tools and ld.lld")
     net, slug = _decompile(tmp_path, "psp", skip=("count_alive_entities",))
     agent, _ = net.local_agent("agent")
     pid = net.project_row(slug)["id"]
@@ -532,3 +533,252 @@ def test_export_rom_falls_back_when_extra_functions_remain(tmp_path, monkeypatch
     assert out["matched"] == 0
     assert out["fallback"] == [("func_8000825C", "defines other functions too")]
     assert not (Path(out["path"]) / "src" / "main" / "func_8000825C.c").exists()
+
+
+def test_align_splat_boundaries_edge_cases():
+    """#420: advancing splat boundaries past DB functions handles list/dict subsegments, emptied subsegments,
+    top-level non-code segments, bss guards, overlays sharing VRAM, and clean no-ops."""
+    from decompnet.rom.export import _align_splat_boundaries
+
+    # 1. List-form subsegment (Demo Quest 64 shape) with bss preserved
+    cfg = {
+        "segments": [
+            {"name": "main", "type": "code", "start": 0x1060, "vram": 0x80000460, "subsegments": [
+                [0x1060, "c", "main"],
+                [0x8EB0, "data"],
+                {"type": "bss", "vram": 0x8000A9A0},
+            ]},
+            {"type": "bin", "start": 0xB5A0},
+            [0x200000],
+        ],
+    }
+    assert _align_splat_boundaries(cfg, [(0x8E98, 0x8EB4)]) is True
+    assert cfg["segments"][0]["subsegments"] == [
+        [0x1060, "c", "main"],
+        [0x8EB4, "data"],
+        {"type": "bss", "vram": 0x8000A9A0},
+    ]
+    # Re-running once aligned is a no-op
+    assert _align_splat_boundaries(cfg, [(0x8E98, 0x8EB4)]) is False
+
+    # 2. Dict-form subsegment with explicit vram, plus emptied intermediate subsegment cascading into the next
+    cfg2 = {
+        "segments": [
+            {"name": "main", "type": "code", "start": 0x0, "vram": 0x80000000, "subsegments": [
+                {"start": 0, "type": "c", "name": "main"},
+                {"start": 0x100, "type": "rodata", "vram": 0x80000100},
+                {"start": 0x102, "type": "data", "vram": 0x80000102},
+                {"start": "auto", "type": "bss", "vram": 0x80000200},
+            ]},
+            [0x200],
+        ],
+    }
+    assert _align_splat_boundaries(cfg2, [(0x0, 0x104)]) is True
+    assert cfg2["segments"][0]["subsegments"] == [
+        {"start": 0, "type": "c", "name": "main"},
+        {"start": 0x104, "type": "data", "vram": 0x80000104},
+        {"start": "auto", "type": "bss", "vram": 0x80000200},
+    ]
+
+    # 3. Emptied final data subsegment before segment end and bss is dropped
+    cfg3 = {
+        "segments": [
+            {"name": "main", "type": "code", "start": 0x1000, "vram": 0x80000000, "subsegments": [
+                [0x1000, "c", "main"],
+                [0x10FC, "data"],
+                {"type": "bss", "vram": 0x80000100},
+            ]},
+            {"type": "bin", "start": 0x1100},
+            [0x2000],
+        ],
+    }
+    assert _align_splat_boundaries(cfg3, [(0x10E0, 0x1100)]) is True
+    assert cfg3["segments"][0]["subsegments"] == [
+        [0x1000, "c", "main"],
+        {"type": "bss", "vram": 0x80000100},
+    ]
+
+    # 4. Top-level non-code segment right after a code segment advances, unless blocked by bss VRAM
+    cfg4 = {
+        "segments": [
+            {"name": "main", "type": "code", "start": 0x1000, "vram": 0x80000000, "subsegments": [
+                [0x1000, "c", "main"],
+            ]},
+            {"type": "bin", "start": 0x1100},
+            [0x2000],
+        ],
+    }
+    assert _align_splat_boundaries(cfg4, [(0x10E0, 0x1104)]) is True
+    assert cfg4["segments"][1] == {"type": "bin", "start": 0x1104}
+
+    cfg4_bss = {
+        "segments": [
+            {"name": "main", "type": "code", "start": 0x1000, "vram": 0x80000000, "subsegments": [
+                [0x1000, "c", "main"],
+                {"type": "bss", "vram": 0x80000100},
+            ]},
+            [0x1100, "pad"],
+            [0x2000],
+        ],
+    }
+    assert _align_splat_boundaries(cfg4_bss, [(0x10E0, 0x1104)]) is False
+    assert cfg4_bss["segments"][1] == [0x1100, "pad"]
+
+    # 5. Overlays sharing VRAM keep independent ROM boundaries
+    cfg5 = {
+        "segments": [
+            {"name": "ovl_a", "type": "code", "start": 0x10000, "vram": 0x80080000, "subsegments": [
+                [0x10000, "c", "ovl_a"],
+                [0x10100, "data"],
+            ]},
+            {"name": "ovl_b", "type": "code", "start": 0x20000, "vram": 0x80080000, "subsegments": [
+                [0x20000, "c", "ovl_b"],
+                [0x20100, "data"],
+            ]},
+            [0x30000],
+        ],
+    }
+    assert _align_splat_boundaries(cfg5, [(0x100E0, 0x10104), (0x200E0, 0x20100)]) is True
+    assert cfg5["segments"][0]["subsegments"][1] == [0x10104, "data"]
+    assert cfg5["segments"][1]["subsegments"][1] == [0x20100, "data"]
+
+
+def test_export_rom_aligns_delay_slot_boundary_and_linker_layout(tmp_path, monkeypatch):
+    """#420: on Demo Quest 64, splat's create_config places `[0x8EB0, data]` 4 bytes before the end of
+    `func_80008298` (whose delay slot at 0x8EB0 / 0x800082B0 was rescued at import). Exporting after splitting
+    `func_800007C4` and matching `func_80008298` must advance the exported splat.yaml to 0x8EB4 so splat emits the
+    full 0x1C-byte function and `8EB4.data.s`, with strictly non-overlapping offsets in `game.ld` (matched or asm)
+    and without emitting an inner `alabel` if `D_800082B0` was renamed."""
+    import importlib.util
+    from types import SimpleNamespace
+
+    import yaml
+
+    from decompnet.rom import export, match
+    from decompnet.rom.link import LinkResult
+
+    net = RomNetwork(tmp_path / "app.db", tmp_path)
+    slug = net.import_rom(DEMOS["n64"][0], confirmed=True, log=lambda *_: None)
+    agent, _ = net.local_agent("agent")
+    assert net.split_function(agent, slug, "func_800007C4", "0x800007D0", "clamp_s32").startswith("✅")
+    # Renaming the stale delay-slot data symbol must not make splat inject `alabel g_stale` into func_80008298.s
+    assert net.rename_symbol(agent, slug, "D_800082B0", "g_stale").startswith("✅")
+
+    exit_fn = net._function("func_800007C4", slug)
+    clamp_fn = net._function("clamp_s32", slug)
+    last_fn = net._function("func_80008298", slug)
+    assert last_fn["rom_offset"] == 0x8E98 and last_fn["size"] == 0x1C
+
+    matched_rows = [exit_fn, clamp_fn, last_fn]
+    with net.store.tx() as db:
+        for fn in matched_rows:
+            db.execute("UPDATE functions SET status='matched', matched_source=? WHERE id=?",
+                       (f"void {fn['name']}(void) {{}}\n", fn["id"]))
+
+    def fake_compile(proj, header, source, row):
+        return SimpleNamespace(ok=True, obj=_synthetic_rom_obj([(row["name"], row["target"])]), language="c", log="")
+
+    monkeypatch.setattr(net, "_compile", fake_compile)
+    monkeypatch.setattr(match, "link", lambda obj, name, target, syms, read: LinkResult(object(), True, [], {}))
+    real_run = subprocess.run
+
+    def fake_run(argv, *args, **kwargs):
+        if len(argv) >= 2 and argv[-1] == "build.py":
+            return SimpleNamespace(returncode=0, stdout="identical\n", stderr="")
+        return real_run(argv, *args, **kwargs)
+
+    monkeypatch.setattr(export.subprocess, "run", fake_run)
+    orig_yaml = sorted(Path(net._project(slug)["root"]).glob("*.yaml"))[0].read_text(encoding="utf-8")
+
+    out = net.export_rom(slug, log=lambda *_: None)
+    assert out["identical"] and out["matched"] == 3 and not out["fallback"], out
+    tree = Path(out["path"])
+
+    # Project's own splat.yaml is untouched; exported splat.yaml advanced [0x8EB0, data] -> [0x8EB4, data]
+    assert sorted(Path(net._project(slug)["root"]).glob("*.yaml"))[0].read_text(encoding="utf-8") == orig_yaml
+    exported_cfg = yaml.safe_load((tree / "splat.yaml").read_text(encoding="utf-8"))
+    assert exported_cfg["options"]["target_path"] == "baserom.z64"
+    main_seg = next(s for s in exported_cfg["segments"] if isinstance(s, dict) and s.get("name") == "main")
+    assert [0x8EB4, "data"] in main_seg["subsegments"]
+    assert [0x8EB0, "data"] not in main_seg["subsegments"]
+
+    # splat wrote the complete 7-instruction function (including its delay slot) and 8EB4.data.s without inner alabel
+    last_asm = (tree / "asm" / "nonmatchings" / "main" / "func_80008298.s").read_text(encoding="utf-8")
+    assert "8EB0 800082B0 27BD0018" in last_asm
+    assert "g_stale" not in last_asm
+    assert (tree / "asm" / "data" / "8EB4.data.s").exists()
+    assert not (tree / "asm" / "data" / "8EB0.data.s").exists()
+    build_json = json.loads((tree / "build.json").read_text(encoding="utf-8"))
+    assert build_json["symbols"].get("g_stale") == 0x800082B0
+
+    # Verify build.py's generated game.ld has strictly non-overlapping offsets in .main (matched AND unmatched)
+    spec = importlib.util.spec_from_file_location("exported_build_test", tree / "build.py")
+    build_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(build_mod)
+
+    c_sizes = {f"build/src/main/{fn['name']}.o": fn["size"] for fn in matched_rows}
+
+    def check_main_layout():
+        _, provides, placed = build_mod.objects()
+        ld_text = build_mod.linker_script(provides, placed, [])
+        main_block = re.search(r"\.main 0x80000460 : AT\(0x1060\) SUBALIGN\(4\)\n\s*\{(.*?)\n\s*\}", ld_text, re.S)
+        assert main_block is not None, ld_text
+        entries = re.findall(r"\. = 0x([0-9A-Fa-f]+);\s+(\S+)\(", main_block.group(1))
+        assert entries
+        run_ends: dict[str, int] = {}
+        for fn in build_mod.B["functions"]:
+            obj = provides[fn["name"]]
+            if obj.startswith("build/asm/runs/"):
+                end = build_mod.asm_end(fn)
+                assert end is not None
+                run_ends[obj] = max(run_ends.get(obj, 0), end)
+        prev_end = 0
+        for off_hex, obj in entries:
+            off = int(off_hex, 16)
+            assert off >= prev_end, f"backwards location counter: {obj} at 0x{off:X} after 0x{prev_end:X}"
+            if obj in c_sizes:
+                prev_end = off + c_sizes[obj]
+            elif obj in run_ends:
+                prev_end = run_ends[obj] - 0x80000460
+            else:
+                prev_end = off
+        assert any(obj == "build/asm/data/8EB4.data.o" and int(off_hex, 16) == 0x800082B4 - 0x80000460
+                   for off_hex, obj in entries)
+
+    check_main_layout()  # with func_80008298 matched in C
+    (tree / "src" / "main" / "func_80008298.c").unlink()
+    check_main_layout()  # with func_80008298 as assembly
+
+
+def test_export_rebuilds_with_matched_delay_slot_final_function(tmp_path):
+    """#420: matching Demo Quest 64's final function (`func_80008298` / `zcfree`, whose delay slot crossed splat's
+    guessed code/data boundary) alongside the `func_800007C4` split rebuilds the ROM byte for byte."""
+    if toolchains.installed("gcc-2.7.2-kmc") is None or toolchains.installed("binutils-mips") is None:
+        pytest.skip("needs gcc-2.7.2-kmc and binutils-mips")
+    net = RomNetwork(tmp_path / "app.db", tmp_path)
+    slug = net.import_rom(DEMOS["n64"][0], confirmed=True, log=lambda *_: None)
+    agent, _ = net.local_agent("agent")
+    assert net.split_function(agent, slug, "func_800007C4", "0x800007D0", "clamp_s32").startswith("✅")
+    exit_c = "void func_800007C4(s32 code) {\n    (void)code;\n    for (;;) {\n    }\n}\n"
+    zcfree_c = (
+        "extern void func_800006F8(void *ptr);\n\n"
+        "void func_80008298(void *opaque, void *ptr) {\n"
+        "    func_800006F8(ptr);\n"
+        "    if (opaque) {\n"
+        "        return;\n"
+        "    }\n"
+        "}\n"
+    )
+    assert net.attempt(agent, "func_800007C4", exit_c, slug)["matched"]
+    assert net.attempt(agent, "clamp_s32", csource.get((GAME / "game.c").read_text(), "clamp_s32"), slug)["matched"]
+    assert net.attempt(agent, "func_80008298", zcfree_c, slug)["matched"]
+
+    out = net.export_rom(slug, log=lambda *_: None)
+    assert out["identical"], out["log"]
+    assert out["matched"] == 3 and not out["fallback"], out
+    tree = Path(out["path"])
+    assert (tree / "src" / "main" / "func_80008298.c").exists()
+    for generated in ("asm", "assets", "build"):
+        shutil.rmtree(tree / generated, ignore_errors=True)
+    res = subprocess.run([sys.executable, "build.py"], cwd=tree, capture_output=True, text=True)
+    assert "identical" in res.stdout, res.stdout + res.stderr

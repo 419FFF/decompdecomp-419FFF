@@ -3,8 +3,9 @@ import tempfile
 
 import pytest
 
-# the apps the tests start never look for updates on the network (tests/test_updates.py checks that part offline)
+# the apps the tests start never look for updates or live site config on the network
 os.environ.setdefault("DECOMP_UPDATES", "off")
+os.environ.setdefault("DECOMP_SITE_CONFIG", "off")
 # nothing a test starts may reach the user's own app or projects: listing agents' models runs the agent CLIs
 # installed on this computer, and Antigravity's settings once started the user's real app through the old
 # `decomp mcp` bridge, with this test environment, while it was restarting into an update
@@ -32,9 +33,12 @@ def no_compile_dir_chosen(monkeypatch):
     monkeypatch.delenv("DECOMP_COMPILE_DIR", raising=False)
     yield
     from decompnet import compiler
+    from decompnet.app import site_config, updates
 
     compiler.configure_compile_dir("")
     compiler.remove_header_caches()
+    updates.configure_checking(None)
+    site_config.reset_cache()
 
 
 def pytest_sessionfinish(session, exitstatus):

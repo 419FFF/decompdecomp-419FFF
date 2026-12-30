@@ -20,7 +20,7 @@ def connection(monkeypatch):
     def make(handler, fork=False):
         client = httpx.Client(transport=httpx.MockTransport(handler))
         clients.append(client)
-        net = SimpleNamespace(project_row=lambda _: {"config": "{}"}, fork_slug=lambda _: fork)
+        net = SimpleNamespace(project_row=lambda _, sync: {"config": "{}"}, fork_slug=lambda _, sync: fork)
         link = collab.Link(net, "connection-test", "https://host.example", "room", "secret", "guest", client)
         links.append(link)
         return link

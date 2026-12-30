@@ -42,8 +42,10 @@ API_TRIM_FACTOR = 0.6
 API_TIMEOUT, API_CONNECT_TIMEOUT = 300, 15
 PROPS_TIMEOUT = 5  # asking a llama.cpp server its context
 MIN_CONTEXT = 2048
+MIN_WORK_TOKENS = 2048  # room left for the first claim before omitting up-front guides on tight contexts
 LOCAL_CONTEXT = 16384  # what a local server runs when it doesn't say (they often run small contexts)
 REMOTE_CONTEXT = 128000
+SESSION_START = "Begin your session."
 CHARS_PER_TOKEN = 3  # code and assembly run about 3 characters a token
 TOKENS_PER_MESSAGE = 4  # what a message costs beyond its text
 TRIM_ABOVE, TRIM_TO = 300, 240  # characters: an old message longer than this is cut to this
@@ -114,15 +116,26 @@ class Api(Agent):
             headers = {"Content-Type": "application/json"}
             if s.options.get("api_key"):
                 headers["Authorization"] = f"Bearer {s.options['api_key']}"
-        schema = api_tool_schemas(fork=bool(net.fork_slug(s.slug)), names=tools.project_tools(net, s.slug, agent))
-        messages = [{"role": "system", "content": manager.app_instructions(s)},
-                    {"role": "user", "content": manager.prompt(s)}]
+        task = "readable" if s.options.get("task") == "readable" else "work"
+        schema = api_tool_schemas(fork=bool(net.fork_slug(s.slug)),
+                                  names=tools.project_tools(net, s.slug, agent, task=task))
+        instructions = manager.app_instructions(s)
+        # Put the static prompt and up-front guides in `system` (with a short user kick-off) so fold() and fit()
+        # editing messages[2:] never invalidate the cached system prefix on Anthropic or OpenRouter.
+        system_text = "\n\n".join(part for part in (instructions, manager.prompt(s)) if part)
         count = int(s.options.get("per_session", PER_SESSION))
-        used_tool, start, done = False, len(messages), 0
+        used_tool, done = False, 0
         with httpx.Client(timeout=httpx.Timeout(API_TIMEOUT, connect=API_CONNECT_TIMEOUT)) as client:
             window = context_window(client, base, s.options)
             s.push("info", f"session {s.runs}: {model} via {base} ({window // 1000}K tokens of context)")
             budget = int(window * API_CONTEXT_SHARE) - _tokens(schema)  # room for the reply and the tools' definitions
+            if _tokens(system_text) > budget - MIN_WORK_TOKENS:
+                # Omit the embedded up-front guides on tight contexts (the helper can still call guide()), without
+                # ever truncating the core prompt, shared knowledge, user instructions or claim order.
+                system_text = "\n\n".join(part for part in (instructions, manager.prompt(s, guides=False)) if part)
+            messages = [{"role": "system", "content": system_text},
+                        {"role": "user", "content": SESSION_START}]
+            start = len(messages)
             for _step in range(int(s.options.get("max_steps", API_STEPS))):
                 if s.stop.is_set():
                     return True
@@ -312,16 +325,43 @@ def plural(n: int, word: str) -> str:
 
 def api_usage(usage: dict) -> dict:
     """An OpenAI-compatible reply's usage as `usage` items count it: its prompt tokens include those served from the
-    provider's cache (OpenAI: prompt_tokens_details.cached_tokens, DeepSeek: prompt_cache_hit_tokens). Anthropic's
+    provider's cache (OpenAI: prompt_tokens_details.cached_tokens, DeepSeek: prompt_cache_hit_tokens) and those
+    written to it (OpenRouter: prompt_tokens_details.cache_write_tokens). Anthropic's
     Messages API reports input, cache reads and cache writes apart (input_tokens...)."""
     if "input_tokens" in usage and "prompt_tokens" not in usage:
         return api_anthropic.usage(usage)
     details = usage.get("prompt_tokens_details") if isinstance(usage.get("prompt_tokens_details"), dict) else {}
     cached = number(details, "cached_tokens") or number(usage, "prompt_cache_hit_tokens")
+    written = number(details, "cache_write_tokens")
     prompt, output = number(usage, "prompt_tokens"), number(usage, "completion_tokens")
     if not (prompt or output):
         return {"tokens": number(usage, "total_tokens"), "turns": 1}
-    return {"input": max(0, prompt - cached), "cache_read": cached, "output": output, "turns": 1}
+    return {"input": max(0, prompt - cached - written), "cache_read": cached, "cache_write": written, "output": output,
+            "turns": 1}
+
+
+def _is_openrouter_anthropic(base: str, model: str) -> bool:
+    """OpenRouter's OpenAI-compatible route for Claude models needs explicit cache_control breakpoints (on the
+    system prompt and top-level for the growing conversation); without them, OpenRouter bills every turn uncached."""
+    host = re.sub(r"^\w+://", "", base.strip()).split("/", 1)[0].rsplit("@", 1)[-1].split(":", 1)[0].lower()
+    if host != "openrouter.ai" and not host.endswith(".openrouter.ai"):
+        return False
+    lower = model.lower()
+    return "claude" in lower or "anthropic/" in lower
+
+
+def _with_openrouter_cache(base: str, request: dict) -> dict:
+    """Add Anthropic's automatic top-level breakpoint and wrap the system prompt with an ephemeral cache breakpoint
+    when calling Claude via OpenRouter."""
+    if not _is_openrouter_anthropic(base, str(request.get("model") or "")):
+        return request
+    out = {**request, "cache_control": {"type": "ephemeral"}}
+    msgs = request.get("messages") or []
+    if msgs and msgs[0].get("role") == "system" and isinstance(msgs[0].get("content"), str) and msgs[0]["content"]:
+        cached = {**msgs[0], "content": [{"type": "text", "text": msgs[0]["content"],
+                                          "cache_control": {"type": "ephemeral"}}]}
+        out["messages"] = [cached, *msgs[1:]]
+    return out
 
 
 def _complete(client, base: str, headers: dict, request: dict, stop, native: bool = False) -> httpx.Response:
@@ -330,7 +370,7 @@ def _complete(client, base: str, headers: dict, request: dict, stop, native: boo
     reply; any other answer as it came). A thinking block the API refuses as bound to another conversation is stripped
     and the request sent once more (api_anthropic.strip_thinking)."""
     if not native:
-        return _post(client, f"{base}/chat/completions", headers, request, stop)
+        return _post(client, f"{base}/chat/completions", headers, _with_openrouter_cache(base, request), stop)
 
     def send(body):
         return _post(client, f"{base}/messages", headers, body, stop, lambda *a: _stream(*a, stop))
@@ -618,11 +658,13 @@ def api_tool_schemas(fork: bool = False, names: list[str] | None = None) -> list
                          new_name=st("new file path (optional)"), data=st("e.g. .rodata:0x88 .data:0x28 (optional)"))),
     }
     if fork:
-        defs["compile_and_diff"] = ("Write one complete function definition into its source file, build it and diff "
-                                    "with objdiff. 100% / score 0 = matched. One claim gets at most twice the "
-                                    "function's move-on number of compiles without a better score (in a row or not); "
-                                    "then it takes no more: release_function.",
-                                    s(function=st("function name", True), source=st("the function definition", True)))
+        defs["compile_and_diff"] = ("Write complete function definition(s) into their source file, build it and diff "
+                                    "with objdiff. 100% / score 0 = matched. Several functions (\"a, b, c\"): send "
+                                    "all their definitions in one source; each is judged on its own. One claim gets "
+                                    "at most twice the function's move-on number of compiles without a better score "
+                                    "(in a row or not); then it takes no more: release_function.",
+                                    s(function=st("function name, or several: a, b, c", True),
+                                      source=st("the complete function definition(s)", True)))
     names = set(tools.tool_names(fork) if names is None else names)
     return [{"type": "function", "function": {"name": n, "description": d, "parameters": p}}
             for n, (d, p) in defs.items() if n in names]

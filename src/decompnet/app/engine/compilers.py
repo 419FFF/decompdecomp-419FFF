@@ -7,10 +7,12 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import re
 import threading
 import time
 from bisect import bisect_left, bisect_right
+from concurrent.futures import ThreadPoolExecutor
 
 from ... import arch, compilermap, consoles, toolchains
 from ...network import Agent, NetworkError
@@ -32,6 +34,7 @@ FLAG_EXTRAS = {"gcc": ("-fno-strength-reduce", "-fno-schedule-insns"),
                "agbcc": ("-fno-strength-reduce", "-fprologue-bugfix"), "old_agbcc": ("-fno-strength-reduce",)}
 SMALL_DATA_SIZES = (0, 8)
 MAX_FLAG_VARIANTS = 12
+FLAG_SEARCH_WORKERS = 6  # bounded parallelism for independent flag-variant compiles
 FLAGS_SHOWN = 6
 
 
@@ -799,11 +802,17 @@ class CompilerMixin:
         source = source.strip() or self._source_of(fn)
         if not source:
             raise NetworkError(f"{fn['name']} has no attempt yet: pass the C as source")
-        results = []
-        for variant in variants:
-            ok, d, _ = self._judge_with(proj, fn, tc, variant, source)
-            if d is not None:
-                results.append((0 if ok else max(1, d.score), variant))
+        def judge(variant: list[str]):
+            return variant, self._judge_with(proj, fn, tc, variant, source)
+
+        workers = min(len(variants), max(1, os.cpu_count() or 2), FLAG_SEARCH_WORKERS)
+        if workers > 1:
+            # Independent flag compiles run side by side; pool.map keeps `variants` order so ties stay deterministic.
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                judged = list(pool.map(judge, variants))
+        else:
+            judged = [judge(variant) for variant in variants]
+        results = [(0 if ok else max(1, d.score), variant) for variant, (ok, d, _) in judged if d is not None]
         if not results:
             return f"{consoles.compiler_name(tc)}: the C doesn't compile with any of its flag variants"
         results.sort(key=lambda r: r[0])
@@ -921,11 +930,11 @@ class CompilerMixin:
             raise NetworkError("a fork builds with the project's own compilers and flags")
         proj = self._project(slug)
         tc = toolchains.get(toolchain)
-        cfg = json.loads(proj["config"])  # a copy of its own: changed below
-        before = cfg["compiler"]
-        cfg["compiler"] = {"toolchain": tc.id, "flags": flags or consoles.default_flags(cfg, tc.id),
-                           "timeout": 20}
         with self.store.tx() as db:
+            cfg = json.loads(db.execute("SELECT config FROM projects WHERE id=?", (proj["id"],)).fetchone()["config"])
+            before = cfg["compiler"]
+            cfg["compiler"] = {"toolchain": tc.id, "flags": flags or consoles.default_flags(cfg, tc.id),
+                               "timeout": 20}
             db.execute("UPDATE projects SET config=? WHERE id=?", (json.dumps(cfg), proj["id"]))
             db.execute("UPDATE functions SET seed=NULL WHERE project_id=? AND status='open'", (proj["id"],))
             self._event(db, proj["id"], None, "compiler", f"{tc.name} {' '.join(cfg['compiler']['flags'])}")

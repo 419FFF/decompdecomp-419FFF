@@ -52,6 +52,7 @@ class Compiler:
     built: str = ""  # which games it built, for Setup: "many third-party N64 games"
     guess: str = ""  # what read_game calls it when a program looks built by it ("KMC", "EEGCC-2.95.2")
     target: str = ""  # the processor its code is for, where a console's compilers differ ("x86", "x64"): Console.target
+    pack: str | None = None  # downloadable pack holding it ("" for a local/kit compiler; None for the console's first)
 
 
 class Console:
@@ -75,7 +76,7 @@ class Console:
         from .. import kits
 
         mine = {c.id for c in self.fixed_compilers}
-        return tuple(Compiler(c.version, c.name, "your own copy") for c in kits.compilers(self.kits)
+        return tuple(Compiler(c.version, c.name, "your own copy", pack="") for c in kits.compilers(self.kits)
                      if not c.like or c.like in mine)
 
     id = ""  # what project configs store as their platform ("n64")
@@ -550,6 +551,16 @@ class Console:
         that says so, relative to the project (to commit)."""
         raise RomError(f"{self.name} projects set their compilers in their own build")
 
+    def set_file_compilers(self, fp, changes: dict[str, str]) -> list[str]:
+        """Make the project build several source files with their compilers (`{source: compiler}`) in one write where
+        the console supports it; falls back to set_file_compiler one by one. Returns the relative paths changed."""
+        changed: list[str] = []
+        for source, compiler in changes.items():
+            rel = self.set_file_compiler(fp, source, compiler)
+            if rel not in changed:
+                changed.append(rel)
+        return changed
+
     def program_compilers(self, fp) -> list[tuple[str, int, str, bool]]:
         """What the game's program itself says built it, where its files each have a compiler: (one of `compilers`
         to build them with, how many of its files, in words, whether it's installed), most files first; [] where it
@@ -673,7 +684,7 @@ class Console:
                 "status": self.status, "arch": self.arch, "mode": self.mode, "judge": self.judge, "layout": self.layout,
                 "import_note": self.import_note, "import_error": self.import_error,
                 "features": sorted(self.features), "packs": [*(tool for tool, _ in self.packs), *self.kits],
-                "compilers": [{"id": c.id, "name": c.name, "built": c.built, "target": c.target}
+                "compilers": [{"id": c.id, "name": c.name, "built": c.built, "target": c.target, "pack": c.pack}
                               for c in self.compilers],
                 "installable": self.installable_compilers(),
                 "default_compiler": self.default_compiler({}, "") if self.mode else "",
@@ -740,6 +751,35 @@ def name(platform: str | None) -> str:
 def startable() -> list[Console]:
     """The consoles whose games start from the user's own copy."""
     return [c for c in CONSOLES if c.mode]
+
+
+def site_manifest() -> dict:
+    """Deterministic console catalog for site/consoles.json and decompdecomp.xyz GitHub sync.
+
+    Uses fixed built-in compilers only (never user-installed local kits) so the output is identical on every computer.
+    """
+    items = []
+    for c in CONSOLES:
+        built_in = getattr(c, "fixed_compilers", c.compilers)
+        items.append({
+            "id": c.id,
+            "name": c.name,
+            "short": c.short or c.name,
+            "aliases": list(c.aliases),
+            "status": c.status,
+            "arch": c.arch,
+            "mode": c.mode,
+            "judge": c.judge,
+            "layout": c.layout,
+            "image_ext": c.image_ext if c.mode == ROM else "",
+            "import_note": c.import_note,
+            "features": sorted(c.features),
+            "compilers": [
+                {"id": comp.id, "name": comp.name, "built": comp.built, "target": comp.target}
+                for comp in built_in
+            ],
+        })
+    return {"schema_version": 1, "consoles": items}
 
 
 def identify(file: bytes | Path) -> Console:

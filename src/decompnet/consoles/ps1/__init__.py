@@ -106,7 +106,12 @@ class PlayStation(Console):
         if loaded is not None:
             info["program"] = path.replace("\\", "/")
         picked = Picked(self.id, program, "game.exe", info, False)
-        main = (info["load"], info["load"] + info["size"] - exe.HEADER)
+        # trailing zeros at the end of a PS-X EXE can be alignment padding where an overlay loads; leave them out
+        # while keeping 4-byte alignment (and keeping the whole range if the body is all zeros)
+        body = program[exe.HEADER:]
+        used = len(body.rstrip(b"\0"))
+        used = min((used + 3) & ~3, len(body)) if used else len(body)
+        main = (info["load"], info["load"] + used)
         try:
             picked.overlays = overlays.find(image, boot, main, self.ram)
         except (RomError, struct.error, IndexError):  # an odd disc: the program alone still works
@@ -121,8 +126,12 @@ class PlayStation(Console):
     def add_code(self, config: Path, workdir: Path, image: str, picked: Picked, log=print) -> str:
         from ..ps2.overlays import add_to_config
 
-        _place_text(config, (workdir / image).read_bytes(), log)
-        return add_to_config(config, workdir, image, picked.overlays, log) if picked.overlays else image
+        program = (workdir / image).read_bytes()
+        _place_text(config, program, log)
+        if not picked.overlays:
+            return image
+        _trim_padding(config, program)
+        return add_to_config(config, workdir, image, picked.overlays, log)
 
     def find_gp(self, image: bytes, program: bytes, segments: list) -> int:
         from .exe import HEADER_FIELDS
@@ -173,6 +182,26 @@ def _place_text(config: Path, program: bytes, log=print) -> None:
         [lo, "c", "main"]] + ([[hi, "rodata", f"{hi:X}"]] if hi < end else [])
     config.write_text(yaml.safe_dump(cfg, sort_keys=False, default_flow_style=None), encoding="utf-8")
     log(f"the code is at {lo:#x}-{hi:#x} of the program ({(hi - lo) // 1024} KiB), not where splat guessed")
+
+
+def _trim_padding(config: Path, program: bytes) -> None:
+    """Cut `main` back before trailing zero padding when overlays are present: otherwise splat keeps that padding in
+    `main`'s range, where it overlaps an overlay loaded there and hides its jump tables as plain `D_...` labels."""
+    import yaml
+
+    from . import exe
+
+    cfg = yaml.safe_load(config.read_text(encoding="utf-8"))
+    segments = cfg.get("segments", [])
+    main = next((s for s in segments if isinstance(s, dict) and s.get("name") == "main"), None)
+    if main is None or not main.get("subsegments"):
+        return
+    used_end = exe.HEADER + ((len(program[exe.HEADER:].rstrip(b"\0")) + 15) & ~15)
+    if not main["start"] < used_end < len(program):
+        return
+    main["subsegments"] = [s for s in main["subsegments"] if s[0] < used_end]
+    segments.insert(segments.index(main) + 1, [used_end, "pad"])
+    config.write_text(yaml.safe_dump(cfg, sort_keys=False, default_flow_style=None), encoding="utf-8")
 
 
 PS1 = PlayStation()

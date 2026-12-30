@@ -3,8 +3,8 @@ a dtk-template project (decomp-toolkit splits the game) built with Metrowerks Co
 
 - scratch.py: a dtk-template project for the user's game, from a disc image (ISO, GCM, RVZ, WIA, WBFS, CISO, GCZ)
   or a program (DOL): the game's id, its modules (RELs), the first build that must rebuild it byte for byte. It also
-  reads and writes configure.py for each source file's own CodeWarrior version (issue #26), and sets the library
-  code decomp-toolkit's signatures name aside (dtklib).
+  reads and writes configure.py for each source file's own CodeWarrior version (issue #26) and code section
+  (issue #377), and sets the library code decomp-toolkit's signatures name aside (dtklib).
 - dtklib.py: the function names decomp-toolkit's signatures can give, and the library each is from.
 - guides/mwcc.md: what agents read about matching CodeWarrior's code.
 
@@ -59,10 +59,11 @@ class GameCube(Console):
     usual = "GC/1.3.2"  # what most of its games were built with: the default until the game says otherwise
     compiler_config = (".decomp.wtf.json", "configure.py", "config/**/*")  # Object(...) versions, splits.txt
     disc_kinds = ("gc", "packed")  # what scratch.disc_kind says its discs are (a compressed one can be either's)
-    # what a project's config holds, in its manifest's "analysis" (on_start brings one with less up), one step:
+    # what a project's config holds, in its manifest's "analysis" (on_start brings one with less up), step by step:
     # 1 (or none: every project made before it) the library code decomp-toolkit's signatures name, set aside
-    # (scratch.set_aside_library_functions), which its import writes with the project's first commit
-    ANALYSIS = 1
+    # (scratch.set_aside_library_functions), which its import writes with the project's first commit;
+    # 2 each file built into the code section its code is in (scratch.tell_code_sections)
+    ANALYSIS = 2
 
     def sniff(self, head: bytes, file) -> bool:
         from . import scratch
@@ -107,7 +108,9 @@ class GameCube(Console):
         is nothing the project's build reads, so there is no rebuild to check either: the file is written whatever
         state the project's build is in, committed, and its next sync sets the functions aside. A project that isn't
         ours (a public decomp forked by address), or one this step has reached (its manifest's "analysis"), gets
-        nothing; one whose first commit can't be read waits for the next start."""
+        nothing; one whose first commit can't be read waits for the next start.
+        Then a game with several code sections has each file built into its own (scratch.tell_code_sections), through
+        forkengine.reanalyse: the matches there that every measure reopened count again."""
         from . import scratch
 
         if not net.fork_slug(slug):
@@ -117,19 +120,30 @@ class GameCube(Console):
         if not _from_scratch(manifest) or (manifest.get("analysis") or 0) >= self.ANALYSIS:
             return
         version = manifest["version"]
-        imported = scratch.imported_functions(fp, version)
-        if imported is None:
-            return
-        aside = scratch.set_aside_library_functions(fp.root, version, imported)
-        if aside:
-            net.forks._commit_paths(net.project_row(slug), fp, [f"config/{version}/set_aside.json"],
-                                    f"Analyse the game again: set aside {aside} functions of library code "
-                                    "decomp-toolkit's signatures name\n\nBy decompdecomp.")
-            with net.store.tx() as db:
-                net._event(db, net.project_row(slug)["id"], None, "analysis",
-                           f"{aside} functions are library code decomp-toolkit's signatures know (Nintendo's SDK, "
-                           "MetroTRK, Metrowerks' runtime and MSL): set aside, out of the agents' way and the progress")
-        fp.update_manifest(analysis=self.ANALYSIS)
+        if not manifest.get("analysis"):
+            imported = scratch.imported_functions(fp, version)
+            if imported is None:
+                return
+            aside = scratch.set_aside_library_functions(fp.root, version, imported)
+            if aside:
+                net.forks._commit_paths(net.project_row(slug), fp, [f"config/{version}/set_aside.json"],
+                                        f"Analyse the game again: set aside {aside} functions of library code "
+                                        "decomp-toolkit's signatures name\n\nBy decompdecomp.")
+                with net.store.tx() as db:
+                    net._event(db, net.project_row(slug)["id"], None, "analysis",
+                               f"{aside} functions are library code decomp-toolkit's signatures know (Nintendo's SDK, "
+                               "MetroTRK, Metrowerks' runtime and MSL): set aside, out of the agents' way and the progress")
+            fp.update_manifest(analysis=1)
+
+        def sections(fp):
+            named = scratch.tell_code_sections(fp.root, version)
+            return (f"source files whose code is in {' or '.join(named)} build into that section now, so what matches "
+                    "there counts" if named else None)
+        again: list[str] = []
+        if net.forks.reanalyse(slug, sections, paths=("configure.py",), log=log, again=again):
+            net.bump_generation(net.project_row(slug)["id"])  # (earlier compiles of those files aren't repeats)
+        if not again:  # (else it's tried at the next start)
+            fp.update_manifest(analysis=self.ANALYSIS)
 
     def identity(self, path: Path) -> str | None:
         """The disc's main program (any disc format; a DOL on its own too): the same game in another disc format is
@@ -199,6 +213,20 @@ class GameCube(Console):
         own = scratch.configured_compiler(fp.root) or manifest.get("compiler") or self.usual
         scratch.set_file_compiler(fp.root, fp.src_dir(), source, compiler, own)
         return "configure.py"
+
+    def set_file_compilers(self, fp, changes: dict[str, str]) -> list[str]:
+        """Write several source files' CodeWarrior versions into configure.py in one atomic write."""
+        from ...forks.project import ForkError
+        from . import scratch
+
+        manifest = fp.manifest or {}
+        if not _from_scratch(manifest):
+            raise ForkError("this project's own build sets its compilers")
+        if not changes:
+            return []
+        own = scratch.configured_compiler(fp.root) or manifest.get("compiler") or self.usual
+        scratch.set_file_compilers(fp.root, fp.src_dir(), changes, own)
+        return ["configure.py"]
 
     def shared_inputs(self, fp, unit) -> tuple[set[str], object]:
         """dtk's symbols.txt and splits.txt: a unit has nothing from them but its target object."""

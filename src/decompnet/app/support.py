@@ -35,8 +35,41 @@ LOG_BYTES, LOG_BACKUPS = 5 << 20, 4
 TOOL_SAID_CHARS = 400  # the end of what a failed tool said, in its job's error
 DETAILS_CHARS, TRACE_CHARS = 6000, 4000  # what a failed job keeps of a tool's output and of the Python trace
 JOB_ID_CHARS = 12
+STEP_CHARS = 120  # latest log line shown under a running import in the sidebar
+META_TITLE_CHARS, META_PLATFORM_CHARS = 120, 16
+PROJECT_JOB_KINDS = ("import", "fork", "restore", "join")
+DEFAULT_JOB_TITLES = {
+    "import": "Importing game",
+    "fork": "Forking project",
+    "restore": "Saved project",
+    "join": "Team room",
+}
 MIN_CONTEXT_TOKENS = 2048  # an endpoint's context is at least this: the work prompt alone needs about that
 MAX_SESSIONS = 32  # helpers on one endpoint at once, at most
+
+
+def clean_meta(title: str = "", platform_short: str = "") -> dict[str, str]:
+    """Sanitize display metadata for a project-creating background job shown in the sidebar."""
+    out: dict[str, str] = {}
+    clean_title = " ".join(str(title or "").split())[:META_TITLE_CHARS]
+    clean_plat = " ".join(str(platform_short or "").split())[:META_PLATFORM_CHARS]
+    if clean_title:
+        out["title"] = clean_title
+    if clean_plat:
+        out["platform_short"] = clean_plat
+    return out
+
+
+def source_title(source: str, fallback: str) -> str:
+    """Short project label derived from a save folder path or repository URL."""
+    parts = [p for p in str(source or "").strip().replace("\\", "/").split("/") if p]
+    if not parts:
+        return fallback
+    # A saved project often points at `<project>/progress`: name it after its project folder instead.
+    tail = parts[-2] if parts[-1].lower() == "progress" and len(parts) >= 2 else parts[-1]
+    if tail.endswith(".git"):
+        tail = tail[:-4]
+    return tail or fallback
 
 
 def file_log(path: Path) -> logging.Logger:
@@ -104,16 +137,18 @@ class Jobs:
     def __init__(self, log_path: Path | None = None):
         self.jobs: dict[str, dict] = {}
         self.cancel_events: dict[str, threading.Event] = {}
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()  # reentrant: routes like projects.py hold jobs._lock across jobs.start()
         self.log_path = log_path
         self.logger = file_log(log_path) if log_path else logging.getLogger("decompdecomp")
 
-    def start(self, kind: str, fn) -> str:
+    def start(self, kind: str, fn, *, meta: dict | None = None) -> str:
         jid = uuid.uuid4().hex[:JOB_ID_CHARS]
         job = {"id": jid, "kind": kind, "state": "running", "log": [], "result": None, "error": None,
-               "progress": None, "t": time.time()}
-        cancel = self.cancel_events[jid] = threading.Event()
-        self.jobs[jid] = job
+               "progress": None, "t": time.time(), "meta": dict(meta) if meta else {}, "dismissed": False}
+        cancel = threading.Event()
+        with self._lock:
+            self.cancel_events[jid] = cancel
+            self.jobs[jid] = job
         logger = self.logger
         logger.info("job %s %s started", kind, jid)
 
@@ -124,7 +159,7 @@ class Jobs:
 
         def check_cancel() -> None:
             if cancel.is_set():
-                raise RuntimeError("opening the saved project was cancelled")
+                raise RuntimeError("Cancelled.")
 
         def progress(value: dict) -> None:
             check_cancel()
@@ -143,17 +178,22 @@ class Jobs:
                 logger.info("job %s %s done in %.0fs", kind, jid, time.time() - job["t"])
             except BaseException as e:  # noqa: BLE001  a job must end, whatever went wrong
                 if cancel.is_set():
-                    job["error"] = ("Deep Autopilot was stopped." if kind == AUTOPILOT
-                                    else "Opening the saved project was cancelled.")
-                    job["state"] = "cancelled"
+                    with self._lock:
+                        job["error"] = "Deep Autopilot was stopped." if kind == AUTOPILOT else "Cancelled."
+                        job["state"] = "cancelled"
                     logger.info("job %s %s cancelled", kind, jid)
                     return
+                trace = None
                 if getattr(e, "details", None):  # what the tool said, in full
-                    job["trace"] = str(e.details)[-DETAILS_CHARS:]
+                    trace = str(e.details)[-DETAILS_CHARS:]
                 elif not isinstance(e, (NetworkError, RomError, ValueError)):
-                    job["trace"] = traceback.format_exc()[-TRACE_CHARS:]
-                job["error"] = job_error(e, self.log_path)
-                job["state"] = "error"  # last: whoever sees the state sees the rest
+                    trace = traceback.format_exc()[-TRACE_CHARS:]
+                err = job_error(e, self.log_path)
+                with self._lock:
+                    if trace is not None:
+                        job["trace"] = trace
+                    job["error"] = err
+                    job["state"] = "error"  # last: whoever sees the state sees the rest
                 logger.error("job %s %s failed: %s\n%s", kind, jid, job["error"], traceback.format_exc())
                 if isinstance(e, (KeyboardInterrupt, SystemExit)):
                     raise
@@ -167,6 +207,44 @@ class Jobs:
                 return False
             self.cancel_events[jid].set()
             return True
+
+    def dismiss(self, jid: str) -> bool:
+        """Mark a non-running job as dismissed so a failed import leaves the sidebar once acknowledged."""
+        with self._lock:
+            job = self.jobs.get(jid)
+            if not job or job["state"] == "running":
+                return False
+            job["dismissed"] = True
+            return True
+
+    def pending_projects(self) -> list[dict]:
+        """Project-creating jobs currently running, or failed and not yet dismissed, newest first, for the sidebar."""
+        with self._lock:
+            items = [(job, job["state"], job.get("dismissed", False), job["error"], job["progress"],
+                      dict(job.get("meta") or {}), list(job["log"]))
+                     for job in self.jobs.values() if job["kind"] in PROJECT_JOB_KINDS]
+        out = []
+        for job, state, dismissed, error, progress, meta, lines in items:
+            if state != "running" and not (state == "error" and not dismissed):
+                continue
+            if state == "error":
+                step = " ".join(str(error or "Import failed").split())[:STEP_CHARS]
+            else:
+                last = next((line for line in reversed(lines) if line.strip()), "")
+                step = " ".join(last.split())[:STEP_CHARS] if last else "starting"
+            out.append({
+                "id": job["id"],
+                "kind": job["kind"],
+                "title": meta.get("title") or DEFAULT_JOB_TITLES.get(job["kind"], "Importing game"),
+                "platform_short": meta.get("platform_short") or "",
+                "state": state,
+                "step": step,
+                "error": error,
+                "started": job["t"],
+                "progress": dict(progress) if isinstance(progress, dict) else progress,
+            })
+        out.sort(key=lambda item: item["started"], reverse=True)
+        return out
 
 
 class Settings:

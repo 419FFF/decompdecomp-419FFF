@@ -165,8 +165,11 @@ def test_the_helper_loop_runs_through_the_messages_api(tmp_path, monkeypatch):
     assert api.API.run(manager, s, agent)
     assert [(path, key) for path, key, _ in seen] == [("/v1/messages", "sk-ant-test")] * 3
     last = seen[-1][2]
-    assert last["output_config"] == {"effort": "xhigh"} and last["system"][0]["text"] == "rules"
+    assert last["output_config"] == {"effort": "xhigh"}
+    assert last["system"] == [{"type": "text", "text": "rules\n\nmatch a function",
+                               "cache_control": {"type": "ephemeral"}}]
     turns = last["messages"]
+    assert turns[0] == {"role": "user", "content": [{"type": "text", "text": api.SESSION_START}]}
     assert [t["role"] for t in turns] == ["user", "assistant", "user", "assistant", "user"]
     assert turns[1]["content"][0] == {"type": "thinking", "thinking": "step 1", "signature": "sig1"}
     assert turns[4]["content"] == [{"type": "tool_result", "tool_use_id": "toolu_2", "content": "measured facts"}]
@@ -329,3 +332,59 @@ def test_an_answer_that_is_no_message_names_the_messages_address(tmp_path, monke
             ok, s = run_loop(home, m, [page])
         assert ok is False and "https://api.anthropic.com/v1/messages answered" in s.error
         assert "LM Studio" not in s.error and "chat/completions" not in s.error
+
+
+def test_anthropic_system_cache_prefix_stays_identical_across_folds(tmp_path, monkeypatch):
+    """Putting the static prompt and guides in `system` (with a short user kick-off) keeps Anthropic's cached
+    system breakpoint byte-for-byte identical even after fold() compacts finished functions."""
+    from decompnet.app import agents, tools
+    from tests.test_agents import _game
+
+    net = _game(tmp_path, functions=2)
+    manager = agents.Manager(net, tmp_path, "http://127.0.0.1:9/mcp")
+    monkeypatch.setattr(manager, "app_instructions", lambda s: "app rules")
+    monkeypatch.setattr(manager, "prompt", lambda s: "static session prompt and guides")
+    s = agents.Session("api-fold", "api", "Anthropic #1", "game", "api-fold", {
+        "provider": "anthropic", "base_url": "https://api.anthropic.com/v1", "model": "claude-opus-5-5",
+        "api_key": "sk-ant-test", "per_session": 2})
+    agent, _ = net.local_agent(s.agent_name)
+
+    def call(net, agent, slug, name, args):
+        if name == "claim_function":
+            return f"## CLAIMED: game/{net.claim_row(agent, slug)['name']}\n" + "assembly " * 200
+        with net.store.tx() as db:
+            db.execute("UPDATE functions SET status='matched' WHERE name=?", (args["function"],))
+            db.execute("DELETE FROM claims WHERE agent_id=?", (agent.id,))
+        return f"✅ MATCH! {args['function']} is byte-identical"
+
+    monkeypatch.setattr(tools, "call", call)
+    steps = iter([
+        ("claim_function", {}),
+        ("compile_and_diff", {"function": "f0", "source": "int f0(void) { return 0; }"}),
+        ("claim_function", {}),
+        ("compile_and_diff", {"function": "f1", "source": "int f1(void) { return 1; }"}),
+    ])
+    seen = []
+
+    def provider(r: httpx.Request) -> httpx.Response:
+        body = json.loads(r.content)
+        seen.append(body)
+        name, args = next(steps)
+        msg = answer({"type": "tool_use", "id": f"toolu_{len(seen)}", "name": name, "input": args})
+        return sse(events(msg))
+
+    real = httpx.Client
+    monkeypatch.setattr(httpx, "Client", lambda **kw: real(transport=httpx.MockTransport(provider), **kw))
+    assert api.API.run(manager, s, agent) is True
+    assert len(seen) == 4
+    expected_system = [{"type": "text", "text": "app rules\n\nstatic session prompt and guides",
+                        "cache_control": {"type": "ephemeral"}}]
+    # Every request — before and after fold() — sends the exact same cached system block, tools, and user kick-off.
+    for body in seen:
+        assert body["system"] == expected_system
+        assert body["cache_control"] == {"type": "ephemeral"}
+        assert body["messages"][0] == {"role": "user", "content": [{"type": "text", "text": api.SESSION_START}]}
+        assert {t["name"] for t in body["tools"]}.isdisjoint(tools.POLISH_ONLY)
+    # Request 3 is right after f0 folded: the assembly from claim 1 is folded away while system stayed untouched.
+    assert "folded" in seen[2]["messages"][2]["content"][0]["content"]
+    assert "assembly" not in json.dumps(seen[2]["messages"])

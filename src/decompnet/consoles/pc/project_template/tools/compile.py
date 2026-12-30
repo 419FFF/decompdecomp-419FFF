@@ -206,8 +206,10 @@ def main() -> int:
         if Path(args.output).is_file():
             raw.write_bytes(Path(args.output).read_bytes())
             stamp.write_text(key)
-    return subprocess.run([sys.executable, str(Path(__file__).with_name("names.py")), args.config, args.output],
-                          timeout=COMPILE_SECONDS, creationflags=NO_WINDOW).returncode
+    import names  # (tools/names.py)
+
+    names.rename_object(args.config, args.output)
+    return 0
 
 
 if __name__ == "__main__":

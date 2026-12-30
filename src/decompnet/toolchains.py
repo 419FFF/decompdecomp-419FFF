@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import functools
 import hashlib
+import http.client
 import json
 import os
 import platform as _platform
@@ -22,6 +23,8 @@ import tempfile
 import threading
 import time
 import tomllib
+import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from importlib import resources
@@ -43,6 +46,8 @@ INSTALLED_FROM = ("requires", "git", "commit", "pip_extra")
 LINUX = "linux-x86_64"
 # Parts for WSL: Linux programs packed in a format Windows can unpack (a .deb, not a .zst)
 WSL_PLATFORM = "wsl-x86_64"
+# Primary mirror for pinned open-source archives (never used for proprietary packs); upstream is the fallback.
+MIRROR_URL = "https://files.decompdecomp.xyz"
 
 
 class ToolchainError(RuntimeError):
@@ -254,12 +259,19 @@ def spaceless(folder: Path) -> Path:
 
 def path(tid: str, linux: bool | None = None, *, vm: bool | None = None) -> Path:
     """Where a toolchain is installed; VM and WSL copies are separate from native installations."""
+    tc = None
     if vm is None:
-        vm = linux is None and tid in _registry_data() and get(tid).via_vm
+        if linux is None and tid in _registry_data():
+            tc = get(tid)
+            vm = tc.via_vm
+        else:
+            vm = False
     if vm:
         return root() / 'linux-vm' / tid
     if linux is None:
-        linux = tid in _registry_data() and get(tid).via_wsl
+        if tc is None and tid in _registry_data():
+            tc = get(tid)
+        linux = tc is not None and tc.via_wsl
     return root() / "wsl" / tid if linux else root() / tid
 
 
@@ -324,7 +336,7 @@ def changed(tid: str, manifest: dict, where: Path | None = None) -> bool:
     made before installs recorded their entry's fingerprint is judged by the archives it records; one that still
     matches is given the fingerprint (in `where`, its folder, when it can be written), so a later change to the entry
     is seen too."""
-    tc = registry().get(tid)
+    tc = _entry(tid)
     if tc is None:  # (a project names a toolchain decompdecomp doesn't have: known())
         return False
     linux = bool(manifest.get("wsl") or manifest.get("linux_vm"))
@@ -445,6 +457,96 @@ def _download(url: str, dest: Path, log) -> None:
         os.replace(part, dest)
     finally:
         part.unlink(missing_ok=True)
+
+
+def _mirror_base() -> str:
+    """Effective primary mirror base URL. DECOMPNET_MIRROR_URL takes precedence (empty string disables all mirrors);
+    otherwise live site_config may advertise an updated https:// mirror base before falling back to MIRROR_URL."""
+    env_base = os.environ.get("DECOMPNET_MIRROR_URL")
+    if env_base is not None:
+        return env_base.strip().rstrip("/")
+    try:
+        from .app import site_config
+
+        live = site_config.mirror_base_url()
+        if live:
+            return live.rstrip("/")
+    except Exception:  # noqa: BLE001
+        pass
+    return MIRROR_URL.rstrip("/")
+
+
+def _mirror_url(url: str, sha256: str, filename: str | None = None) -> str | None:
+    """Content-addressed mirror URL on files.decompdecomp.xyz for pinned open-source archives.
+    Disabled when DECOMPNET_MIRROR_URL is empty, for non-HTTP URLs (tests' file://), or without a sha256."""
+    base = _mirror_base()
+    if not base or not sha256:
+        return None
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme not in ("http", "https") or url.startswith(base + "/"):
+        return None
+    name = filename or urllib.parse.unquote(parsed.path.rsplit("/", 1)[-1])
+    if not name:
+        return None
+    return f"{base}/toolchains/sha256/{sha256}/{urllib.parse.quote(name, safe='._-+')}"
+
+
+def _extra_mirror_urls(url: str, sha256: str) -> list[str]:
+    """Additional https:// mirror URLs advertised by live site_config for an exact pinned sha256."""
+    env_base = os.environ.get("DECOMPNET_MIRROR_URL")
+    if not sha256 or (env_base is not None and not env_base.strip()):
+        return []
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme not in ("http", "https"):
+        return []
+    try:
+        from .app import site_config
+
+        return [m for m in site_config.extra_mirrors(sha256) if m != url]
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _download_with_mirror(
+    url: str,
+    dest: Path,
+    log,
+    *,
+    sha256: str = "",
+    filename: str | None = None,
+    proprietary: bool = False,
+) -> None:
+    """Download `url` into `dest`, trying open-source mirrors first and falling back to upstream.
+    Proprietary toolchains, unpinned archives, and non-HTTP URLs go straight to `url`."""
+    candidates: list[str] = []
+    if not proprietary:
+        primary = _mirror_url(url, sha256, filename)
+        if primary:
+            candidates.append(primary)
+        for extra in _extra_mirror_urls(url, sha256):
+            if extra not in candidates:
+                candidates.append(extra)
+    if not candidates:
+        _download(url, dest, log)
+        return
+    for mirror in candidates:
+        try:
+            _download(mirror, dest, log)
+            if _sha256(dest) == sha256:
+                return
+            log(f"  mirror checksum mismatch for {mirror}; falling back to upstream {url}")
+            dest.unlink(missing_ok=True)
+        except (
+            urllib.error.URLError,
+            http.client.HTTPException,
+            TimeoutError,
+            OSError,
+            ValueError,
+            UnicodeEncodeError,
+        ) as mirror_error:
+            log(f"  mirror unavailable ({mirror_error}); falling back to upstream {url}")
+            dest.unlink(missing_ok=True)
+    _download(url, dest, log)
 
 
 def _deb_data(deb: Path, out: Path) -> Path:
@@ -683,7 +785,14 @@ def _install(tid: str, *, accept_license: bool, force: bool, log, linux: bool | 
         for part in parts:
             archive = downloads / (part.get("file") or Path(part["url"]).name)  # file: when two urls share a name
             if not archive.exists() or (part.get("sha256") and _sha256(archive) != part["sha256"]):
-                _download(part["url"], archive, log)
+                _download_with_mirror(
+                    part["url"],
+                    archive,
+                    log,
+                    sha256=part.get("sha256", ""),
+                    filename=part.get("file"),
+                    proprietary=tc.proprietary,
+                )
             digest = _sha256(archive)
             if part.get("sha256") and digest != part["sha256"]:
                 archive.unlink()
@@ -870,7 +979,14 @@ def _build_psx_gcc_263(archive: Path, dest: Path, part: dict, log) -> None:
         inputs = {}
         for url_key, hash_key, filename in build_inputs:
             path = downloads / filename
-            _download(part[url_key], path, log)
+            _download_with_mirror(
+                part[url_key],
+                path,
+                log,
+                sha256=part[hash_key],
+                filename=filename,
+                proprietary=False,
+            )
             actual = _sha256(path)
             if actual != part[hash_key]:
                 raise ToolchainError(f"checksum mismatch for {part[url_key]}: expected {part[hash_key]}, got {actual}")

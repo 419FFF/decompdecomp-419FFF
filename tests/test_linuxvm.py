@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from decompnet import hostenv, linuxvm, linuxvm_worker, toolchains
+from decompnet import compiler, hostenv, linuxvm, linuxvm_worker, toolchains
 from decompnet.compiler import CompilerConfig, compile_source, run_in
 from decompnet.project import compiler_config
 
@@ -150,9 +150,32 @@ def test_vm_config_uses_guest_dependency_paths(vm, monkeypatch):
     assert cfg.cmd[0] == '/tools/cache/0/bin/ee-gcc' and cfg.runtime32 is None
 
 
+def test_psp_gcc_and_the_demos_link_name_their_programs_inside_the_vm(vm, monkeypatch):
+    """The PSP demo linked with psp-ld by its path on the Mac, which the VM doesn't have. SDK 1.7.1's GCC, whose
+    archive has no assembler, finds 1.3.1's in the VM too."""
+    from importlib.util import module_from_spec, spec_from_file_location
+
+    monkeypatch.setattr(toolchains, 'current_platform', lambda: 'macos-arm64')
+    monkeypatch.setattr(toolchains, 'runtime_dirs', lambda tid: (vm / tid, *(vm / t for t in toolchains.get(tid).requires)))
+    monkeypatch.setattr(linuxvm, 'prepare_tools', lambda dirs: tuple(f'/tools/cache/{d.name}' for d in dirs))
+    cfg = compiler_config(vm, {'compiler': {'toolchain': 'psp-gcc-1.7.1'}})
+    assert cfg.linux_vm and '/tools/cache/psp-gcc-1.3.1/psp/bin/' in cfg.cmd
+    ran = []
+    def run(argv, cwd, timeout, **kwargs):
+        ran.append(argv)
+        return subprocess.CompletedProcess(argv, 0, '', '')
+    monkeypatch.setattr(linuxvm, 'run', run)
+    spec = spec_from_file_location('demo_psp_build', Path(__file__).parents[1] / 'projects/demo-psp/build.py')
+    demo = module_from_spec(spec)
+    spec.loader.exec_module(demo)
+    demo.link(vm, ['main.o'], 'demo.elf')
+    assert [argv[0] for argv in ran] == ['/tools/cache/psp-gcc-1.3.1/bin/psp-ld']
+
+
 def test_vm_transfers_headers_and_only_requested_outputs(vm, monkeypatch):
     (vm / 'header ü.h').write_text('#define VALUE 7')
-    def invoke(argv, payload, timeout, name, check_cancel):
+    def invoke(argv, payload, timeout, name, check_cancel, folder):
+        assert folder is None  # (a project build's transfer file never goes in the project)
         data = json.loads(payload)
         assert base64.b64decode(data['files']['header ü.h']) == b'#define VALUE 7'
         assert '--user' in argv and '65534:65534' in argv
@@ -202,6 +225,56 @@ def test_large_input_is_read_from_a_file_while_cancellation_is_polled(vm, monkey
     result = linuxvm._invoke([sys.executable, '-c', 'import sys,time; time.sleep(.2); print(len(sys.stdin.buffer.read()))'],
                             payload, 5, 'unused-test-container')
     assert result.returncode == 0 and result.stdout.strip() == str(len(payload)).encode()
+
+
+def test_a_compiles_transfer_file_goes_in_its_work_folder(tmp_path, vm, monkeypatch):
+    """Each compile is handed to its container through a temporary file, which was in the system's temp folder;
+    a project build's and prepare_tools's stay in the system's temp folder."""
+    made, real = [], linuxvm.tempfile.TemporaryFile
+    monkeypatch.setattr(linuxvm.tempfile, 'TemporaryFile', lambda **kw: made.append(kw.get('dir')) or real(**kw))
+    answer = json.dumps({'returncode': 0, 'stdout': '', 'stderr': '',
+                         'files': {'func.o': base64.b64encode(b'object').decode()}})
+    monkeypatch.setattr(linuxvm, '_container', lambda name, **kw: [sys.executable, '-c', f'print({answer!r})'])
+    ram = tmp_path / 'ram disk'
+    ram.mkdir()
+    compiler.configure_compile_dir(str(ram))
+    cfg = CompilerConfig(cmd=['cc'], linux_vm=True)
+    assert compile_source(cfg, '', 'int f(void) { return 1; }').obj == b'object'
+    assert len(made) == 1 and made[0] is not None and made[0].parent == ram
+    assert list(ram.iterdir()) == []
+
+    # A project build (run_in) and the one-time compiler copy (prepare_tools) stay in system temp.
+    project = tmp_path / 'project'
+    project.mkdir()
+    assert run_in(cfg, project, ['cc'], outputs=['func.o']).returncode == 0
+    tool = tmp_path / 'tool'
+    tool.mkdir()
+    (tool / toolchains.MANIFEST).write_text('{}')
+    monkeypatch.setattr(linuxvm, 'status', lambda: (True, ''))
+    linuxvm.prepare_tools((tool,))
+    assert made[1:] == [None, None]
+
+    # Empty compile folder on macOS uses the app's own folder (.decomp/tmp), and a failing chosen folder falls back there.
+    own = tmp_path / '.decomp' / 'tmp'
+    monkeypatch.setattr(compiler, '_OWN', '')
+    monkeypatch.setattr(compiler.sys, 'platform', 'darwin')
+    compiler.use_own_dir(own)
+    own_resolved = own.resolve()
+    compiler.configure_compile_dir('')
+    assert compile_source(cfg, '', 'int f(void) { return 1; }').obj == b'object'
+    assert made[-1] is not None and made[-1].parent == own_resolved
+
+    compiler.configure_compile_dir(str(ram))
+    real_mkdtemp = compiler.tempfile.mkdtemp
+
+    def full(suffix=None, prefix=None, dir=None, *args, **kwargs):
+        if dir is not None and str(dir) == str(ram):
+            raise OSError(28, 'No space left on device')
+        return real_mkdtemp(suffix, prefix, dir, *args, **kwargs)
+
+    monkeypatch.setattr(compiler.tempfile, 'mkdtemp', full)
+    assert compile_source(cfg, '', 'int f(void) { return 1; }').obj == b'object'
+    assert made[-1] is not None and made[-1].parent == own_resolved
 
 
 def test_cancellation_removes_the_container_and_process_tree(vm, monkeypatch):

@@ -23,6 +23,23 @@ def test_compiler_family_groups_registered_builds():
     for compiler in ('DS/9.0.0', 'GC/1.3.2', 'WII/1.5'):
         assert toolchains.compiler_family(compiler) == 'metrowerks'
 
+
+@pytest.mark.parametrize("host", ["macos-arm64", "macos-x86_64"])
+def test_every_psp_compiler_installs_on_a_mac_the_gccs_through_the_linux_vm(monkeypatch, host):
+    """All 14 were Linux only: the Windows programs run through wibo's Mac build, the two GCCs in the Linux VM."""
+    from decompnet import consoles, linuxvm
+
+    monkeypatch.setattr(toolchains, "current_platform", lambda: host)
+    monkeypatch.setattr(linuxvm, "wanted", lambda: True)
+    monkeypatch.setattr(toolchains.wsl, "wanted", lambda: False)
+    packs = [toolchains.get(c.id) for c in consoles.get("psp").fixed_compilers]  # (not your own copies)
+    assert len(packs) == 14 and all(tc.supported for tc in packs)
+    assert {tc.id for tc in packs if tc.via_vm} == {"psp-gcc-1.3.1", "psp-gcc-1.7.1"}
+    for tc in packs:
+        needs = [toolchains.get(t) for t in tc.requires]
+        assert all(t.via_vm for t in needs) if tc.via_vm else tc.requires == ["wibo"] and needs[0].parts_for(host)
+
+
 # Archives _extract opens with a third-party module rather than the standard library.
 _EXTERNAL_EXTRACTORS = {".zst": "zstandard"}
 
@@ -704,6 +721,37 @@ def test_an_install_made_before_fingerprints_is_judged_by_its_archives(tc_root):
     assert toolchains.changed("msvc2015", {"parts": old, "commit": None, "wsl": False})
 
 
+def test_changed_uses_single_entry_without_rebuilding_full_registry(tc_root, monkeypatch):
+    """changed() looks up one toolchain with _entry() instead of instantiating every entry in toolchains.toml."""
+    assert toolchains.registry is toolchains._REGISTRY
+    tc = toolchains.get("wibo")
+    manifest = {"id": "wibo", "fingerprint": toolchains.fingerprint(tc, False), "wsl": False}
+
+    entries = []
+    real_entry = toolchains._entry
+    created = []
+    real_cls = toolchains.Toolchain
+
+    def spy_entry(tid):
+        entries.append(tid)
+        return real_entry(tid)
+
+    def spy_cls(*args, **kwargs):
+        created.append(kwargs.get("id") or (args[0] if args else None))
+        return real_cls(*args, **kwargs)
+
+    monkeypatch.setattr(toolchains, "_entry", spy_entry)
+    monkeypatch.setattr(toolchains, "Toolchain", spy_cls)
+
+    assert not toolchains.changed("wibo", manifest)
+    assert entries == ["wibo"]
+    assert created == ["wibo"]  # one Toolchain constructed, not all 66+ from registry()
+
+    assert toolchains.changed("wibo", {**manifest, "fingerprint": "0" * 16})
+    assert entries == ["wibo", "wibo"]
+    assert created == ["wibo", "wibo"]
+
+
 def test_a_manifest_is_never_seen_half_written(tc_root, monkeypatch):
     """installed() can add the fingerprint to an older manifest while /api/state and builds read it: it's written to
     a file beside it and moved over it in one step, so a reader finds the old one or the new one, and nothing else
@@ -879,3 +927,156 @@ def test_agbcc_build_stops_when_the_built_compiler_writes_no_assembly(asm, tmp_p
     with pytest.raises(toolchains.ToolchainError, match="wrote no Thumb assembly"):
         toolchains._build_agbcc(tmp_path / "s.tar.gz", dest, {"program": "agbcc"}, lambda _: None)
     assert not (dest / "bin" / "agbcc").exists()
+
+
+def test_download_uses_mirror_first_for_pinned_open_source_archives(tmp_path, monkeypatch):
+    """Pinned open-source archives try the content-addressed mirror first (unquoting '%2B' to '+' to match R2 keys)
+    and do not touch upstream when the mirror serves bytes matching the pinned sha256."""
+    import hashlib
+
+    payload = b"mirrored-bytes"
+    sha = hashlib.sha256(payload).hexdigest()
+    calls = []
+
+    def fake_download(url, dest, log):
+        calls.append(url)
+        dest.write_bytes(payload)
+
+    monkeypatch.setattr(toolchains, "_download", fake_download)
+    monkeypatch.delenv("DECOMPNET_MIRROR_URL", raising=False)
+    dest = tmp_path / "pkg.tar.zst"
+    toolchains._download_with_mirror(
+        "https://archive.archlinux.org/packages/l/lib32-glibc/lib32-glibc-2.44%2Br50-1.pkg.tar.zst",
+        dest,
+        lambda _: None,
+        sha256=sha,
+        proprietary=False,
+    )
+    assert dest.read_bytes() == payload
+    assert calls == [
+        f"{toolchains.MIRROR_URL}/toolchains/sha256/{sha}/lib32-glibc-2.44+r50-1.pkg.tar.zst",
+    ]
+
+
+def test_download_falls_back_to_upstream_when_mirror_misses_or_mismatches(tmp_path, monkeypatch):
+    """If the mirror returns 404 (e.g., a newly bumped tool or >300 MB archive) or wrong bytes, the downloader
+    falls back cleanly to the upstream URL."""
+    import hashlib
+    import urllib.error
+
+    payload = b"upstream-bytes"
+    sha = hashlib.sha256(payload).hexdigest()
+
+    # Case 1: mirror 404 -> upstream
+    calls = []
+
+    def mirror_404(url, dest, log):
+        calls.append(url)
+        if url.startswith(toolchains.MIRROR_URL):
+            raise urllib.error.URLError("404 not found")
+        dest.write_bytes(payload)
+
+    monkeypatch.setattr(toolchains, "_download", mirror_404)
+    monkeypatch.delenv("DECOMPNET_MIRROR_URL", raising=False)
+    dest = tmp_path / "tool.tar.gz"
+    toolchains._download_with_mirror(
+        "https://example.invalid/tool.tar.gz", dest, lambda _: None, sha256=sha, proprietary=False
+    )
+    assert dest.read_bytes() == payload
+    assert calls == [
+        f"{toolchains.MIRROR_URL}/toolchains/sha256/{sha}/tool.tar.gz",
+        "https://example.invalid/tool.tar.gz",
+    ]
+
+    # Case 2: mirror corrupted bytes -> fallback to upstream
+    calls.clear()
+
+    def mirror_bad_bytes(url, dest, log):
+        calls.append(url)
+        dest.write_bytes(b"corrupt" if url.startswith(toolchains.MIRROR_URL) else payload)
+
+    monkeypatch.setattr(toolchains, "_download", mirror_bad_bytes)
+    dest2 = tmp_path / "tool2.tar.gz"
+    toolchains._download_with_mirror(
+        "https://example.invalid/tool2.tar.gz", dest2, lambda _: None, sha256=sha, proprietary=False
+    )
+    assert dest2.read_bytes() == payload
+    assert calls == [
+        f"{toolchains.MIRROR_URL}/toolchains/sha256/{sha}/tool2.tar.gz",
+        "https://example.invalid/tool2.tar.gz",
+    ]
+
+
+def test_proprietary_and_unpinned_downloads_never_use_mirror(tmp_path, monkeypatch):
+    """Proprietary packs, unpinned archives, and disabled DECOMPNET_MIRROR_URL skip the mirror completely."""
+    import urllib.error
+
+    calls = []
+
+    def always_fail(url, dest, log):
+        calls.append(url)
+        raise urllib.error.URLError("upstream down")
+
+    monkeypatch.setattr(toolchains, "_download", always_fail)
+    monkeypatch.delenv("DECOMPNET_MIRROR_URL", raising=False)
+    sha = "b" * 64
+    with pytest.raises(urllib.error.URLError, match="upstream down"):
+        toolchains._download_with_mirror(
+            "https://example.invalid/prop.zip", tmp_path / "prop.zip", lambda _: None, sha256=sha, proprietary=True
+        )
+    with pytest.raises(urllib.error.URLError, match="upstream down"):
+        toolchains._download_with_mirror(
+            "https://example.invalid/unpinned.zip", tmp_path / "u.zip", lambda _: None, sha256="", proprietary=False
+        )
+    monkeypatch.setenv("DECOMPNET_MIRROR_URL", "")
+    with pytest.raises(urllib.error.URLError, match="upstream down"):
+        toolchains._download_with_mirror(
+            "https://example.invalid/disabled.zip", tmp_path / "d.zip", lambda _: None, sha256=sha, proprietary=False
+        )
+    assert calls == [
+        "https://example.invalid/prop.zip",
+        "https://example.invalid/unpinned.zip",
+        "https://example.invalid/disabled.zip",
+    ]
+
+
+def test_mirror_and_upstream_failure_raises_upstream_error(tmp_path, monkeypatch):
+    """If both the mirror and upstream fail, the upstream error is surfaced to the user."""
+    import urllib.error
+
+    def fail_both(url, dest, log):
+        if url.startswith(toolchains.MIRROR_URL):
+            raise urllib.error.URLError("mirror 404")
+        raise urllib.error.URLError("upstream timeout")
+
+    monkeypatch.setattr(toolchains, "_download", fail_both)
+    monkeypatch.delenv("DECOMPNET_MIRROR_URL", raising=False)
+    with pytest.raises(urllib.error.URLError, match="upstream timeout"):
+        toolchains._download_with_mirror(
+            "https://example.invalid/tool.tar.gz",
+            tmp_path / "tool.tar.gz",
+            lambda _: None,
+            sha256="c" * 64,
+            proprietary=False,
+        )
+
+
+def test_compiler_packs_use_github_archive_not_sunset_decomp_dev():
+    """files.decomp.dev was sunset and broke installs of mwcc, msvc (7.1 runtime DLLs), and msvc2005 (msvcp100.dll):
+    all four parts pin the same compilers_20251118.zip archive on GitHub with the exact same sha256."""
+    expected_url = "https://github.com/archaic-toolchains/decompdev-compilers/releases/download/2026-11-10/compilers_20251118.zip"
+    expected_sha = "69b0d4980a2eccea4ae6e70b486714b5190cb6c75e3bc7b8fb5878a8854d0d1c"
+    reg = toolchains.registry()
+    for tc in reg.values():
+        assert "files.decomp.dev" not in tc.source, tc.id
+        for part in tc.parts:
+            assert "files.decomp.dev" not in part["url"], (tc.id, part["url"])
+    pinned = [
+        (tid, part)
+        for tid in ("mwcc", "msvc", "msvc2005")
+        for part in reg[tid].parts
+        if part["url"] == expected_url
+    ]
+    assert len(pinned) == 4
+    assert [tid for tid, _ in pinned] == ["mwcc", "msvc", "msvc2005", "msvc2005"]
+    assert all(part["sha256"] == expected_sha for _, part in pinned)

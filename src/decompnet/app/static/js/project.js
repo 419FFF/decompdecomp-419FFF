@@ -235,26 +235,59 @@ function consoleOf(p) {
   const key = { gcwii: "gc", playstation: "ps2" }[p] || p;  // (a PlayStation disc not read yet: all are ROM consoles)
   return ((S.st && S.st.consoles) || []).find((c) => c.id === key || c.aliases.includes(key));
 }
-/* recommended | beta | "" for a platform key. */
+/* recommended | supported | new | beta | "" for a platform key. */
 function platformStatus(p) {
   const status = consoleOf(p)?.status;
-  return status === "recommended" || status === "beta" ? status : "";
+  return status === "recommended" || status === "supported" || status === "new" || status === "beta" ? status : "";
+}
+function platformStatusLabel(p) {
+  const con = consoleOf(p);
+  if (con?.status_label) return con.status_label;
+  const s = platformStatus(p);
+  return s ? s[0].toUpperCase() + s.slice(1) : "";
+}
+function platformStatusNote(p) {
+  return consoleOf(p)?.status_note || "";
 }
 function markPlatforms() {
   const any = ((S.st && S.st.consoles) || []).length;
+  let hasRec = false, hasBeta = false;
   document.querySelectorAll("#platRow [data-p]").forEach((s) => {
-    const rec = platformStatus(s.dataset.p) === "recommended";
-    s.classList.toggle("rec", rec);
-    s.title = rec ? "Recommended: the most tested path to a full decomp you can port and mod" : "Beta";
-    if (rec && !s.querySelector(".rec-mark")) s.insertAdjacentHTML("afterbegin", `<span class="rec-mark">★</span>`);
+    const status = platformStatus(s.dataset.p);
+    const label = platformStatusLabel(s.dataset.p);
+    const note = platformStatusNote(s.dataset.p);
+    const rec = status === "recommended";
+    const sup = status === "supported";
+    const isNew = status === "new";
+    if (rec) hasRec = true;
+    if (status === "beta") hasBeta = true;
+    s.classList.toggle("rec", rec || sup);
+    s.classList.toggle("new", isNew);
+    const mark = s.querySelector(".rec-mark");
+    if (rec && !mark) s.insertAdjacentHTML("afterbegin", `<span class="rec-mark">★</span>`);
+    else if (!rec && mark) mark.remove();
+    const baseTitle = rec
+      ? `${label || "Recommended"}: the most tested path to a full decomp you can port and mod`
+      : (label || "Beta");
+    s.title = note ? `${baseTitle} — ${note}` : baseTitle;
   });
-  $("platLegend").hidden = !any;
+  $("platLegend").hidden = !any || (!hasRec && !hasBeta);
+  if (!$("platLegend").hidden) {
+    $("platLegend").innerHTML = hasRec && hasBeta
+      ? `<span class="rec-mark">★</span> recommended: the most tested path to a full decomp you can port and mod · the rest are beta`
+      : hasRec
+        ? `<span class="rec-mark">★</span> recommended: the most tested path to a full decomp you can port and mod`
+        : `Platforms marked beta work and benefit from more games tested on them.`;
+  }
 }
 
 function renderHeader(ov) {
   const fork = ov.kind === "fork";
   const chips = [`<span class="plat">${esc(ov.platform_name || "?")}</span>`];
-  if (platformStatus(ov.platform) === "beta") chips.push(`<span class="chip-s beta" title="This platform works and needs more games tried on it: tell us how it goes">beta</span>`);
+  const pStatus = platformStatus(ov.platform);
+  const pNote = platformStatusNote(ov.platform);
+  if (pStatus === "beta") chips.push(`<span class="chip-s beta" title="${esc(pNote || "This platform works and needs more games tried on it: tell us how it goes")}">${esc(platformStatusLabel(ov.platform).toLowerCase() || "beta")}</span>`);
+  else if (pStatus === "new") chips.push(`<span class="chip-s new" title="${esc(pNote || "Recently added platform")}">${esc(platformStatusLabel(ov.platform).toLowerCase() || "new")}</span>`);
   if (ov.rom && ov.rom.game_code) chips.push(`<span class="chip-s mono">${esc(ov.rom.game_code)}</span>`);
   if (fork) chips.push(`<span class="chip-s">${ov.origin === "scratch" ? `from scratch · ${esc(ov.layout || "decomp")}` : "public decomp"}</span>`);
   else if (ov.rom && ov.rom.region) chips.push(`<span class="chip-s">${esc(ov.rom.region)}</span>`);
@@ -371,6 +404,13 @@ function renderStats(ov) {
 function renderCompilerNotice(ov) {
   const n = $("compilerNotice");
   if (n._working) return;
+  if (ov.kind === "fork" && ov.ready && ov.baseline_broken) {
+    n.hidden = false;
+    n.className = "notice bad";
+    const summary = String(ov.baseline_broken).split("\n")[0];
+    setHtml(n, `<span title="${esc(ov.baseline_broken)}"><b>This project's checksum check fails before any change.</b> ${esc(summary)}</span>`);
+    return;
+  }
   const unc = ov.kind === "fork" && ov.ready ? ov.uncovered : null;
   if (unc && unc.functions) {
     n.hidden = false;
@@ -738,12 +778,13 @@ function openJoin() {
       const q = `link=${encodeURIComponent($("jLink").value.trim())}&name=${encodeURIComponent($("jName").value)}`
         + `&confirmed=1&path=${encodeURIComponent(path)}`;
       const { job } = await api(`/api/collab/join?${q}`, { method: "POST", raw: new Blob([]) });
+      loadNav();
       const res = await followJob(job, log);
       if ($("jLog") === log) closeDialog();
       loadNav();
       location.hash = `#/p/${res.slug}`;
       toast("Joined the room.", "match");
-    } catch (e) { showJobError(log, e.message); } finally { finish(); if ($("jLog") === log) check(); }
+    } catch (e) { loadNav(); showJobError(log, e.message); } finally { finish(); if ($("jLog") === log) check(); }
   };
 }
 
@@ -807,6 +848,115 @@ $("repoFork").onclick = () => {
   if (repoProblem(url)) return checkRepo();
   openForkDialog({ name: url.replace(/\/+$/, "").split("/").pop().replace(/\.git$/, ""), repo_url: url, platform: "", platform_name: "", id: url });
 };
+let catalogProjects = [];
+function renderCatalogList() {
+  const list = $("catalogList"), status = $("catalogStatus");
+  if (!list) return;
+  const q = ($("catalogSearch")?.value || "").trim().toLowerCase();
+  const plat = ($("catalogPlatform")?.value || "").trim().toLowerCase();
+  const sort = $("catalogSort")?.value || "featured";
+  const filtered = catalogProjects
+    .map((p, origIdx) => ({ p, origIdx }))
+    .filter(({ p }) => {
+      if (plat && (p.platform || "").toLowerCase() !== plat) return false;
+      if (!q) return true;
+      const hay = `${p.title || ""} ${p.description || ""} ${p.platform || ""} ${p.platform_name || ""} ${p.compiler || ""}`.toLowerCase();
+      return hay.includes(q);
+    });
+  if (sort === "progress") {
+    filtered.sort((a, b) => (b.p.match_percent ?? -1) - (a.p.match_percent ?? -1)
+      || (b.p.stars ?? -1) - (a.p.stars ?? -1) || a.origIdx - b.origIdx);
+  } else if (sort === "stars") {
+    filtered.sort((a, b) => (b.p.stars ?? -1) - (a.p.stars ?? -1)
+      || (b.p.match_percent ?? -1) - (a.p.match_percent ?? -1) || a.origIdx - b.origIdx);
+  }
+  const shown = filtered.map((x) => x.p);
+  if (status) {
+    status.textContent = shown.length === catalogProjects.length
+      ? `${catalogProjects.length} project${catalogProjects.length === 1 ? "" : "s"} from decompdecomp.xyz`
+      : `Showing ${shown.length} of ${catalogProjects.length} projects from decompdecomp.xyz`;
+  }
+  list.hidden = false;
+  if (!shown.length) {
+    list.innerHTML = `<p class="muted small">No community projects match this filter.</p>`;
+    return;
+  }
+  list.innerHTML = shown.map((p, i) => {
+    const isSave = p.kind === "rom_save";
+    const meta = [];
+    if (p.match_percent != null) meta.push(`<b>${esc(String(p.match_percent))}%</b>`);
+    if (p.matched_functions != null && p.total_functions != null) {
+      meta.push(`${Number(p.matched_functions).toLocaleString()} / ${Number(p.total_functions).toLocaleString()} functions`);
+    }
+    if (p.compiler) meta.push(esc(p.compiler));
+    return `<button type="button" class="catalog-card" data-cidx="${i}">
+      <span class="catalog-card-top"><b>${esc(p.title)}</b><span class="chip-s">${esc(p.platform_name || p.platform || "?")}</span><span class="chip-s${isSave ? " kind-save" : ""}">${isSave ? "ROM save" : "Project"}</span>${p.rebuild_verified ? `<span class="chip-s verified">Rebuild verified</span>` : ""}${p.stars != null ? `<span class="chip-s mono">★ ${esc(Number(p.stars).toLocaleString())}</span>` : ""}</span>
+      ${meta.length ? `<span class="catalog-card-meta">${meta.join(" · ")}</span>` : ""}
+      ${p.description ? `<span class="muted small">${esc(p.description)}</span>` : ""}
+    </button>`;
+  }).join("");
+  list.querySelectorAll("[data-cidx]").forEach((el) => {
+    el.onclick = () => {
+      const p = shown[Number(el.dataset.cidx)];
+      if (!p) return;
+      if (p.kind === "rom_save") {
+        openRestore(p.repo_url);
+        return;
+      }
+      $("repoUrl").value = p.repo_url;
+      checkRepo();
+      // Don't force the website's platform label: let ForkProject.detect_platform() inspect the cloned repo.
+      openForkDialog({ name: p.title, repo_url: p.repo_url, platform: "", platform_name: "", id: p.repo_url });
+    };
+  });
+}
+if ($("catalogSearch")) $("catalogSearch").oninput = renderCatalogList;
+if ($("catalogPlatform")) $("catalogPlatform").onchange = renderCatalogList;
+if ($("catalogSort")) $("catalogSort").onchange = renderCatalogList;
+if ($("catalogBrowse")) {
+  $("catalogBrowse").onclick = async () => {
+    const btn = $("catalogBrowse"), status = $("catalogStatus"), list = $("catalogList"), controls = $("catalogControls");
+    btn.disabled = true;
+    status.textContent = "Loading community showcase…";
+    try {
+      const data = await api("/api/community-projects");
+      if (data.error) {
+        status.textContent = data.error;
+        list.hidden = true;
+        if (controls) controls.hidden = true;
+        return;
+      }
+      const rows = Array.isArray(data.projects) ? data.projects : [];
+      catalogProjects = rows;
+      if (!rows.length) {
+        status.textContent = "No community projects listed yet.";
+        list.hidden = true;
+        if (controls) controls.hidden = true;
+        return;
+      }
+      if ($("catalogPlatform")) {
+        const plats = new Map();
+        for (const p of rows) {
+          const id = (p.platform || "").toLowerCase();
+          if (id && !plats.has(id)) plats.set(id, p.platform_name || id.toUpperCase());
+        }
+        const sorted = [...plats.entries()].sort((a, b) => a[1].localeCompare(b[1]));
+        const prev = $("catalogPlatform").value;
+        $("catalogPlatform").innerHTML = `<option value="">All consoles</option>`
+          + sorted.map(([id, label]) => `<option value="${esc(id)}">${esc(label)}</option>`).join("");
+        $("catalogPlatform").value = plats.has(prev) ? prev : "";
+      }
+      if (controls) controls.hidden = false;
+      renderCatalogList();
+    } catch (e) {
+      status.textContent = e.message || "Couldn't load community projects.";
+      list.hidden = true;
+      if (controls) controls.hidden = true;
+    } finally {
+      btn.disabled = false;
+    }
+  };
+}
 
 /* What the project's own files say about AI, word for word, before anything is cloned. */
 function policyHtml(pol) {
@@ -839,14 +989,15 @@ function openForkDialog(p) {
     showJobError($("forkLog"), "");
     try {
       const { job } = await api("/api/fork", { method: "POST", body: { repo: p.repo_url, name: p.name, platform: p.platform, version: p.version } });
+      loadNav();
       $("forkWork").hidden = false;
       const r = await followJob(job, $("forkLog"));
-      $("forkWork").hidden = true;
-      closeDialog();
+      if ($("forkWork")) $("forkWork").hidden = true;
+      if ($("forkLog")) closeDialog();
       await loadState();
       loadNav();
       location.hash = `#/p/${r.slug}`;
-    } catch (e) { if ($("forkLog")) { $("forkWork").hidden = true; showJobError($("forkLog"), e.message); $("forkGo").disabled = !!$("forkOk") && !$("forkOk").checked; } }
+    } catch (e) { loadNav(); if ($("forkLog")) { $("forkWork").hidden = true; showJobError($("forkLog"), e.message); $("forkGo").disabled = !!$("forkOk") && !$("forkOk").checked; } }
   };
 }
 

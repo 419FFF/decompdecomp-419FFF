@@ -21,7 +21,6 @@ import struct
 import sys
 from pathlib import Path
 
-from decompnet import toolchains
 from decompnet.compiler import run_in
 from decompnet.project import compiler_config
 
@@ -61,10 +60,10 @@ def compile_all(build: Path, toolchain: str, cfg_flags: list[str]) -> list[str]:
 
 def link(build: Path, objs: list[str], out: str, *extra: str) -> None:
     """The SDK's own linker (it knows the Allegrex's objects), run in the sandbox like its compiler: a 32-bit program."""
-    cfg = compiler_config(build, {"compiler": {"toolchain": TOOLCHAIN}})
-    ld = str(toolchains.path(TOOLCHAIN) / "bin" / "psp-ld")
-    res = run_in(cfg, build, [ld, "-EL", *extra, "-T", "prx.ld", "-o", out, *objs], inputs=[*objs, "prx.ld"],
-                 outputs=[out])
+    # {tc}: the SDK's folder where the linker runs, which is inside WSL on Windows and the Linux VM on a Mac
+    cfg = compiler_config(build, {"compiler": {"toolchain": TOOLCHAIN, "cmd": [
+        "{tc}/bin/psp-ld", "-EL", *extra, "-T", "prx.ld", "-o", out, *objs]}})
+    res = run_in(cfg, build, cfg.cmd, inputs=[*objs, "prx.ld"], outputs=[out])
     if res.returncode != 0:
         sys.exit(f"failed: linking {out}\n{res.stdout}{res.stderr}")
 

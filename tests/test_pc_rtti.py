@@ -272,8 +272,9 @@ def test_guess_struct_in_a_pc_project_reads_this_and_the_stack(tmp_path):
         '### Likely struct layouts (from loads and stores across the game; guess_struct("@func_0040103C@8", "arg0") '
         'has one as C)', "- this: S_Grow_this, +0xC f32 (1 function)"]
     # a rename reads the names again, not the code (what the functions do is most of the time a big game takes)
-    facts = next(iter(rtti._FACTS.values()))
+    exe_key = str(root / "orig" / "game.exe")
+    facts = next(v for k, v in rtti._FACTS.items() if k[0] == exe_key)
     config = root / "config" / "game" / "functions.json"
     config.write_text(config.read_text().replace('"Grow"', '"Bigger"'))
     assert "Likely layout of this of Bigger: S_Bigger_this" in net.guess_struct("game", "Bigger", "this")
-    assert next(iter(rtti._FACTS.values())) is facts
+    assert next(v for k, v in rtti._FACTS.items() if k[0] == exe_key) is facts

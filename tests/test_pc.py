@@ -98,9 +98,13 @@ def _template_project(tmp_path, monkeypatch, root: Path) -> tuple[Path, Path, Pa
                             'out.parent.mkdir(parents=True, exist_ok=True)\nout.write_text("object")\n')
         compiler.chmod(0o755)
     # Only command routing is under test: no fake object ever reaches the real judge.
-    (root / "tools/names.py").write_text('import sys\nfrom pathlib import Path\n'
-                                        'out = Path(sys.argv[2])\nassert out.read_text() == "object"\n'
-                                        'out.with_suffix(".named").write_text("processed")\n')
+    (root / "tools/names.py").write_text(
+        'from pathlib import Path\n'
+        'def wanted(info): return {}\n'
+        'def rename_object(config, obj):\n'
+        '    out = Path(obj)\n'
+        '    assert out.read_text() == "object"\n'
+        '    out.with_suffix(".named").write_text("processed")\n')
     return source, config, compiler_root
 
 
@@ -279,7 +283,7 @@ def test_visual_cpp_2017_files_build_through_wine_with_windows_paths(tmp_path, m
     compilers.write_text("{}\n")
     (root / ".decomp.wtf.json").write_text(json.dumps({"created": "from scratch", "platform": "pc"}))
     (root / "include").mkdir()
-    (root / "tools/names.py").write_text("")
+    (root / "tools/names.py").write_text("def wanted(info): return {}\ndef rename_object(config, obj): pass\n")
     packs = tmp_path / "Compiler & tools"
     for version in ("6.0", "14.16"):
         (packs / version / "Bin").mkdir(parents=True)
@@ -407,22 +411,25 @@ def _template_tool(name: str):
 def test_a_compiler_without_sdk_headers_can_build_from_the_project_header(tmp_path, monkeypatch):
     """A copy with no SDK Include folders gives configure.py no --include for its files: compile.py still compiles
     them against the project's own include/, then renames the object's symbols."""
+    from types import SimpleNamespace
+
     compile_py = _template_tool("compile")
     (tmp_path / "sample.c").write_text("int sample(void) { return 0; }\n")
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(sys, "argv", ["compile.py", "--compiler", "cl.exe", "--config", "functions.json",
                                       "--source", "sample.c", "--output", "sample.obj", "--", "/c"])
     calls: list[list[str]] = []
+    renamed: list[tuple[str, str]] = []
 
     def run(command, **_kwargs):
         calls.append(command)
         return subprocess.CompletedProcess(command, 0)
 
     monkeypatch.setattr(compile_py.subprocess, "run", run)
+    monkeypatch.setitem(sys.modules, "names", SimpleNamespace(rename_object=lambda cfg, out: renamed.append((cfg, out))))
     assert compile_py.main() == 0
-    assert len(calls) == 2
-    assert calls[0] == ["cl.exe", "/c", "/Iinclude", "/Fosample.obj", "sample.c"]
-    assert calls[1][1:] == [str(Path(compile_py.__file__).with_name("names.py")), "functions.json", "sample.obj"]
+    assert calls == [["cl.exe", "/c", "/Iinclude", "/Fosample.obj", "sample.c"]]
+    assert renamed == [("functions.json", "sample.obj")]
 
 
 def test_a_real_name_stands_for_its_address_however_c_or_cpp_spells_it():
@@ -1695,7 +1702,8 @@ def test_a_file_built_with_visual_cpp_2017_reads_the_windows_headers_of_its_sdk(
     14.16 finds windows.h in it, through the folder's includes.txt, with the tools decompdecomp gives the build."""
     root = tmp_path / "project"
     shutil.copytree(Path(scratch_pe.__file__).with_name("project_template") / "tools", root / "tools")
-    (root / "tools/names.py").write_text("")  # (only what the compiler made is under test)
+    (root / "tools/names.py").write_text(
+        "def wanted(info): return {}\ndef rename_object(config, obj): pass\n")  # (only what the compiler made is under test)
     (root / "include").mkdir()
     source = root / "src/auto/text_00401000.cpp"
     source.parent.mkdir(parents=True)
@@ -2121,6 +2129,24 @@ def test_own_compilers_alone_need_no_downloaded_pack(tmp_path, monkeypatch):
         scratch_pe.tool_args(("visualcpp",))
     assert str(e.value) == ("PC games are built with Microsoft Visual C++, which is proprietary: install it in Setup "
                             "(Visual C++) if you accept that, then try again")
+
+
+def test_the_page_knows_which_versions_the_import_builds_with_the_users_own_copy(tmp_path, monkeypatch):
+    """The drop zone asked for 2005 to 2010's pack for a 2012 game the import builds with the user's own 2012: the
+    versions it's told (own_versions) are the ones own_copy takes, for every build but the packs' own (pack_builds)."""
+    monkeypatch.setenv("DECOMPNET_TOOLCHAINS", str(tmp_path / "toolchains"))
+    assert consoles.get("pc").describe()["own_versions"] == {"x86": [], "x64": []}
+    for n, (build, layout) in enumerate((("17.0.50727.1", "VC/bin"), ("15.0.21000.1", "VC/bin"),
+                                         ("19.44.35229.0", "VC/bin/Hostx64/x64"))):
+        copy = make_vc(tmp_path / str(n), build, layout)
+        toolchains.install("visualcpp", folder=copy, accept_license=True, log=lambda *_: None)
+    told = consoles.get("pc").describe()["own_versions"]
+    assert told["x86"] == ["11.0", "9.0"]
+    exact = consoles.get("pc").describe()["pack_builds"]
+    for target in ("x86", "x64"):
+        assert told[target] == sorted(v for v in scratch_pe.VISUAL_STUDIO if scratch_pe.own_copy(v, 1, target) is not None)
+        assert exact[target] and all(scratch_pe.own_copy(v, n, target) is None for v, n in exact[target])
+    assert told["x64"] == ["14.3"]
 
 
 def test_the_demos_2017_build_uses_a_checkouts_own_wine_prefix(tmp_path, monkeypatch):
@@ -5131,8 +5157,8 @@ def test_a_pc_projects_header_names_its_visual_cpp_not_codewarrior(tmp_path, mon
     from decompnet.app.forkengine import ForkEngine
 
     net, root = _registered(tmp_path, monkeypatch, PROGRAM, ROWS)
-    proj, _, cfg = net.forks.get("p")
-    net.forks._save_cfg(proj, {**cfg, "compiler": "MSVC/14.16"})
+    proj, _, _ = net.forks.get("p")
+    net.forks._update_cfg(proj, lambda c: c.__setitem__("compiler", "MSVC/14.16"))
     ov = net.overview("p")  # (a project made before file_compilers.json: Settings has no compiler for it)
     assert (ov["compiler_name"], ov["compiler_label"]) == ("MSVC/14.16", "Visual C++ 2017 (14.16)")
     scratch_pe.compilers_file(root, "game").write_text("{}")  # its own is .decomp.wtf.json's, 6.0, changed since
@@ -5155,8 +5181,8 @@ def test_a_pc_projects_header_names_a_copy_of_the_users_own_by_its_visual_cpp_pr
     copy = make_vc(tmp_path / "vc", "14.0.50727.42")
     monkeypatch.setattr(kits, "folders", lambda kid: [copy] if kid == "visualcpp" else [])
     net, root = _registered(tmp_path, monkeypatch, PROGRAM, ROWS)
-    proj, _, cfg = net.forks.get("p")
-    net.forks._save_cfg(proj, {**cfg, "compiler": "MSVC/own-14.0.50727"})
+    proj, _, _ = net.forks.get("p")
+    net.forks._update_cfg(proj, lambda c: c.__setitem__("compiler", "MSVC/own-14.0.50727"))
     said = "your Visual C++ 2005 (14.0.50727.42)"
     ov = net.overview("p")  # (a project made before file_compilers.json: the one it was started with)
     assert (ov["compiler_name"], ov["compiler_label"]) == ("MSVC/own-14.0.50727", said)
@@ -5578,13 +5604,15 @@ def test_a_dll_changed_in_the_project_is_read_again_without_the_program_changing
     assert scratch_pe.data_bytes(root, manifest, 0x401000, 3) == bytes.fromhex("33c0c3")
     assert len(parsed) == 4  # the .exe and its two DLLs, once (the .exe twice: programs reads it too, as before)
     assert len(loaded) == 1  # (functions.json once: until it changes, the DLLs are the ones the key names)
-    assert [Path(path) for path, _ in next(iter(scratch_pe._PROGRAMS))] == [exe, config, engine, logic]
+    mine = [k for k in scratch_pe._PROGRAMS if Path(k[0][0]) == exe]
+    assert len(mine) == 1 and [Path(path) for path, _ in mine[0]] == [exe, config, engine, logic]
     data = bytearray(logic.read_bytes())
     data[0x200] = 0x33  # the first byte of logic.dll's code at 0x10011000 (its file offset is 0x200)
     logic.write_bytes(bytes(data))
     assert scratch_pe.data_bytes(root, manifest, 0x10011000, 6) == bytes.fromhex("3310100110c3")
     assert "33 10 10 01 10 c3" in scratch_pe.read_data(root, manifest, "D_10011000", 8)
-    assert len(parsed) == 8 and len(scratch_pe._PROGRAMS) == 1  # (parsed again, once)
+    mine = [k for k in scratch_pe._PROGRAMS if Path(k[0][0]) == exe]
+    assert len(parsed) == 8 and len(mine) == 1  # (parsed again, once; replaced the stale entry for this project)
     engine.unlink()
     assert scratch_pe.data_bytes(root, manifest, 0x10011000, 6) is None
     with pytest.raises(OSError):

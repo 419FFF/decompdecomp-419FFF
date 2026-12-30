@@ -144,8 +144,8 @@ class Core(Network):
         """The project's console (consoles/): what the engine asks, instead of comparing platform names."""
         return consoles.of(self.cfg(proj))
 
-    def project_row(self, slug: str):
-        return self._project(slug)
+    def project_row(self, slug: str, *, sync: bool = True):
+        return self._project(slug, sync=sync)
 
     def recheck(self, slug: str, log=print, only_if_updated: bool = False) -> str | None:
         """Look at a project again with what this version of decompdecomp knows: its console's work for projects made
@@ -163,8 +163,8 @@ class Core(Network):
             self.rangechecks.reopen(slug)
         last = self.store.one("SELECT COALESCE(MAX(id), 0) AS id FROM events WHERE project_id=?", row["id"])["id"]
         self.console(row).on_start(self, slug, log=log)
-        # what the console's work did, it said in the feed ("8 pieces of functions ... joined"): in the answer too
         n = self.not_c_from_notes(slug) + self.twins.set_aside_asm(self.project_row(slug))
+        # what the console's work did, it said in the feed ("8 pieces of functions ... joined"): in the answer too
         done = [r["detail"] for r in self.store.all("SELECT detail FROM events WHERE project_id=? AND id>? AND "
                                                      "kind='analysis' ORDER BY id", row["id"], last)]
         self._update_cfg(slug, lambda cfg: cfg.update(checked=__version__))
@@ -175,10 +175,10 @@ class Core(Network):
             self._event(db, row["id"], None, "analysis", f"decompdecomp {__version__}: {said}")
         return said
 
-    def fork_slug(self, project: str | None) -> str | None:
+    def fork_slug(self, project: str | None, *, sync: bool = True) -> str | None:
         """The slug when `project` is a fork of a public decomp, else None."""
         try:
-            proj = self._project(project)
+            proj = self._project(project, sync=sync)
         except NetworkError:
             return None
         return proj["slug"] if self.cfg(proj).get("kind") == "fork" else None

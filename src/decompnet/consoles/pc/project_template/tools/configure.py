@@ -24,6 +24,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import names
 import ninja_syntax
 
 # Settings (decompdecomp wrote these for this game; change them if the game was built differently)
@@ -63,6 +64,7 @@ FILE_COMPILERS = CONFIG.parent / "file_compilers.json"  # {"src/auto/text_004010
 FILE_FLAGS = CONFIG.parent / "file_flags.json"  # {"src/auto/text_00401000.cpp": ["/Oy-"]}: files built with more flags
 BUILD = Path("build") / VERSION
 FACTS = BUILD / "configure.facts"
+NAMES_MAP = BUILD / "names_map.json"
 
 
 def q(argv: list[str]) -> str:
@@ -182,13 +184,43 @@ def write_facts(text: str) -> None:
         FACTS.write_text(text, encoding="utf-8")
 
 
+def names_map_payload(info: dict, config_stat: os.stat_result) -> dict:
+    """Minimal rename tables tools/names.py reads (wanted, real names, sizes, machine) without functions.json's relocation
+    arrays, tagged with functions.json's mtime and size so names.py ignores a stale copy."""
+    payload: dict[str, object] = {
+        "config_mtime_ns": config_stat.st_mtime_ns,
+        "config_size": config_stat.st_size,
+        "wanted": {k.decode(): v.decode() for k, v in names.wanted(info).items()},
+        "names": info.get("names") or {},
+        "sizes": {fn["name"]: fn["size"] for fns in info["units"].values() for fn in fns if fn.get("size")},
+    }
+    if "machine" in info:
+        payload["machine"] = info["machine"]
+    return payload
+
+
+def write_names_map(info: dict, config_stat: os.stat_result) -> None:
+    """Write build/<version>/names_map.json atomically beside configure.facts (already gitignored and copied into
+    working copies, and outside config/ so compile_tools revision hashes stay untouched)."""
+    NAMES_MAP.parent.mkdir(parents=True, exist_ok=True)
+    tmp = NAMES_MAP.with_name(f"{NAMES_MAP.name}.{os.getpid()}.tmp")
+    try:
+        tmp.write_text(json.dumps(names_map_payload(info, config_stat), separators=(",", ":")), encoding="utf-8")
+        os.replace(tmp, NAMES_MAP)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
 def main() -> None:
     headers = [p.as_posix() for p in files("include", (".h", ".hpp"))]
     sources = [s.as_posix() for s in files("src", (".c", ".cpp"))]
     write_facts(facts(headers, sources))
     if args.facts:
         return
+    config_stat = CONFIG.stat()
     info = json.loads(CONFIG.read_text(encoding="utf-8"))
+    write_names_map(info, config_stat)
     units = info["units"]
     # written aside and put in place whole: a configure that stops half way (a driver it can't read) leaves the last
     # build.ninja, so ninja runs this again and shows why
@@ -196,7 +228,7 @@ def main() -> None:
         n = ninja_syntax.Writer(f)
         n.rule("delink", f"{PY} tools/delink.py {CONFIG.as_posix()} {(BUILD / 'target').as_posix()}", restat=True)
         compiler = [PYTHON, "tools/compile.py", "--config", CONFIG.as_posix()]
-        # The runner invokes the compiler and names.py separately: cmd /c misparsed quoted compiler paths.
+        # The runner invokes the compiler and runs names.py in-process: cmd /c misparsed quoted compiler paths.
         # $runner: what runs the file's compiler (wibo, wine or nothing: runner())
         n.variable("clflags", q(CL_FLAGS).replace("$", "$$"))
         n.rule("cl", q(compiler).replace("$", "$$") + " $runner --compiler $cl $includes --output $out "
@@ -265,7 +297,7 @@ def main() -> None:
             n.build(p, "phony")
         n.build(FACTS.as_posix(), "facts", looked_at, implicit=["tools/configure.py"])
         # (the harness files stay: configure reads what's in them, a driver's HarnessEntry and HARNESS-LINK lines)
-        n.build("build.ninja", "configure", ["tools/configure.py", CONFIG.as_posix(), FACTS.as_posix(),
+        n.build("build.ninja", "configure", ["tools/configure.py", "tools/names.py", CONFIG.as_posix(), FACTS.as_posix(),
                                              *[p.as_posix() for p in (FILE_COMPILERS, FILE_FLAGS) if p.exists()],
                                              *harness_files])
         n.default(["prepare"])

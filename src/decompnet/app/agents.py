@@ -35,6 +35,7 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -405,8 +406,7 @@ class Session:
                 "slug": self.slug, "agent": self.agent_name, "model": self.model, "state": self.state, "why": self.why,
                 "todo": self.todo, "until": self.until, "stopped_by": self.stopped_by,
                 "last_message": self.last_message, "runs": self.runs, "restarts": self.restarts, "error": self.error,
-                "started_at": self.started_at, "usd": round(self.usd, 4), "tokens": self.tokens,
-                "feed": feed}
+                "started_at": self.started_at, "usd": round(self.usd, 4), "tokens": self.tokens, "feed": feed}
 
 
 def spin_advice(recent: list[dict]) -> dict[tuple[str, str], str]:
@@ -796,6 +796,8 @@ class Manager:
         ids = []
         self._prepare(slug)
         with self._lock:
+            if self._down:
+                raise ValueError("decompdecomp is quitting")
             for _ in range(max(1, min(int(count), MAX_AT_ONCE))):
                 model = name_model
                 if options.get("effort") and "#" not in model:  # an effort is a record of its own, as with the others
@@ -823,12 +825,15 @@ class Manager:
         except Exception as e:
             # Never leave a helper stuck in "starting" (which counts as live and blocks restart).
             s.state, s.why, s.error, s.thread = "paused", str(e), str(e), None
-            self._save(s)
+            with suppress(Exception):  # (what stopped the first save can stop this one: the first says why)
+                self._save(s)
             raise
 
     def restart(self, sid: str) -> None:
         """Start a stopped or paused helper again, by hand."""
         with self._lock:
+            if self._down:
+                raise ValueError("decompdecomp is quitting")
             s = self.sessions.get(sid)
             if s is None:
                 raise ValueError("no such helper")
@@ -849,22 +854,44 @@ class Manager:
         """Helpers the app stopped by quitting carry on, as their options are now (options_now)."""
         ids = []
         with self._lock:
-            for s in list(self.sessions.values()):
-                if s.state != "stopped" or s.stopped_by != BY_QUIT:
+            sessions = list(self.sessions.values())
+        for s in sessions:
+            with self._lock:
+                if self._down:
+                    break
+                if self.sessions.get(s.id) is not s or s.state != "stopped" or s.stopped_by != BY_QUIT:
                     continue
+            try:
                 try:
                     self.net.project_row(s.slug)
                 except NetworkError:
                     continue
                 options = self.options_now(s.kind, dict(s.options))
                 if options is None:
-                    s.stopped_by, s.why = BY_ITSELF, "its account or API endpoint was removed"
-                    self._save(s)
+                    with self._lock:
+                        if not self._down and self.sessions.get(s.id) is s \
+                                and s.state == "stopped" and s.stopped_by == BY_QUIT:
+                            s.stopped_by, s.why = BY_ITSELF, "its account or API endpoint was removed"
+                            self._save(s)
                     continue
-                s.options = options
                 self._prepare(s.slug)
-                self._launch(s)
-                ids.append(s.id)
+                with self._lock:
+                    # Project sync and preparation can take a while. stop(), restart(), start(), or shutdown may have
+                    # changed this session or taken its agent name while they ran; only launch one still eligible.
+                    if self._down:
+                        break
+                    if self.sessions.get(s.id) is not s or s.state != "stopped" or s.stopped_by != BY_QUIT:
+                        continue
+                    if s.agent_name in self._taken():
+                        s.stopped_by = BY_ITSELF
+                        s.why = f"{s.agent_name} works on another game right now: start a new helper instead"
+                        self._save(s)
+                        continue
+                    s.options = options
+                    self._launch(s)
+                    ids.append(s.id)
+            except Exception:  # one failing project must not keep the remaining helpers stopped
+                log.exception("could not resume helper %s (%s)", s.agent_name, s.slug)
         return ids
 
     def _prepare(self, slug: str) -> None:
@@ -922,12 +949,15 @@ class Manager:
                     s.state, s.stopped_by, s.until, s.todo = "stopped", by, None, ""
                     s.why = {BY_YOU: "stopped by you", BY_QUIT: "decompdecomp closed while it worked"}.get(by, s.why)
                     self._save(s)
+                elif sid is not None and s.state == "stopped" and s.stopped_by == BY_QUIT:
+                    s.stopped_by, s.why = by, "stopped by you"
+                    self._save(s)
             self._release(s)
 
     def stop_project(self, slug: str) -> None:
         """Stop every helper working on one project (by the user)."""
         for s in list(self.sessions.values()):
-            if s.slug == slug and s.state in LIVE:
+            if s.slug == slug and (s.state in LIVE or s.state == "stopped" and s.stopped_by == BY_QUIT):
                 self.stop(s.id)
 
     def remove(self, sid: str) -> None:
@@ -1007,9 +1037,10 @@ class Manager:
         """The app quits: every helper stops (they carry on when the app starts again), each with its whole process
         group, and so does anything a helper started that left its group (an `opencode serve` service): nothing the
         app started keeps running, or spending, after it. Waits up to STOP_GRACE seconds for them to end."""
-        if self._down:
-            return
-        self._down = True
+        with self._lock:
+            if self._down:
+                return
+            self._down = True
         processes = [s.proc for s in list(self.sessions.values())]  # retain Windows handles until _end_groups returns
         groups = {proc.pid for proc in processes if proc is not None and proc.poll() is None}
         self.stop()
@@ -1420,12 +1451,20 @@ class Manager:
                        f"matched{spent}")
         self._save(s)
 
-    def prompt(self, s: Session) -> str:
+    def prompt(self, s: Session, *, guides: bool = True) -> str:
         text = self._prompt(s)
-        # the know-how every session reads first, given up front (saves each session its first tool calls)
-        ov = self.net.overview(s.slug)  # (only its platform's parts: tools.for_platform)
-        text += "\nKnow-how you'd otherwise read with guide() (more topics: guide()):\n\n" + tools.up_front(
-            ov.get("platform") or "", ov.get("kind") or "", ov["compiler"]["toolchain"])
+        if guides:
+            # the know-how every session reads first, given up front (saves each session its first tool calls)
+            ov = self.net.overview(s.slug)  # (only its platform's parts: tools.for_platform)
+            text += "\nKnow-how you'd otherwise read with guide() (more topics: guide()):\n\n" + tools.up_front(
+                ov.get("platform") or "", ov.get("kind") or "", ov["compiler"]["toolchain"])
+        else:
+            from types import SimpleNamespace
+
+            from .tool_policy import visible
+            text = text.replace("guides are below", "guides are left out, to fit this model's context")
+            if visible(self.net, s.slug, ["guide"], SimpleNamespace(name=s.agent_name)):
+                text += "\n(Up-front guides omitted to fit this model's context; call guide() when you need a topic.)\n"
         if (known := self.net.knowledge.for_prompt(s.slug)):
             text += f"\n{known}\n"
         if (wish := self.net.instructions(s.slug)):
@@ -1433,7 +1472,8 @@ class Manager:
         if self.only_sent(s.slug, s.agent_name):
             text += ("\nThe project's owner set you to take only the functions they send you: claim_function without "
                      "a name hands them over. When it has nothing for you, end your session.\n")
-        elif (order := self.order_of(s.slug, s.agent_name) or self.net.claim_order(s.slug)):
+        elif s.options.get("task") != "readable" and (  # (claim_readable has its own)
+                order := self.order_of(s.slug, s.agent_name) or self.net.claim_order(s.slug)):
             text += (f"\nThe project's owner chose the order helpers take functions in: {network.CLAIM_ORDERS[order]}. "
                      "claim_function without a function follows it; one you name still comes.\n")
         return text
@@ -1448,7 +1488,7 @@ class Manager:
         def offers(fork: bool, console, **kw) -> set[str]:
             """The tools this helper gets: its console's, less those Agents & models turned off, so the prompt
             never points it at a tool its calls would be refused."""
-            return set(visible(self.net, s.slug, tools.tool_names(fork, console, **kw),
+            return set(visible(self.net, s.slug, tools.tool_names(fork, console, task="work", **kw),
                                SimpleNamespace(name=s.agent_name)))
         ov = self.net.overview(s.slug)
         count = s.options.get("per_session", PER_SESSION)

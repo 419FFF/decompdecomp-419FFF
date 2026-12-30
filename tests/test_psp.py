@@ -598,7 +598,7 @@ def test_sncs_cpp_names_are_given_back_to_the_games():
                                              "a_function_name_longer_than_twenty_six", "__0fEMathBmv"]
 
 
-@pytest.mark.skipif(toolchains.installed("psp-gcc-1.3.1") is None, reason="needs psp-gcc-1.3.1")
+@pytest.mark.skipif(any(toolchains.installed(t) is None for t in PSP.demo_tools), reason="needs the PSP demo's tools")
 def test_a_saved_psp_project_comes_back_with_what_was_set_aside(tmp_path):
     """The demo's work saved to plain files and opened on another computer: a match judged again, and a function
     set aside (the user's word here; agents' verdicts and a boundary report's leftover are kept the same way)

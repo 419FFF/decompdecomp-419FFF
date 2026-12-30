@@ -78,7 +78,7 @@ def test_the_compiler_answer_checks_by_itself(tmp_path, monkeypatch):
     monkeypatch.setattr(net, "start_survey", lambda slug: surveys.append(slug) or {"state": "running"})
     monkeypatch.setattr(net.rangechecks, "audit", lambda proj: audits.append(proj["slug"]) or 0)
     one = net.compiler_answer("game")
-    assert (one["compiler"], one["flags"], one["parts"]) == ("EE-GCC 2.95.3 (SN)", "-O2 -G8", [])
+    assert (one["compiler"], one["flags"], one["parts"]) == ("EE-GCC 2.95.3 (SN 136)", "-O2 -G8", [])
     assert surveys == audits == []
     part = {"start": 0x100000, "end": 0x100010, "toolchain": "ee-gcc-2.96", "flags": ["-O2", "-G0"]}
     net._update_cfg("game", lambda cfg: cfg.__setitem__("compiler_ranges", [part]))

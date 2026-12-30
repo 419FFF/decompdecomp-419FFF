@@ -56,7 +56,7 @@ STATE = ".decomp-wtf"
 # such a manifest may still say what as `set_aside_unimported`, which nothing reads any more.
 GAME, PROGRAM = "game", "program"
 SCOPES = (GAME, PROGRAM)
-_CONFIG_CACHE: dict[str, tuple] = {}  # objdiff.json path -> (stat key, parsed, units by name)
+_CONFIG_CACHE: dict[str, tuple] = {}  # objdiff.json path -> ForkProject._config_entry's answer
 _CONFIG_LOCK = threading.Lock()
 # A working copy (ForkProject.working_copy): what of the project is copied into it, and each copy made by this process
 # -> {file: the project's (mtime, size) when it was copied}
@@ -147,20 +147,29 @@ class Unit:
     auto: bool = False  # split off by dtk because no file covers it (auto_00_80003100_text)
 
 
-def write_whole(path: Path, text: str) -> None:
+def replace_file(src: Path, dst: Path) -> None:
+    """Atomically move `src` over `dst`, retrying briefly on Windows when a reader or scanner holds `dst` open."""
+    for wait in (0.01, 0.05, 0.1, 0.2, 0.5, 1.0, None):
+        try:
+            os.replace(src, dst)
+            return
+        except OSError as e:
+            # Windows raises PermissionError (WinError 5) or sharing violation (WinError 32) while another handle
+            # reads `dst` (e.g. a running ninja/configure or Windows Defender); retry only those transient locks.
+            if not isinstance(e, PermissionError) and getattr(e, "winerror", None) != 32:
+                raise
+            if wait is None:
+                raise
+            time.sleep(wait)
+
+
+def write_whole(path: Path, text: str, *, newline: str | None = None) -> None:
     """Write a file whole or not at all, by moving a new one over it: a reader in another thread sees the old text or
     the new, never half. Windows refuses the move while a reader has the file open, so it's tried again for a moment."""
     tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     try:
-        tmp.write_text(text, encoding="utf-8")
-        for wait in (0.01, 0.05, 0.2, None):
-            try:
-                os.replace(tmp, path)
-                return
-            except PermissionError:
-                if wait is None:
-                    raise
-                time.sleep(wait)
+        tmp.write_text(text, encoding="utf-8", newline=newline)
+        replace_file(tmp, path)
     finally:
         tmp.unlink(missing_ok=True)
 
@@ -1160,9 +1169,9 @@ class ForkProject:
 
     # ------------------------------------------------------------------ objdiff project
 
-    def _config_entry(self) -> tuple[tuple, dict, dict]:
-        """(stat key, objdiff.json, units by name), parsed once per change of the file: a big game's runs to
-        megabytes and every compile needs it."""
+    def _config_entry(self) -> tuple[tuple, dict, dict, tuple[Unit, ...], dict[str, tuple[Unit, ...]]]:
+        """(stat key, objdiff.json, units by name, all units, units by source path), parsed once per change of the
+        file: a big game's runs to megabytes and every compile needs it."""
         p = self.root / "objdiff.json"
         try:
             st = p.stat()
@@ -1184,10 +1193,15 @@ class ForkProject:
                         time.sleep(0.15)
                 st = p.stat()
                 key = (st.st_mtime_ns, st.st_size)
+                units = tuple(self._units_of(cfg))
                 by_name: dict[str, Unit] = {}
-                for u in self._units_of(cfg):
+                by_source_lists: dict[str, list[Unit]] = {}
+                for u in units:
                     by_name.setdefault(u.name, u)
-                hit = _CONFIG_CACHE[str(p)] = (key, cfg, by_name)
+                    if u.source:
+                        by_source_lists.setdefault(Path(u.source).as_posix(), []).append(u)
+                by_source = {src: tuple(items) for src, items in by_source_lists.items()}
+                hit = _CONFIG_CACHE[str(p)] = (key, cfg, by_name, units, by_source)
             return hit
 
     def objdiff_config(self) -> dict:
@@ -1207,7 +1221,7 @@ class ForkProject:
         return out
 
     def units(self) -> list[Unit]:
-        return self._units_of(self.objdiff_config())
+        return list(self._config_entry()[3])
 
     def unit(self, name: str) -> Unit:
         found = self._config_entry()[2].get(name)
@@ -1218,7 +1232,7 @@ class ForkProject:
     def units_for(self, rel: str) -> list[Unit]:
         """The units whose source file is `rel` (relative to the project root)."""
         want = Path(rel).as_posix()
-        return [u for u in self.units() if u.source and Path(u.source).as_posix() == want]
+        return list(self._config_entry()[4].get(want, ()))
 
     def diff_options(self, unit: Unit) -> dict:
         """What every diff of this unit is judged by: the progress report's rules with the project's and unit's options."""

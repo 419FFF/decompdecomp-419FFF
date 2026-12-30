@@ -4,14 +4,13 @@
 from __future__ import annotations
 
 import logging
-import os
 import threading
 import time
 
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
-from .. import updates, window
+from .. import site_config, updates, window
 from . import App
 
 page_log = logging.getLogger("decompdecomp.page")
@@ -50,21 +49,26 @@ def register(app: App) -> None:
             except ValueError as e:
                 return fail(e)
         refresh = request.query_params.get("refresh") == "1"
-        if not refresh and not checking():  # the user turned checks off: only "Check now" asks
+        if not refresh and not updates.checking():  # the user turned checks off: only "Check now" asks
             return JSONResponse({"disabled": True, "available": False, "current": updates.installed(),
                                  "job": updater.job})
-        return JSONResponse(await call(lambda: updater.status(refresh)))
 
-    def checking() -> bool:
-        return settings.data.get("check_updates", True) is not False and os.environ.get("DECOMP_UPDATES") != "off"
+        def read_status() -> dict:
+            if refresh and updates.checking():
+                # Refresh the feed before checking updates so "Check now" gets fresh release notes without a race.
+                site_config.refresh(force=True, timeout=updates.SITE_CONFIG_TIMEOUT)
+            return updater.status(refresh)
+
+        return JSONResponse(await call(read_status))
 
     def watch_updates() -> None:
         """Check now and then; with "install updates automatically" on, install one while no helper is working."""
         time.sleep(FIRST_CHECK_SECONDS)
         while True:
-            if not checking():
+            if not updates.checking():
                 time.sleep(CHECK_EVERY_SECONDS)
                 continue
+            site_config.refresh_async()
             try:
                 install_by_itself(updater, manager, settings)
             except (ValueError, OSError):

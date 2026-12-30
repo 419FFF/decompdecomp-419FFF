@@ -70,8 +70,9 @@ class Room:
 
     def __init__(self, net, slug: str):
         self.net, self.slug = net, slug
-        self.proj = net.project_row(slug)
-        self.fork = bool(net.fork_slug(slug))  # a git source tree (forkroom.py)
+        # (without a folder sync, here and in cfg: a room at a fixed address opens before the app's window answers)
+        self.proj = net.project_row(slug, sync=False)
+        self.fork = bool(net.fork_slug(slug, sync=False))  # a git source tree (forkroom.py)
         self._hits: dict[str, deque] = defaultdict(lambda: deque(maxlen=900))
         self._members: tuple[float, list] = (0.0, [])  # cached: every member polls, the list changes slowly
 
@@ -114,7 +115,7 @@ class Room:
 
     @property
     def cfg(self) -> dict:
-        return json.loads(self.net.project_row(self.slug)["config"])
+        return json.loads(self.net.project_row(self.slug, sync=False)["config"])
 
     def open_invite(self, keep: bool = False, **where) -> str:
         """Open the room and return its invite code: a new one, or with `keep` the current one (the room reopening
@@ -648,10 +649,11 @@ def _queued_saved_progress(net, proj, info: dict, room: str, url: str) -> tuple[
 class Link:
     """The guest's connection to a host's room."""
 
-    def __init__(self, net, slug: str, url: str, room: str, token: str, member: str, client: httpx.Client | None = None):
+    def __init__(self, net, slug: str, url: str, room: str, token: str, member: str, client: httpx.Client | None = None,
+                 *, sync: bool = True):
         self.net, self.slug, self.url, self.room, self.token, self.member = net, slug, url.rstrip("/"), room, token, member
         self.client = client or httpx.Client(timeout=httpx.Timeout(60, connect=15))
-        proj = net.project_row(slug)
+        proj = net.project_row(slug, sync=sync)
         try:
             self.project_id = proj["id"]
         except (KeyError, IndexError, TypeError):
@@ -673,7 +675,7 @@ class Link:
         self._stop = threading.Event()
         self._lock = threading.Lock()
         self._saved_progress_lock = threading.RLock()
-        self.fork = bool(net.fork_slug(slug))  # a git source tree: follows the host's commits (forkroom.py)
+        self.fork = bool(net.fork_slug(slug, sync=sync))  # a git source tree: follows the host's commits (forkroom.py)
         self.head = info.get("head", "")
 
     # -- transport
@@ -818,7 +820,7 @@ class Link:
             except progress.MALFORMED as e:
                 self.error = f"the host sent a function or symbol that can't be stored ({progress.why_malformed(e)})"
                 raise NetworkError(self.error) from None
-            net.apply_remote_layout(slug, functions, [{"size": 0, "kind": "data"} | s for s in symbols])
+            net.apply_remote_layout(slug, functions, symbols)
         if st.get("context"):
             net.apply_remote_context(slug, st["context"]["header"], st["context"]["version"])
             self.cursor["v"] = st["context"]["version"]

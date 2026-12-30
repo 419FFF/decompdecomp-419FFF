@@ -13,7 +13,7 @@ from decompnet.elfobj import extract_function
 from decompnet.project import compiler_config
 
 SONY = ('ee-gcc-2.96', 'ee-gcc-2.9-991111', 'ee-gcc-3.2')
-SN = ('ee-gcc-2.95.2', 'ee-gcc-2.95.3')
+SN = ('ee-gcc-2.95.2', 'ee-gcc-2.95.3-114', 'ee-gcc-2.95.3')
 MW = ('mwcps2-2.3.3', 'mwcps2-3.0.1')
 
 

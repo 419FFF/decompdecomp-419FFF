@@ -67,14 +67,26 @@ def boot_name(image) -> str | None:
 
 # a path a program names on its disc (`cdrom:\\GAME\\MAIN.EXE;1`)
 LOADS = re.compile(rb"cdrom0?:\\*((?:[A-Za-z0-9_]+\\)*[A-Za-z0-9_]+\.EXE)", re.I)
+LOADER_CODE_RATIO = 2  # the program it loads has at least this much more code than the loader
+
+
+def _looks_like_loader(boot: bytes, target: bytes) -> bool:
+    """Whether `boot` looks like a loader for `target` rather than a full game that can launch a demo .EXE.
+
+    A small loader is smaller overall than the game it boots; a splash-screen loader can be bigger because of its
+    picture, so when both have detectable code, compare code sizes instead."""
+    boot_span, target_span = text_range(boot), text_range(target)
+    if boot_span is not None and target_span is not None:
+        return target_span[1] - target_span[0] >= (boot_span[1] - boot_span[0]) * LOADER_CODE_RATIO
+    return len(target) > len(boot)
 
 
 def loaded_program(image, boot: bytes) -> tuple[str, bytes] | None:
     """(its path, its bytes) of the program the boot program loads, when that's a loader: a game whose code is
     another PS-X EXE on the disc, which the boot program names (one that shows a logo, then loads the game). The
-    biggest of those it names; None when it names none."""
+    biggest of those it names for which `boot` looks like a loader; None otherwise."""
     found = [(path, raw) for path in {m.group(1).decode("ascii") for m in LOADS.finditer(boot)}
-             if (raw := image.find(path)) is not None and is_exe(raw) and raw != boot]
+             if (raw := image.find(path)) is not None and is_exe(raw) and raw != boot and _looks_like_loader(boot, raw)]
     return max(found, key=lambda f: len(f[1]), default=None)
 
 

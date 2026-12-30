@@ -8,7 +8,10 @@ import hashlib
 import json
 import os
 import re
+import stat
+import threading
 import time
+from collections import OrderedDict
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -24,6 +27,11 @@ MAX_SOURCE = 64 * 1024
 MAX_INPUTS = 32 * 1024 * 1024
 MAX_FILES = 4096  # of what a revision hashes; files only walked past (a big game's sources) don't count
 MAX_TRIALS = 8
+HASH_CACHE_MAX = 16_384  # cached per-file input digests across projects
+# Skip caching files modified within 2 s: a same-size edit within one filesystem clock tick keeps its mtime.
+RACY_NS = 2_000_000_000
+_hash_lock = threading.Lock()
+_hash_cache: OrderedDict[tuple[str, bool], tuple[int, int, int, bytes]] = OrderedDict()
 # What the app writes into .decomp.wtf.json on its own (Check again's verdict and time, a PC game's analysis level and
 # Ghidra version): none of it selects a compiler or flag, and a revision must not go stale when it changes
 MANIFEST_BOOKKEEPING = frozenset({'rebuild', 'analysis', 'tools'})
@@ -71,7 +79,7 @@ def _included(root: Path, source: str, headers: set[str]) -> set[str]:
     their path, as any include directory could resolve the name. All of them where an include is a macro, which only
     the compiler can follow. So an agent's own header for one file doesn't make every other file's brief stale."""
     found: set[str] = set()
-    todo = [source]
+    todo = [source] if headers else []
     while todo:
         try:
             text = _read(root / todo.pop()).decode('utf-8', 'replace')
@@ -86,6 +94,36 @@ def _included(root: Path, source: str, headers: set[str]) -> set[str]:
                     found.add(rel)
                     todo.append(rel)
     return found
+
+
+def _hash_input(path, limit, cutoff, *, manifest=False):
+    """SHA-256 digest and raw size of a compile input, cached by (path, mtime_ns, size, ino) once stable."""
+    try:
+        st = path.stat()
+    except OSError as exc:
+        raise NetworkError('Cannot read project inputs; fix their paths and permissions before using patches.') from exc
+    if not stat.S_ISREG(st.st_mode) or st.st_size > limit:
+        raise NetworkError('Project inputs are too large or not regular files; use compile_and_diff.')
+    key = (str(path), manifest)
+    stamp = (st.st_mtime_ns, st.st_size, st.st_ino)
+    stable = st.st_mtime_ns <= cutoff
+    if stable:
+        with _hash_lock:
+            hit = _hash_cache.get(key)
+            if hit is not None and hit[:3] == stamp:
+                _hash_cache.move_to_end(key)
+                return hit[3], st.st_size
+    data = _read(path, limit)
+    raw_size = len(data)
+    hashed = _manifest_inputs(data) if manifest else data
+    file_digest = hashlib.sha256(hashed).digest()
+    if stable and raw_size == st.st_size:
+        with _hash_lock:
+            _hash_cache[key] = (*stamp, file_digest)
+            _hash_cache.move_to_end(key)
+            while len(_hash_cache) > HASH_CACHE_MAX:
+                _hash_cache.popitem(last=False)
+    return file_digest, raw_size
 
 
 def snapshot(engine, slug, function):
@@ -144,7 +182,7 @@ def snapshot(engine, slug, function):
                and rel.split('/')[0] not in {'tools', 'config', 'harness'} and (shared or rel.startswith('src/'))}
     inputs -= headers - _included(fp.root, unit.source, headers)
     digest = hashlib.sha256(json.dumps([fn['id'], fn['unit'], settings], sort_keys=True).encode())
-    total = 0
+    total, cutoff = 0, time.time_ns() - RACY_NS
     for name, path in [(name, fp.root / name) for name in sorted(inputs)] + [('target', unit.target)]:
         # External header links are intentionally outside the revision. Fresh builds and the ordinary judge still
         # run; do not follow directory links or turn a harmless SDK link into an unusable project.
@@ -154,11 +192,9 @@ def snapshot(engine, slug, function):
         if path is None or not path.exists():
             digest.update(name.encode() + b'\0missing\0')
             continue
-        data = _read(path, MAX_INPUTS - total)
-        total += len(data)
-        if name == '.decomp.wtf.json':
-            data = _manifest_inputs(data)
-        digest.update(name.encode() + b'\0' + data + b'\0')
+        file_digest, size = _hash_input(path, MAX_INPUTS - total, cutoff, manifest=name == '.decomp.wtf.json')
+        total += size
+        digest.update(name.encode() + b'\0' + file_digest + b'\0')
     return fn, source, digest.hexdigest()
 
 
@@ -266,58 +302,104 @@ def _locked(engine, slug, function, read=False):
         yield
 
 
-def preview(engine, agent, slug, function, source):
-    """Measure without bookkeeping or publication, restoring source and outputs on every exit."""
-    from .forkengine import _CHEAT, _strip_comments, scaled
+def _score_diff(engine, proj, fp, unit, fn, diff):
+    if unit.complete and fp.linkable() and diff.matched and not engine._verify(proj, fp)[0]:
+        return {'text': 'Rejected: linked game differs.', 'score': None, 'matched': False}
+    if diff.match_percent is None:
+        return {'text': 'The compiled object does not define this function.', 'score': None, 'matched': False}
+    from .forkengine import scaled, with_constant_values
+
+    diff.rows = with_constant_values(diff.rows, consoles.get(fp.platform), fp)
+    score = max(1, len(diff.literals)) if diff.literals else scaled(diff.match_percent, fn['n_insns'])
+    return {'text': f'{percent_text(diff.match_percent)} (score {score})\n' + diff.render(),
+            'score': score, 'matched': diff.matched}
+
+
+def _evaluate_candidate(engine, agent, proj, fp, unit, fn, symbol, path, after, baseline, protected, draft,
+                        on_write=None):
+    try:
+        _claim(engine, agent, fn)
+        if on_write is not None:
+            on_write()
+        draft.write(fp.root, path, after, lambda: path.write_text(after, encoding='utf-8'))
+        ok, log = _fresh_build(engine, proj, fp, unit)
+        if not ok:
+            return {'text': 'BUILD ERROR: ' + log[-1500:], 'score': None, 'matched': False}
+        diff = fp.diff(unit, symbol)
+        broken = sorted(n for n in protected if (diff.unit_scores.get(n) or 0) < 100)
+        if broken or baseline.matched and not diff.matched:
+            return {'text': 'Rejected: breaks existing matches.', 'score': None, 'matched': False, 'broken': broken}
+        return _score_diff(engine, proj, fp, unit, fn, diff)
+    except (ObjdiffError, ForkError) as exc:
+        return {'text': f'Comparison failed: {exc}', 'score': None, 'matched': False}
+
+
+def _restore_unit(engine, proj, fp, unit, path, raw):
+    path.write_bytes(raw)
+    restored, log = _fresh_build(engine, proj, fp, unit)
+    if unit.complete and fp.linkable() and restored:
+        restored, log = engine._build_all(proj, fp)
+    if not restored:
+        raise NetworkError('Preview restored the source but rebuilding it failed: ' + log[-1500:])
+
+
+@contextmanager
+def _trial_batch(engine, agent, slug, function, source, candidates):
+    """Build and diff the baseline once for a batch of candidates, yielding (baseline_result, evaluate),
+    then restore the original file and rebuild once on exit if anything was written."""
+    from .forkengine import _CHEAT, _strip_comments
 
     proj, fp, _ = engine.work(slug)
     fn = engine._fn(slug, function)
-    definition(engine, fn, source)
-    if _CHEAT.search(_strip_comments(source)):
-        raise NetworkError('Inline assembly and binary includes are not allowed.')
+    for src in (source, *candidates):
+        definition(engine, fn, src)
+        if _CHEAT.search(_strip_comments(src)):
+            raise NetworkError('Inline assembly and binary includes are not allowed.')
     unit = fp.unit(fn['unit'])
     symbol = engine._meta(fn).get('symbol') or fn['name']
-    with _locked(engine, slug, function), pending.guard(fp.root) as draft:
-        _claim(engine, agent, fn)
-        _, after, path, before = engine._place(proj, fp, unit, fn, source,
-                                                engine._names(engine._meta(fn), fn))
-        raw = path.read_bytes()
-        ok, log = _fresh_build(engine, proj, fp, unit)
-        if not ok:
-            return {'text': 'Baseline build failed; no trial applied.\n' + log[-1500:], 'score': None, 'matched': False}
-        try:
-            baseline = fp.diff(unit, symbol)
-        except (ObjdiffError, ForkError) as exc:
-            return {"text": f"Baseline comparison failed: {exc}", "score": None, "matched": False}
-        held = engine._held(proj, unit.name, before)
-        protected = {n for n, pct in baseline.unit_scores.items() if pct is not None and pct >= 100 and n not in held}
-        try:
-            _claim(engine, agent, fn)
-            draft.write(fp.root, path, after, lambda: path.write_text(after, encoding='utf-8'))
-            ok, log = _fresh_build(engine, proj, fp, unit)
-            if not ok:
-                return {'text': 'BUILD ERROR: ' + log[-1500:], 'score': None, 'matched': False}
-            diff = fp.diff(unit, symbol)
-            broken = sorted(n for n in protected if (diff.unit_scores.get(n) or 0) < 100)
-            if broken or baseline.matched and not diff.matched:
-                return {'text': 'Rejected: breaks existing matches.', 'score': None, 'matched': False, 'broken': broken}
-            if unit.complete and fp.linkable() and diff.matched and not engine._verify(proj, fp)[0]:
-                return {'text': 'Rejected: linked game differs.', 'score': None, 'matched': False}
-            if diff.match_percent is None:
-                return {'text': 'The compiled object does not define this function.', 'score': None, 'matched': False}
-            score = max(1, len(diff.literals)) if diff.literals else scaled(diff.match_percent, fn['n_insns'])
-            return {'text': f'{percent_text(diff.match_percent)} (score {score})\n' + diff.render(),
-                    'score': score, 'matched': diff.matched}
-        except (ObjdiffError, ForkError) as exc:
-            return {'text': f'Comparison failed: {exc}', 'score': None, 'matched': False}
-        finally:
+    names = engine._names(engine._meta(fn), fn)
+    _claim(engine, agent, fn)
+    _, after, path, before = engine._place(proj, fp, unit, fn, source, names)
+    raw = path.read_bytes()
+    ok, log = _fresh_build(engine, proj, fp, unit)
+    if not ok:
+        yield {'text': 'Baseline build failed; no trial applied.\n' + log[-1500:], 'score': None, 'matched': False}, None
+        return
+    try:
+        baseline = fp.diff(unit, symbol)
+    except (ObjdiffError, ForkError) as exc:
+        yield {'text': f'Baseline comparison failed: {exc}', 'score': None, 'matched': False}, None
+        return
+    baseline_result = _score_diff(engine, proj, fp, unit, fn, baseline)
+    parked = after != before  # in an #if the build leaves out: placed, it goes where the build sees it
+    if baseline_result['score'] is None and not parked:
+        yield baseline_result, None
+        return
+    held = engine._held(proj, unit.name, before)
+    protected = {n for n, pct in baseline.unit_scores.items() if pct is not None and pct >= 100 and n not in held}
+    # Place every candidate against the untouched original file before anything overwrites it.
+    placed = {cand: engine._place(proj, fp, unit, fn, cand, names)[1] for cand in candidates}
+    written = False
+    draft = pending.Draft(fp.root)  # (what a quit or a crash in the middle takes out of the file: app/pending.py)
+
+    def mark_written():
+        nonlocal written
+        written = True
+
+    def evaluate(cand_source):
+        return _evaluate_candidate(engine, agent, proj, fp, unit, fn, symbol, path, placed[cand_source],
+                                   baseline, protected, draft, on_write=mark_written)
+
+    try:
+        if parked:
+            baseline_result = _evaluate_candidate(engine, agent, proj, fp, unit, fn, symbol, path, after, baseline,
+                                                  protected, draft, on_write=mark_written)
+        yield baseline_result, evaluate
+    finally:
+        if written:
             path.write_bytes(raw)
             draft.keep()
-            restored, log = _fresh_build(engine, proj, fp, unit)
-            if unit.complete and fp.linkable() and restored:
-                restored, log = engine._build_all(proj, fp)
-            if not restored:
-                raise NetworkError('Preview restored the source but rebuilding it failed: ' + log[-1500:])
+            _restore_unit(engine, proj, fp, unit, path, raw)
 
 
 def _compact(result, preview_only=False):
@@ -392,17 +474,17 @@ def try_recipes(net, agent, slug, function, revision, recipes, apply=False):
         _claim(engine, agent, fn)
         if (over := _hold(net, agent, fn, function, slug)):
             return over
-        baseline = preview(engine, agent, slug, function, source)
-        judged = baseline['score'] is not None
-        best, winner = baseline['score'], None
-        rows = ['Baseline: ' + _compact(baseline, True)]
-        for name, candidate in variants if judged else ():
-            result = preview(engine, agent, slug, function, candidate)
-            rows.append(name + ': ' + _compact(result, True))
-            if result['score'] is not None and result['score'] < best:
-                best, winner = result['score'], (name, candidate)
-            if result['matched']:
-                break
+        with _trial_batch(engine, agent, slug, function, source, [cand for _, cand in variants]) as (baseline, evaluate):
+            judged = evaluate is not None and baseline['score'] is not None
+            best, winner = baseline['score'], None
+            rows = ['Baseline: ' + _compact(baseline, True)]
+            for name, candidate in variants if judged else ():
+                result = evaluate(candidate)
+                rows.append(name + ': ' + _compact(result, True))
+                if result['score'] is not None and result['score'] < best:
+                    best, winner = result['score'], (name, candidate)
+                if result['matched']:
+                    break
         changed = snapshot(engine, slug, function)[2] != revision
     # Release the batch lock before counting or applying. Counting records an attempt, which may read the project's
     # progress and needs none of the batch's locks; compile_patch reacquires the current unit's appropriate locks and

@@ -369,8 +369,10 @@ def test_a_harness_build_runs_each_file_through_its_own_runner_with_its_compiler
     cfg.write_text(cfg.read_text().replace("\nLTCG = False\n", "\nLTCG = True\n"))
     # what the build's last steps do isn't this test's: each leaves a mark
     (root / "tools/names.py").write_text(
-        'import os, sys\n'
-        'open(os.environ["DECOMP_TEST_NAMES"], "a").write(sys.argv[2] + "\\n")\n')
+        'import os\n'
+        'def wanted(info): return {}\n'
+        'def rename_object(config, obj):\n'
+        '    open(os.environ["DECOMP_TEST_NAMES"], "a").write(str(obj) + "\\n")\n')
     (root / "tools/dll2coff.py").write_text(
         'import sys\nfrom pathlib import Path\nout = Path(sys.argv[5])\n'
         'out.parent.mkdir(parents=True, exist_ok=True)\nout.write_text("cut from the DLL")\n'

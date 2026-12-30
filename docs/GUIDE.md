@@ -104,7 +104,7 @@ decompdecomp helps with these steps:
 | :-- | :-- |
 | **Live view** | A map of all the functions in the game. You see the tool calls and the scores of each agent in real time. |
 | **Autopilot** | Matches without cost. Code that occurs more than one time gets the C of its matched twin. Then machine drafts go to the judge. (Mario Party 6: 762 functions in 12 minutes.) |
-| **Permuter** | Rewrites near misses (at most 6% of the function differs) thousands of ways in the background, with decomp-permuter (install it in Compilers & tools). It uses spare cores at a low priority. The judge decides what matches. Without decomp-permuter, a few simple rewrites run instead. |
+| **Permuter** | Rewrites near misses (at most 6% of the function differs, or a score of 200 or less: one or two instructions) thousands of ways in the background, with decomp-permuter (install it in Compilers & tools). It uses spare cores at a low priority. The judge decides what matches. Without decomp-permuter, a few simple rewrites run instead. |
 | **Batches** | Agents write many small functions in one turn. decompdecomp judges them in one call. |
 | **Editor** | Each function has an editor. Write C, push Ctrl+Enter and look at the diff. |
 | **Suggestions** | Agents can suggest a different compiler, for the full game or for address ranges. decompdecomp tests each suggestion first. You apply it with one click, or let proven suggestions apply automatically (a setting of each game). |
@@ -198,7 +198,7 @@ the game.
 | :-- | :-- | :-- | :-- | :-- | :-- |
 | **Nintendo 64** | ★ **Recommended** | ✓ ROM | KMC GCC 2.7.2 · IDO 5.3 / 7.1 | ✓ export | ✓ |
 | **PlayStation** | Beta | ✓ disc (BIN, ISO, CHD) or PS-X EXE | GCC 2.5.7 · 2.6.0 · 2.6.3 · 2.7.2 (and CDK) · 2.8.0 · 2.8.1 · EGCS 2.91.66 · 2.95.2 (PSY-Q), with maspsx | ✓ export | ✓ |
-| **PlayStation 2** | Beta | ✓ disc or ELF | EE-GCC 2.9 · 2.95.2/2.95.3 (SN) · 2.96 · 3.2 · CodeWarrior 2.3.3 / 3.0.1 | ✓ export | ✓ |
+| **PlayStation 2** | Beta | ✓ disc or ELF | EE-GCC 2.9 · 2.95.2 · 2.95.3 114 / 136 (SN) · 2.96 · 3.2 · CodeWarrior 2.3.3 / 3.0.1 | ✓ export | ✓ |
 | **PS3** | Beta | ✓ program (decrypted EBOOT.ELF; a SELF is refused) | ps3dev GCC (free) · your own SDK's ppu-lv2-gcc and SNC | — | |
 | **PlayStation 4** | Beta | ✓ decrypted x86-64 Orbis ELF (Linux x86-64, including WSL 2) | Public Clang 5.0.2 (verify per game) | — | ✓ |
 | **PSP** | Beta | ✓ UMD image (ISO, CSO, CHD) with its other modules, or ELF/PRX, unencrypted or decrypted | CodeWarrior for PSP 3.0.1 · PSP SDK GCC 3.3.3 · SN pspsnc | ✓ export | ✓ |
@@ -299,8 +299,9 @@ once before importing a game that needs one.
 `curl -fsSL https://decompdecomp.xyz/install.sh | bash -s -- --source branch:main` until a Mac-capable
 release is tagged. The installer creates `~/Applications/decompdecomp.app`; the app uses a native Cocoa/WebKit
 window and Finder file dialogs. On Apple Silicon, the pinned Intel KMC compiler and binutils need Rosetta 2: run
-`softwareupdate --install-rosetta` and accept Apple's license if you agree. PS1/PS2 period compilers are Linux-only,
-and there is no macOS menu bar tray icon yet. Running `decomp` reopens the window while helpers continue.
+`softwareupdate --install-rosetta` and accept Apple's license if you agree. Sony's PS2 and
+PSP GCCs run in an optional local Linux VM ([setup](linux-compiler-vm.md)); some PS1 compilers are Linux-only, and
+there is no macOS menu bar tray icon yet. Running `decomp` reopens the window while helpers continue.
 
 **Its window and the tray.** decompdecomp opens in a window of its own. Linux uses GTK and WebKitGTK from your
 system, macOS uses Cocoa and WebKit, and Windows uses WebView2. Only that window can open the app: its address
@@ -316,10 +317,10 @@ The project's headers are written once for each version and read in place, rathe
 Settings → **Compile folder** (or `DECOMP_COMPILE_DIR`, which takes its place for one launch) puts these files in a
 folder you choose — a RAM disk is best, since a Deep permuter search compiles thousands of times and every write wears
 an SSD. Left empty, Linux uses `/dev/shm` (its own RAM disk) and macOS and Windows the app's own folder, `.decomp/tmp`
-beside your projects, on the disk. This covers the compilers that run directly on your computer: on Linux all of them,
-on macOS all but those that run in the Linux runner, and on Windows only those not run in WSL. A GameCube, Wii, DS, PC,
-Xbox or PS4 game started from scratch builds in a copy there too: its project folder is written only when something is
-kept. The temporary files of compilers run through wine don't go there, and forks don't use it.
+beside your projects, on the disk. On Windows, compilers that run in WSL (PS2's EE-GCC and others) work in WSL's own
+`/dev/shm` instead, which is memory: there's nothing to set. A GameCube, Wii, DS, PC, Xbox or PS4 game started from
+scratch builds in a copy there too: its project folder is written only when something is kept. The temporary files of
+compilers run through wine don't go there, and forks don't use it.
 
 ## On a server: decomp serve
 

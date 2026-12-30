@@ -481,6 +481,7 @@ async function renderProjectSettings(keepRemoved = false) {
   if (!ov) return;
   if (!keepRemoved) S.removedParts = [];  // a Removed part stays only for the remove that made it, not the next redraw
   renderSaveLocation(ov);
+  loadShowcaseInfo();
   const fork = ov.kind === "fork";
   $("installedCompilerTest").hidden = fork && !(ov.compilers || []).length;  // (a fork whose files each have a compiler: DS, GameCube/Wii, Xbox)
   $("reimportGame").hidden = fork && !ov.reimports;  // (a PC project analyses its program again)
@@ -731,8 +732,9 @@ $("saveGo").onclick = async () => {
     input.value = r.folder;
     $("saveState").textContent = `saved ${clock(Date.now() / 1000).slice(0, 5)}`;
     log.hidden = false;
-    log.textContent = kind === "fork" ? `Saved ${plural(r.best || 0, "closest attempt")} to ${r.folder}/best.`
-      : `Saved to ${r.folder}: ${plural(r.matched || 0, "matched function")}, ${plural(r.best || 0, "best attempt")}.`;
+    log.textContent = (kind === "fork" ? `Saved ${plural(r.best || 0, "closest attempt")} to ${r.folder}/best.`
+      : `Saved to ${r.folder}: ${plural(r.matched || 0, "matched function")}, ${plural(r.best || 0, "best attempt")}.`)
+      + (r.showcase_publishing ? " Updating showcase in the background." : "");
   } catch (e) { if (slug === S.slug) showJobError(log, e.message); } finally { finish(); }
 };
 
@@ -1263,3 +1265,153 @@ $("dialogBody").addEventListener("click", async (e) => {
   }
   await loadCompilerComparison();
 });
+
+/* ------------------------------------------------------------------ showcase (decompdecomp.xyz) */
+let showcaseInfo = null, showcaseSlugLoaded = "";
+const _safeShowcaseHref = (url) => (typeof url === "string" && /^https:\/\//i.test(url) ? url : "");
+
+function renderShowcasePanel(info) {
+  if (!$("showcasePanel") || !info) return;
+  showcaseInfo = info;
+  const enabled = info.enabled !== false;
+  if ($("showcaseDisabledNote")) $("showcaseDisabledNote").hidden = enabled;
+  const submit = $("showcaseSubmitBtn");
+  if (submit) submit.href = _safeShowcaseHref(info.submit_url) || "https://decompdecomp.xyz/projects#submit";
+  if ($("showcaseState")) {
+    $("showcaseState").textContent = !enabled ? "disabled"
+      : info.last_published_at ? "synced"
+      : info.showcase_configured ? "configured"
+      : "optional";
+  }
+  if ($("showcaseSlug")) $("showcaseSlug").value = info.showcase_slug || "";
+  if ($("showcaseToken")) {
+    $("showcaseToken").value = "";
+    $("showcaseToken").placeholder = info.showcase_configured
+      ? (info.token_hint ? `Saved (${info.token_hint}) — paste to replace` : "Token saved — paste to replace")
+      : "Paste publish token from decompdecomp.xyz";
+  }
+  if ($("showcaseClearToken")) $("showcaseClearToken").hidden = !info.showcase_configured;
+  if ($("showcaseAutoPublish")) $("showcaseAutoPublish").checked = !!info.auto_publish;
+  if ($("showcaseIncludeModels")) $("showcaseIncludeModels").checked = !!info.include_models;
+  if ($("showcasePublishBtn")) $("showcasePublishBtn").disabled = !enabled;
+  if ($("showcaseSyncDetails") && info.showcase_configured) $("showcaseSyncDetails").open = true;
+  if ($("showcaseStatus")) {
+    const parts = [];
+    if (info.last_published_at) parts.push(`<span>Last published ${esc(info.last_published_at)}</span>`);
+    else if (info.showcase_configured) parts.push(`<span>Ready to publish progress.</span>`);
+    if (info.card_markdown) parts.push(`<span>Saved README.md embeds your showcase progress card.</span>`);
+    const link = _safeShowcaseHref(info.project_url);
+    if (link) parts.push(`<a class="link" href="${esc(link)}" target="_blank" rel="noopener noreferrer">View on showcase ↗</a>`);
+    $("showcaseStatus").innerHTML = parts.join("");
+  }
+}
+
+async function loadShowcaseInfo() {
+  if (!$("showcasePanel") || !S.slug) return;
+  const slug = S.slug;
+  if (showcaseSlugLoaded !== slug) {
+    showcaseSlugLoaded = slug;
+    if ($("showcaseLog")) { $("showcaseLog").textContent = ""; $("showcaseLog").hidden = true; }
+    if ($("showcaseStatus")) $("showcaseStatus").innerHTML = "";
+  }
+  try {
+    const info = await api(`/api/showcase/info?slug=${encodeURIComponent(slug)}`);
+    if (slug !== S.slug) return;
+    renderShowcasePanel(info);
+  } catch (e) {
+    if (slug === S.slug && $("showcaseStatus")) $("showcaseStatus").textContent = e.message || "";
+  }
+}
+
+if ($("showcaseSaveBtn")) {
+  $("showcaseSaveBtn").onclick = async () => {
+    const slug = S.slug, log = $("showcaseLog");
+    const controls = [$("showcaseSaveBtn"), $("showcasePublishBtn"), $("showcaseClearToken")].filter(Boolean);
+    const finish = beginWork(log, "Saving showcase settings", controls, "Showcase settings saved.");
+    showJobError(log, "");
+    try {
+      const tokenVal = ($("showcaseToken")?.value || "").trim();
+      const body = {
+        slug,
+        showcase_slug: ($("showcaseSlug")?.value || "").trim(),
+        auto_publish: !!$("showcaseAutoPublish")?.checked,
+        include_models: !!$("showcaseIncludeModels")?.checked,
+      };
+      if (tokenVal) body.token = tokenVal;
+      const info = await api("/api/showcase/config", { method: "POST", body });
+      if (slug !== S.slug) return;
+      renderShowcasePanel(info);
+      log.hidden = true;
+      toast("Showcase settings saved.");
+    } catch (e) {
+      if (slug === S.slug) showJobError(log, e.message);
+    } finally {
+      finish();
+      if (slug === S.slug && $("showcasePublishBtn") && showcaseInfo) {
+        $("showcasePublishBtn").disabled = showcaseInfo.enabled === false;
+      }
+    }
+  };
+}
+
+if ($("showcaseClearToken")) {
+  $("showcaseClearToken").onclick = async () => {
+    const slug = S.slug, log = $("showcaseLog");
+    const controls = [$("showcaseSaveBtn"), $("showcasePublishBtn"), $("showcaseClearToken")].filter(Boolean);
+    const finish = beginWork(log, "Clearing publish token", controls, "Publish token cleared.");
+    showJobError(log, "");
+    try {
+      const info = await api("/api/showcase/config", { method: "POST", body: { slug, clear_token: true } });
+      if (slug !== S.slug) return;
+      renderShowcasePanel(info);
+      log.hidden = true;
+      toast("Showcase publish token cleared.");
+    } catch (e) {
+      if (slug === S.slug) showJobError(log, e.message);
+    } finally {
+      finish();
+      if (slug === S.slug && $("showcasePublishBtn") && showcaseInfo) {
+        $("showcasePublishBtn").disabled = showcaseInfo.enabled === false;
+      }
+    }
+  };
+}
+
+if ($("showcasePublishBtn")) {
+  $("showcasePublishBtn").onclick = async () => {
+    const slug = S.slug, log = $("showcaseLog");
+    const controls = [$("showcasePublishBtn"), $("showcaseSaveBtn"), $("showcaseClearToken")].filter(Boolean);
+    const finish = beginWork(log, "Publishing progress to showcase", controls, "Progress published.");
+    showJobError(log, "");
+    try {
+      const body = {
+        slug,
+        showcase_slug: ($("showcaseSlug")?.value || "").trim() || undefined,
+        token: ($("showcaseToken")?.value || "").trim() || undefined,
+        include_models: !!$("showcaseIncludeModels")?.checked,
+      };
+      const res = await api("/api/showcase/publish", { method: "POST", body });
+      if (slug !== S.slug) return;
+      if ($("showcaseState")) $("showcaseState").textContent = "synced";
+      const parts = [
+        `<span>Published ${res.match_percent != null ? `${esc(String(res.match_percent))}%` : "progress"}${res.last_published_at ? ` (${esc(res.last_published_at)})` : ""}</span>`,
+      ];
+      const pageUrl = _safeShowcaseHref(res.url);
+      const badgeUrl = _safeShowcaseHref(res.badge_url);
+      const cardUrl = _safeShowcaseHref(res.card_url);
+      if (pageUrl) parts.push(`<a class="link" href="${esc(pageUrl)}" target="_blank" rel="noopener noreferrer">Project page ↗</a>`);
+      if (badgeUrl) parts.push(`<a class="link" href="${esc(badgeUrl)}" target="_blank" rel="noopener noreferrer">Badge ↗</a>`);
+      if (cardUrl) parts.push(`<a class="link" href="${esc(cardUrl)}" target="_blank" rel="noopener noreferrer">Card ↗</a>`);
+      if ($("showcaseStatus")) $("showcaseStatus").innerHTML = parts.join("");
+      log.hidden = true;
+      toast("Progress published to showcase.", "match");
+    } catch (e) {
+      if (slug === S.slug) showJobError(log, e.message);
+    } finally {
+      finish();
+      if (slug === S.slug && $("showcasePublishBtn") && showcaseInfo) {
+        $("showcasePublishBtn").disabled = showcaseInfo.enabled === false;
+      }
+    }
+  };
+}

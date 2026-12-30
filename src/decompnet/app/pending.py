@@ -78,7 +78,8 @@ class Draft:
     def hold(self, root: Path, path: Path, after: str) -> None:
         """Before `after` is written to `path`: note what is there now."""
         try:
-            before = path.read_bytes()
+            # (another candidate of the same trial: what to put back is still what was there before the first)
+            before = self.held[1] if self.held is not None and self.held[0] == path else path.read_bytes()
         except FileNotFoundError:
             return
         self.held = (path, before)

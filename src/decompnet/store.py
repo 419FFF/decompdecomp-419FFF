@@ -119,7 +119,18 @@ MIGRATIONS = [
     ("functions", "gone_mark", "TEXT"),                        # meta's gone (network.IN_BUILD)
     ("functions", "last_checked", "REAL"),                    # latest attempt, including failed compiles
     ("functions", "last_improved", "REAL"),                   # latest compiled attempt that improved the score
+    ("projects", "kind", "TEXT"),                             # config's kind (PROJECT_KIND_TRIGGERS: DIRTY_TRIGGERS)
 ]
+
+# A project's kind (`rom`, `fork`) kept in a column of its own so DIRTY_TRIGGERS check `kind='rom'` instead of
+# parsing projects.config JSON on every row write (projects.config can hold tens of kilobytes of settings).
+PROJECT_KIND = "CASE WHEN json_valid(NEW.config) THEN json_extract(NEW.config, '$.kind') END"
+PROJECT_KIND_TRIGGERS = f"""
+CREATE TRIGGER IF NOT EXISTS projects_kind_insert AFTER INSERT ON projects WHEN NEW.config IS NOT NULL
+BEGIN UPDATE projects SET kind={PROJECT_KIND} WHERE id=NEW.id; END;
+CREATE TRIGGER IF NOT EXISTS projects_kind_update AFTER UPDATE OF config ON projects
+BEGIN UPDATE projects SET kind={PROJECT_KIND} WHERE id=NEW.id; END;
+"""
 
 # What the counts ask of each function's meta, copied into columns of their own: an index can hold a column, and
 # answer the counts alone. An index on json_extract(meta, ...) does that from SQLite 3.50 (3.47 doesn't): older ones
@@ -157,19 +168,22 @@ END;
 
 # Created after the migrations above: they name columns older databases get from MIGRATIONS. A trigger only marks what
 # a progress folder's render actually reads (saves._render), so work that stays in the database costs nothing.
+# Dropped and recreated on open so existing databases switch from json_extract(config, '$.kind') to projects.kind.
 DIRTY_TRIGGERS = """
-CREATE TRIGGER IF NOT EXISTS progress_dirty_functions_insert AFTER INSERT ON functions
-WHEN EXISTS (SELECT 1 FROM projects WHERE id=NEW.project_id AND CASE WHEN json_valid(config) THEN json_extract(config,'$.kind') END='rom')
+DROP TRIGGER IF EXISTS progress_dirty_functions_insert;
+CREATE TRIGGER progress_dirty_functions_insert AFTER INSERT ON functions
+WHEN EXISTS (SELECT 1 FROM projects WHERE id=NEW.project_id AND kind='rom')
 BEGIN
   INSERT OR IGNORE INTO progress_dirty(project_id) VALUES(NEW.project_id);
   UPDATE progress_dirty SET token=lower(hex(randomblob(16))), functions=1 WHERE project_id=NEW.project_id;
   INSERT OR REPLACE INTO progress_dirty_file(project_id,name,token)
     SELECT NEW.project_id, NEW.name, token FROM progress_dirty WHERE project_id=NEW.project_id;
 END;
-CREATE TRIGGER IF NOT EXISTS progress_dirty_functions_update
+DROP TRIGGER IF EXISTS progress_dirty_functions_update;
+CREATE TRIGGER progress_dirty_functions_update
 AFTER UPDATE OF name,vram,size,status,matched_source,matched_agent_id,best_source,best_score,best_agent_id,readable,meta
 ON functions
-WHEN EXISTS (SELECT 1 FROM projects WHERE id=NEW.project_id AND CASE WHEN json_valid(config) THEN json_extract(config,'$.kind') END='rom')
+WHEN EXISTS (SELECT 1 FROM projects WHERE id=NEW.project_id AND kind='rom')
 BEGIN
   INSERT OR IGNORE INTO progress_dirty(project_id) VALUES(NEW.project_id);
   UPDATE progress_dirty SET token=lower(hex(randomblob(16))), functions=1 WHERE project_id=NEW.project_id;
@@ -178,75 +192,86 @@ BEGIN
   INSERT OR REPLACE INTO progress_dirty_file(project_id,name,token)
     SELECT NEW.project_id, NEW.name, token FROM progress_dirty WHERE project_id=NEW.project_id;
 END;
-CREATE TRIGGER IF NOT EXISTS progress_dirty_functions_delete AFTER DELETE ON functions
-WHEN EXISTS (SELECT 1 FROM projects WHERE id=OLD.project_id AND CASE WHEN json_valid(config) THEN json_extract(config,'$.kind') END='rom')
+DROP TRIGGER IF EXISTS progress_dirty_functions_delete;
+CREATE TRIGGER progress_dirty_functions_delete AFTER DELETE ON functions
+WHEN EXISTS (SELECT 1 FROM projects WHERE id=OLD.project_id AND kind='rom')
 BEGIN
   INSERT OR IGNORE INTO progress_dirty(project_id) VALUES(OLD.project_id);
   UPDATE progress_dirty SET token=lower(hex(randomblob(16))), functions=1 WHERE project_id=OLD.project_id;
   INSERT OR REPLACE INTO progress_dirty_file(project_id,name,token)
     SELECT OLD.project_id, OLD.name, token FROM progress_dirty WHERE project_id=OLD.project_id;
 END;
-CREATE TRIGGER IF NOT EXISTS progress_dirty_notes_insert AFTER INSERT ON notes
-WHEN EXISTS (SELECT 1 FROM projects WHERE id=NEW.project_id AND CASE WHEN json_valid(config) THEN json_extract(config,'$.kind') END='rom')
+DROP TRIGGER IF EXISTS progress_dirty_notes_insert;
+CREATE TRIGGER progress_dirty_notes_insert AFTER INSERT ON notes
+WHEN EXISTS (SELECT 1 FROM projects WHERE id=NEW.project_id AND kind='rom')
 BEGIN
   INSERT OR IGNORE INTO progress_dirty(project_id) VALUES(NEW.project_id);
   UPDATE progress_dirty SET token=lower(hex(randomblob(16))), metadata=1 WHERE project_id=NEW.project_id;
 END;
-CREATE TRIGGER IF NOT EXISTS progress_dirty_notes_update AFTER UPDATE OF project_id,function_id,agent_id,text ON notes
-WHEN EXISTS (SELECT 1 FROM projects WHERE id=NEW.project_id AND CASE WHEN json_valid(config) THEN json_extract(config,'$.kind') END='rom')
+DROP TRIGGER IF EXISTS progress_dirty_notes_update;
+CREATE TRIGGER progress_dirty_notes_update AFTER UPDATE OF project_id,function_id,agent_id,text ON notes
+WHEN EXISTS (SELECT 1 FROM projects WHERE id=NEW.project_id AND kind='rom')
 BEGIN
   INSERT OR IGNORE INTO progress_dirty(project_id) VALUES(NEW.project_id);
   UPDATE progress_dirty SET token=lower(hex(randomblob(16))), metadata=1 WHERE project_id=NEW.project_id;
 END;
-CREATE TRIGGER IF NOT EXISTS progress_dirty_notes_delete AFTER DELETE ON notes
-WHEN EXISTS (SELECT 1 FROM projects WHERE id=OLD.project_id AND CASE WHEN json_valid(config) THEN json_extract(config,'$.kind') END='rom')
+DROP TRIGGER IF EXISTS progress_dirty_notes_delete;
+CREATE TRIGGER progress_dirty_notes_delete AFTER DELETE ON notes
+WHEN EXISTS (SELECT 1 FROM projects WHERE id=OLD.project_id AND kind='rom')
 BEGIN
   INSERT OR IGNORE INTO progress_dirty(project_id) VALUES(OLD.project_id);
   UPDATE progress_dirty SET token=lower(hex(randomblob(16))), metadata=1 WHERE project_id=OLD.project_id;
 END;
-CREATE TRIGGER IF NOT EXISTS progress_dirty_headers_insert AFTER INSERT ON context_versions
-WHEN EXISTS (SELECT 1 FROM projects WHERE id=NEW.project_id AND CASE WHEN json_valid(config) THEN json_extract(config,'$.kind') END='rom')
+DROP TRIGGER IF EXISTS progress_dirty_headers_insert;
+CREATE TRIGGER progress_dirty_headers_insert AFTER INSERT ON context_versions
+WHEN EXISTS (SELECT 1 FROM projects WHERE id=NEW.project_id AND kind='rom')
 BEGIN
   INSERT OR IGNORE INTO progress_dirty(project_id) VALUES(NEW.project_id);
   UPDATE progress_dirty SET token=lower(hex(randomblob(16))), headers=1 WHERE project_id=NEW.project_id;
 END;
-CREATE TRIGGER IF NOT EXISTS progress_dirty_headers_update AFTER UPDATE OF project_id,header,unit ON context_versions
-WHEN EXISTS (SELECT 1 FROM projects WHERE id=NEW.project_id AND CASE WHEN json_valid(config) THEN json_extract(config,'$.kind') END='rom')
+DROP TRIGGER IF EXISTS progress_dirty_headers_update;
+CREATE TRIGGER progress_dirty_headers_update AFTER UPDATE OF project_id,header,unit ON context_versions
+WHEN EXISTS (SELECT 1 FROM projects WHERE id=NEW.project_id AND kind='rom')
 BEGIN
   INSERT OR IGNORE INTO progress_dirty(project_id) VALUES(NEW.project_id);
   UPDATE progress_dirty SET token=lower(hex(randomblob(16))), headers=1 WHERE project_id=NEW.project_id;
 END;
-CREATE TRIGGER IF NOT EXISTS progress_dirty_headers_delete AFTER DELETE ON context_versions
-WHEN EXISTS (SELECT 1 FROM projects WHERE id=OLD.project_id AND CASE WHEN json_valid(config) THEN json_extract(config,'$.kind') END='rom')
+DROP TRIGGER IF EXISTS progress_dirty_headers_delete;
+CREATE TRIGGER progress_dirty_headers_delete AFTER DELETE ON context_versions
+WHEN EXISTS (SELECT 1 FROM projects WHERE id=OLD.project_id AND kind='rom')
 BEGIN
   INSERT OR IGNORE INTO progress_dirty(project_id) VALUES(OLD.project_id);
   UPDATE progress_dirty SET token=lower(hex(randomblob(16))), headers=1 WHERE project_id=OLD.project_id;
 END;
-CREATE TRIGGER IF NOT EXISTS progress_dirty_symbols_insert AFTER INSERT ON symbols
-WHEN EXISTS (SELECT 1 FROM projects WHERE id=NEW.project_id AND CASE WHEN json_valid(config) THEN json_extract(config,'$.kind') END='rom')
+DROP TRIGGER IF EXISTS progress_dirty_symbols_insert;
+CREATE TRIGGER progress_dirty_symbols_insert AFTER INSERT ON symbols
+WHEN EXISTS (SELECT 1 FROM projects WHERE id=NEW.project_id AND kind='rom')
 BEGIN
   INSERT OR IGNORE INTO progress_dirty(project_id) VALUES(NEW.project_id);
   UPDATE progress_dirty SET token=lower(hex(randomblob(16))), metadata=1 WHERE project_id=NEW.project_id;
 END;
-CREATE TRIGGER IF NOT EXISTS progress_dirty_symbols_update AFTER UPDATE OF project_id,name,address,size,kind ON symbols
-WHEN EXISTS (SELECT 1 FROM projects WHERE id=NEW.project_id AND CASE WHEN json_valid(config) THEN json_extract(config,'$.kind') END='rom')
+DROP TRIGGER IF EXISTS progress_dirty_symbols_update;
+CREATE TRIGGER progress_dirty_symbols_update AFTER UPDATE OF project_id,name,address,size,kind ON symbols
+WHEN EXISTS (SELECT 1 FROM projects WHERE id=NEW.project_id AND kind='rom')
 BEGIN
   INSERT OR IGNORE INTO progress_dirty(project_id) VALUES(NEW.project_id);
   UPDATE progress_dirty SET token=lower(hex(randomblob(16))), metadata=1 WHERE project_id=NEW.project_id;
 END;
-CREATE TRIGGER IF NOT EXISTS progress_dirty_symbols_delete AFTER DELETE ON symbols
-WHEN EXISTS (SELECT 1 FROM projects WHERE id=OLD.project_id AND CASE WHEN json_valid(config) THEN json_extract(config,'$.kind') END='rom')
+DROP TRIGGER IF EXISTS progress_dirty_symbols_delete;
+CREATE TRIGGER progress_dirty_symbols_delete AFTER DELETE ON symbols
+WHEN EXISTS (SELECT 1 FROM projects WHERE id=OLD.project_id AND kind='rom')
 BEGIN
   INSERT OR IGNORE INTO progress_dirty(project_id) VALUES(OLD.project_id);
   UPDATE progress_dirty SET token=lower(hex(randomblob(16))), metadata=1 WHERE project_id=OLD.project_id;
 END;
-CREATE TRIGGER IF NOT EXISTS progress_dirty_agent_rename AFTER UPDATE OF name ON agents
-WHEN EXISTS (SELECT 1 FROM projects WHERE CASE WHEN json_valid(config) THEN json_extract(config,'$.kind') END='rom')
+DROP TRIGGER IF EXISTS progress_dirty_agent_rename;
+CREATE TRIGGER progress_dirty_agent_rename AFTER UPDATE OF name ON agents
+WHEN EXISTS (SELECT 1 FROM projects WHERE kind='rom')
 BEGIN
   INSERT OR IGNORE INTO progress_dirty(project_id)
-    SELECT id FROM projects WHERE CASE WHEN json_valid(config) THEN json_extract(config,'$.kind') END='rom';
+    SELECT id FROM projects WHERE kind='rom';
   UPDATE progress_dirty SET token=lower(hex(randomblob(16))), metadata=1
-    WHERE project_id IN (SELECT id FROM projects WHERE CASE WHEN json_valid(config) THEN json_extract(config,'$.kind') END='rom');
+    WHERE project_id IN (SELECT id FROM projects WHERE kind='rom');
 END;
 """
 
@@ -305,12 +330,20 @@ class Store:
                 FROM measured GROUP BY function_id
             ) UPDATE functions SET last_checked=recency.checked,last_improved=recency.improved
               FROM recency WHERE functions.id=recency.function_id""")
-        self.conn.executescript(DIRTY_TRIGGERS)
+        self.conn.execute(
+            "UPDATE projects SET kind = json_extract(config, '$.kind') "
+            "WHERE kind IS NULL AND json_valid(config) AND json_extract(config, '$.kind') IS NOT NULL"
+        )
+        self.conn.executescript(PROJECT_KIND_TRIGGERS)
+        self.conn.executescript(f"BEGIN;\n{DIRTY_TRIGGERS}\nCOMMIT;")
         self.conn.executescript(TALLY_TRIGGERS)
         self.conn.executescript(MARK_TRIGGERS)
         if "aside_mark" in added:  # once: the marks of every function there is
             self.conn.execute(f"UPDATE functions SET {MARKS.replace('NEW.', '')} WHERE meta IS NOT NULL")
         self.conn.execute("CREATE INDEX IF NOT EXISTS idx_attempts_agent_time ON attempts(agent_id, created_at)")
+        # per-function attempt history and stall checks for one agent (network.py, autopilot, drafts)
+        self.conn.execute("CREATE INDEX IF NOT EXISTS idx_attempts_fn_agent_time "
+                          "ON attempts(function_id, agent_id, created_at)")
         self.conn.execute("CREATE INDEX IF NOT EXISTS idx_functions_unit ON functions(project_id, unit, status)")
         # the room looks a function up by its address for every match, best attempt and note the host sends: without
         # this each lookup read every function's assembly and sources (89 ms for 18,800 functions; now 0.02)
@@ -326,6 +359,9 @@ class Store:
         # a project's last activity, for the project list and its page: read every one of its events (9 ms for ten
         # projects with 51,000 events, each sidebar ask; now 0.03)
         self.conn.execute("CREATE INDEX IF NOT EXISTS idx_events_project_time ON events(project_id, created_at)")
+        # per-agent project event checks during claiming (releases and expiries: network.py, engine/judging.py)
+        self.conn.execute("CREATE INDEX IF NOT EXISTS idx_events_proj_kind_agent_time "
+                          "ON events(project_id, kind, agent_id, created_at)")
         # a unit's latest header (Network._context), the units that have one, and their newest versions: without this
         # each look-up read every header version of the project, and `unit` comes after the header's text in the row,
         # so all of it (140-200 ms for 1,000 versions of a 512 KB header; now 0.1)

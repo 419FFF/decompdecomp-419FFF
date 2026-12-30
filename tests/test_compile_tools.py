@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import struct
 import time
 from types import SimpleNamespace
 
@@ -71,7 +72,8 @@ def rig(tmp_path, monkeypatch):
         percent = 100 if '+ 2' in text else 80
         return SimpleNamespace(match_percent=percent, matched=percent == 100 and not state.literals,
             unit_scores={'work': percent, 'neighbor': 40 if state.broken and '+ 2' in text else 100},
-            literals=['different data'] if state.literals and '+ 2' in text else [], render=lambda: 'synthetic diff')
+            literals=['different data'] if state.literals and '+ 2' in text else [], rows=[],
+            render=lambda: 'synthetic diff')
 
     engine._build_unit = build
     engine._build_all = build
@@ -91,8 +93,12 @@ def revision(rig):
     return compile_tools.snapshot(rig.engine, 'test', 'work')[2]
 
 
-def recipes():
-    return [{'name': 'two', 'edits': [{'old': '+ 1', 'new': '+ 2'}]}]
+def recipes(old='+ 1', new='+ 2'):
+    return [{'name': 'two', 'edits': [{'old': old, 'new': new}]}]
+
+
+def try_one(rig, *edit):
+    return compile_tools.try_recipes(rig.net, rig.agent, 'test', 'work', revision(rig), recipes(*edit))
 
 
 def test_preview_restores_source_outputs_and_database_even_for_an_exact_match(rig):
@@ -267,9 +273,48 @@ def test_restoration_failure_is_reported_and_never_published(rig):
 
 def test_every_call_rebuilds_an_unchanged_baseline(rig):
     for _ in range(2):
-        result = compile_tools.preview(rig.engine, rig.agent, 'test', 'work', SOURCE)
-        assert result['score'] is not None
+        assert try_one(rig, '+ 1', '+ 3').startswith('Baseline: 80.0%')
     assert rig.state.builds == 6 and rig.state.diffs == 4
+
+
+def test_a_previews_diff_has_the_value_of_the_constant_the_target_loads(rig, monkeypatch):
+    """As compile_and_diff's has (#393): the agent saw an address where the number to write goes."""
+    from decompnet import consoles
+
+    monkeypatch.setattr(type(consoles.get('pc')), 'data_bytes', lambda self, fp, addr, length: struct.pack('<f', 0.5))
+    monkeypatch.setattr(rig.fp, 'platform', 'pc')
+    real = rig.fp.diff
+
+    def diff(*args):
+        found = real(*args)
+        found.rows = [('i', 'fld dword ptr [D_00412340]', 'fld dword ptr [x]')]
+        found.render = lambda: str(found.rows)
+        return found
+
+    monkeypatch.setattr(rig.fp, 'diff', diff)
+    edits = [{'old': '+ 1', 'new': '+ 3'}]
+    batch = [{'name': 'three', 'edits': edits}]
+    result = compile_tools.try_recipes(rig.net, rig.agent, 'test', 'work', revision(rig), batch)
+    assert result.count("target's D_00412340 = 0.5f") == 2  # the baseline's and the recipe's
+
+
+def test_a_draft_parked_in_an_if_is_judged_where_the_build_sees_it(rig, monkeypatch):
+    """The file as it stands doesn't define the function, so judging that would refuse the whole batch."""
+    rig.path.write_text('#if 0\n' + SOURCE + '#endif\nint neighbor(void) { return 4; }\n')
+    real = rig.fp.diff
+
+    def diff(*args):
+        found = real(*args)
+        if '#if 0\nint work' in rig.base.read_text():
+            found.match_percent, found.matched = None, False
+        return found
+
+    monkeypatch.setattr(rig.fp, 'diff', diff)
+    before = rig.path.read_bytes()
+    result = compile_tools.try_recipes(rig.net, rig.agent, 'test', 'work', revision(rig), recipes())
+    assert result.startswith('Baseline: 80.0%') and 'Best: two' in result
+    assert rig.state.builds == 4  # the file as it is, the draft placed, the recipe, the file put back
+    assert rig.path.read_bytes() == before
 
 
 @pytest.mark.parametrize('alias', ['target', 'outside', 'symlink', 'hardlink'])
@@ -291,17 +336,17 @@ def test_forced_build_never_removes_original_or_aliased_files(rig, alias, tmp_pa
             os.link(rig.target, rig.base)
     before = rig.target.read_bytes()
     with pytest.raises(NetworkError, match='protected'):
-        compile_tools.preview(rig.engine, rig.agent, 'test', 'work', SOURCE)
+        try_one(rig)
     assert rig.target.read_bytes() == before and rig.state.builds == 0
 
 
 def test_project_changes_during_preview_prevent_applying_a_winner(rig, monkeypatch):
-    real = compile_tools.preview
-    def changed(*args):
-        result = real(*args)
+    real = compile_tools._evaluate_candidate
+    def changed(*args, **kwargs):
+        result = real(*args, **kwargs)
         (rig.root / 'layout.h').write_text('changed')
         return result
-    monkeypatch.setattr(compile_tools, 'preview', changed)
+    monkeypatch.setattr(compile_tools, '_evaluate_candidate', changed)
     with pytest.raises(NetworkError, match='inputs changed'):
         compile_tools.try_recipes(rig.net, rig.agent, 'test', 'work', revision(rig), recipes(), apply=True)
     assert not rig.state.placements
@@ -319,8 +364,7 @@ def test_tools_have_matching_mcp_and_api_definitions_and_are_not_offered_to_roms
 
 def test_a_literal_difference_at_one_hundred_percent_is_not_an_exact_match(rig):
     rig.state.literals = True
-    result = compile_tools.preview(rig.engine, rig.agent, 'test', 'work', SOURCE.replace('+ 1', '+ 2'))
-    assert not result['matched'] and result['score'] > 0
+    assert '(score 1)' in try_one(rig)
     assert '+ 1' in rig.path.read_text() and not rig.state.placements
 
 
@@ -381,8 +425,7 @@ def test_an_unreadable_baseline_diff_prevents_trials_without_changing_source(rig
 def test_a_current_exact_function_is_protected_even_when_the_database_says_open(rig):
     rig.path.write_text(SOURCE.replace('+ 1', '+ 2') + 'int neighbor(void) { return 4; }\n')
     before = rig.path.read_bytes()
-    result = compile_tools.preview(rig.engine, rig.agent, 'test', 'work', SOURCE)
-    assert result['score'] is None and not result['matched']
+    assert 'two: Rejected: breaks existing matches.' in try_one(rig, '+ 2', '+ 1')
     assert rig.path.read_bytes() == before
 
 
@@ -395,7 +438,7 @@ def test_unexpected_diff_exceptions_still_restore_the_original_source_and_object
     monkeypatch.setattr(rig.fp, 'diff', fail)
     before = rig.path.read_bytes()
     with pytest.raises(RuntimeError, match='unexpected error'):
-        compile_tools.preview(rig.engine, rig.agent, 'test', 'work', SOURCE.replace('+ 1', '+ 2'))
+        try_one(rig)
     assert rig.path.read_bytes() == before and rig.base.read_bytes() == before.replace(b"\r\n", b"\n")
 
 
@@ -481,7 +524,7 @@ def test_unlinked_trials_allow_other_units_to_build(rig, monkeypatch):
     monkeypatch.setattr(rig.engine, '_build_unit', blocked)
     def trial():
         try:
-            compile_tools.preview(rig.engine, rig.agent, 'test', 'work', SOURCE)
+            try_one(rig)
         except BaseException as exc:
             errors.append(exc)
     worker = threading.Thread(target=trial)
@@ -511,7 +554,7 @@ def test_linked_trials_still_take_the_writer_lock(rig, monkeypatch):
         assert rig.engine._tree(rig.proj)._writer == threading.get_ident()
         return build(*args)
     monkeypatch.setattr(rig.engine, '_build_unit', check)
-    compile_tools.preview(rig.engine, rig.agent, 'test', 'work', SOURCE)
+    try_one(rig)
 
 
 def test_apply_releases_the_batch_before_rechecking_the_winner(rig, monkeypatch):
@@ -676,13 +719,13 @@ def test_a_change_to_what_this_file_is_built_from_makes_the_revision_stale(rig, 
 
 def test_a_batch_is_applied_although_another_function_was_renamed_while_it_ran(rig, monkeypatch):
     _made_project(rig, 'pc', PC_FILES)
-    real = compile_tools.preview
+    real = compile_tools._evaluate_candidate
 
-    def renamed(*args):
+    def renamed(*args, **kwargs):
         (rig.root / FUNCTIONS).write_text(json.dumps(_functions(names={'func_00401200': 'UpdateTown'})))
-        return real(*args)
+        return real(*args, **kwargs)
 
-    monkeypatch.setattr(compile_tools, 'preview', renamed)
+    monkeypatch.setattr(compile_tools, '_evaluate_candidate', renamed)
     result = compile_tools.try_recipes(rig.net, rig.agent, 'test', 'work', revision(rig), recipes(), apply=True)
     assert 'Applying two' in result and rig.state.placements == [SOURCE.replace('+ 1', '+ 2')]
 

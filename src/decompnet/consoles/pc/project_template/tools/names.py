@@ -116,11 +116,15 @@ def rename(data: bytes, names: dict[bytes, bytes], real: dict[bytes, bytes] | No
     return data[:sym_at] + bytes(table) + bytes(strings)
 
 
-def trim_filler(data: bytes, info: dict) -> bytes:
+def sizes(info: dict) -> dict[bytes, int]:
+    """How long each function is in the original, by its name."""
+    return {fn["name"].encode(): fn["size"] for functions in info["units"].values() for fn in functions if fn.get("size")}
+
+
+def trim_filler(data: bytes, sizes: dict[bytes, int]) -> bytes:
     """The COFF object with the filler cut off a function's section. Visual C++ 7.0 pads a jump table's byte table to
     16 bytes with nops inside the function's own section, past where the game's function ends, and objdiff counts
     them as instructions only yours has. Only nops past the original's size that no relocation points into are cut."""
-    sizes = {fn["name"].encode(): fn["size"] for fns in info["units"].values() for fn in fns if fn.get("size")}
     _, sections, _, sym_at, count, optional = struct.unpack_from("<HHIIIH", data, 0)
     strings_at = sym_at + 18 * count
     out, cut, i = bytearray(data), {}, 0
@@ -157,12 +161,12 @@ def trim_filler(data: bytes, info: dict) -> bytes:
     return bytes(out)
 
 
-def resolve_tls(data: bytes, info: dict) -> bytes:
+def resolve_tls(data: bytes, wide: bool) -> bytes:
     """A 32-bit object with its thread-local references filled in as the linker would, for a `__declspec(thread)`
     variable named by its offset in the thread's block (`D_00000008`). objdiff can't read a section-relative
     relocation (type 11) at all. `__tls_array` is 4 on the Xbox (fs:[4]). The game's own code holds both as plain
     numbers, so the relocations go and the numbers stay."""
-    if x64(info) or struct.unpack_from("<H", data, 0)[0] != 0x14C:
+    if wide or struct.unpack_from("<H", data, 0)[0] != 0x14C:
         return data
     _, sections, _, sym_at, count, optional = struct.unpack_from("<HHIIIH", data, 0)
     strings_at = sym_at + 18 * count
@@ -198,12 +202,48 @@ def resolve_tls(data: bytes, info: dict) -> bytes:
     return bytes(out)
 
 
-def main() -> None:
-    config, obj = Path(sys.argv[1]), Path(sys.argv[2])
+def map_path_for(config: Path) -> Path | None:
+    """Where configure.py writes the compact rename table for `config` (build/<version>/names_map.json, beside
+    configure.facts, for config/<version>/functions.json). None for a config outside that layout."""
+    if config.parent.parent.name == "config":
+        return config.parent.parent.parent / "build" / config.parent.name / "names_map.json"
+    resolved = config.resolve()
+    if resolved.parent.parent.name == "config":
+        return resolved.parent.parent.parent / "build" / resolved.parent.name / "names_map.json"
+    return None
+
+
+def load_tables(config: Path) -> tuple[dict[bytes, bytes], dict[bytes, bytes], bool, dict[bytes, int]]:
+    """(wanted, real_names, wide, sizes) for `config`: reads configure.py's compact build/<version>/names_map.json when its
+    recorded config mtime and size match `config`, avoiding re-parsing a multi-MB functions.json on every compile.
+    Falls back to `config` when the map is missing, stale, or unreadable."""
+    map_path = map_path_for(config)
+    if map_path is not None:
+        try:
+            cfg_stat = config.stat()
+            cached = json.loads(map_path.read_text(encoding="utf-8"))
+            if (isinstance(cached, dict) and isinstance(cached.get("wanted"), dict)
+                    and isinstance(cached.get("sizes"), dict)
+                    and cached.get("config_mtime_ns") == cfg_stat.st_mtime_ns
+                    and cached.get("config_size") == cfg_stat.st_size):
+                table = {k.encode(): v.encode() for k, v in cached["wanted"].items()}
+                return table, real_names(cached), x64(cached), {k.encode(): n for k, n in cached["sizes"].items()}
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass  # missing, corrupt, or mid-write compact map: fall back to functions.json
     info = json.loads(config.read_text(encoding="utf-8"))
-    data = obj.read_bytes()
-    data = resolve_tls(data, info)
-    obj.write_bytes(trim_filler(rename(data, wanted(info), real_names(info), x64(info)), info))
+    return wanted(info), real_names(info), x64(info), sizes(info)
+
+
+def rename_object(config: str | Path, obj: str | Path) -> None:
+    """Rename the symbols of COFF object `obj` in place using `config` (or configure.py's compact names_map.json)."""
+    config_path, obj_path = Path(config), Path(obj)
+    table, real, wide, lengths = load_tables(config_path)
+    data = resolve_tls(obj_path.read_bytes(), wide)
+    obj_path.write_bytes(trim_filler(rename(data, table, real, wide), lengths))
+
+
+def main() -> None:
+    rename_object(sys.argv[1], sys.argv[2])
 
 
 if __name__ == "__main__":

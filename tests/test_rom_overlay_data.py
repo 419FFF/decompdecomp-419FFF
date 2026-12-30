@@ -12,11 +12,12 @@ from types import SimpleNamespace
 import pytest
 from elftools.elf.elffile import ELFFile
 
-from decompnet import toolchains
+from decompnet import toolchains, wsl
 from decompnet.app.engine.core import Core
 from decompnet.app.engine.judging import JudgeMixin
-from decompnet.compiler import CompilerConfig, compile_source
+from decompnet.compiler import compile_source
 from decompnet.elfobj import section_target
+from decompnet.project import compiler_config
 from decompnet.rom import match
 from decompnet.rom.split import Segment
 from decompnet.rom.symbols import Symbol, SymbolTable
@@ -45,12 +46,11 @@ RODATA = 0x100  # where the function's jump table sits inside its overlay
 FIRST_ROM, SECOND_ROM = 0x1000, 0x2000  # the two overlays' bytes in the ROM
 
 
-def _overlay():
+def _overlay(tmp_path):
     """The compiled candidate, linked as the second overlay: its target, and the ROM that holds both overlays."""
-    tc = toolchains.get("gcc-2.7.2-kmc")
-    tc_dir = str(toolchains.require(tc.id))
-    cmd = [a.replace("{tc}", tc_dir) for a in tc.cc] + tc.flags + ["-I{include}", "{src}", "-o", "{obj}"]
-    result = compile_source(CompilerConfig(cmd=cmd, ro_paths=(tc_dir,)), "", SOURCE)
+    if toolchains.get("gcc-2.7.2-kmc").via_wsl and not wsl.status()[0]:
+        pytest.skip("needs a working WSL 2 distribution")
+    result = compile_source(compiler_config(tmp_path, {"compiler": {"toolchain": "gcc-2.7.2-kmc"}}), "", SOURCE)
     assert result.ok, result.log
 
     elf = ELFFile(BytesIO(result.obj))
@@ -98,16 +98,16 @@ def _judge(obj, target, fn, rom, segments):
     return JudgeMixin._evaluate(net, fn, {"id": 1}, obj)
 
 
-def test_own_rodata_comes_from_the_functions_overlay():
-    obj, target, fn, rom, segments = _overlay()
+def test_own_rodata_comes_from_the_functions_overlay(tmp_path):
+    obj, target, fn, rom, segments = _overlay(tmp_path)
     candidate, exact, problems = _judge(obj, target, fn, rom, segments)
     assert exact, problems
     linked = match.LinkResult(candidate, exact, problems)
     assert match.diff(match.canonical_target(target, SymbolTable([Symbol(NAME, VRAM, 0, "func")])), linked).score == 0
 
 
-def test_the_same_table_with_different_bytes_still_fails():
-    obj, target, fn, rom, segments = _overlay()
+def test_the_same_table_with_different_bytes_still_fails(tmp_path):
+    obj, target, fn, rom, segments = _overlay(tmp_path)
     rom[SECOND_ROM + RODATA] ^= 0xFF
     candidate, exact, problems = _judge(obj, target, fn, rom, segments)
     assert not exact and any("differs from the ROM" in p for p in problems), problems

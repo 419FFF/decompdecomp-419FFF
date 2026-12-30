@@ -109,6 +109,9 @@ def path(p: str | Path) -> str:
     """A Windows path as WSL sees it (C:\\Users\\me -> /mnt/c/Users/me). Unchanged off Windows."""
     if sys.platform != "win32":
         return str(p)
+    unc = PureWindowsPath(str(p))
+    if unc.drive.lower().startswith("\\\\wsl.localhost\\"):  # WSL's own files as Windows reaches them (shm)
+        return "/" + "/".join(unc.parts[1:])
     win = PureWindowsPath(os.path.abspath(str(p)))
     drive = win.drive.rstrip(":").lower()
     if not drive or len(drive) != 1:
@@ -131,13 +134,21 @@ def mount() -> str:
     return _mount
 
 
-def stage_dir() -> str:
-    """A new folder in WSL's own file system, for run(stage=...)."""
-    return f"/tmp/decompnet-{secrets.token_hex(8)}"
+@functools.cache
+def shm() -> str:
+    """WSL's /dev/shm, which is memory, as Windows reaches it: where a compile works. Its work folder was in Windows'
+    TEMP, and a copy of it in WSL's /tmp, on WSL's virtual disk: both on the SSD, for every compile."""
+    if sys.platform != "win32":
+        return "/dev/shm"
+    code, out = _run(["-e", "printenv", "WSL_DISTRO_NAME"], 60)
+    if code or not out:
+        raise OSError("WSL didn't say which distribution it runs, so its /dev/shm can't be reached from Windows")
+    return f"\\\\wsl.localhost\\{out.splitlines()[0].strip()}\\dev\\shm"  # (wsl.exe's own warnings come after)
 
 
 def prepare_tools(directories: tuple[Path, ...]) -> tuple[str, ...]:
-    """Keep a Linux-side copy of the pinned compiler and its dependencies, keyed by their install manifests.
+    """Keep a Linux-side copy of the pinned compiler and its dependencies, keyed by their install manifests
+    (the user's own compiler has none: by its files' sizes and times).
 
     EE-GCC's 32-bit access() cannot find its compiler passes on a Windows drive, even when the source is staged
     in Linux. Copying the toolchain too fixes that. The complete tree is published by rename, so parallel starts
@@ -146,7 +157,14 @@ def prepare_tools(directories: tuple[Path, ...]) -> tuple[str, ...]:
     digest = hashlib.sha256(b"tool-cache-v1")
     for directory in directories:
         digest.update(str(directory.resolve()).encode("utf-8"))
-        digest.update((directory / ".decompnet-toolchain.json").read_bytes())
+        manifest = directory / ".decompnet-toolchain.json"
+        if manifest.is_file():
+            digest.update(manifest.read_bytes())
+        else:  # a compiler of the user's own, where they keep it: a changed file gets a fresh copy
+            for file in sorted(directory.rglob("*")):
+                if file.is_file():
+                    info = file.stat()
+                    digest.update(f"{file.relative_to(directory)}\0{info.st_size}\0{info.st_mtime_ns}\0".encode("utf-8"))
     cache = f"{_cache_directory()}/{digest.hexdigest()[:24]}"
     result = tuple(f"{cache}/{directory.name}" for directory in directories)
     q = shlex.quote
@@ -168,19 +186,19 @@ def prepare_tools(directories: tuple[Path, ...]) -> tuple[str, ...]:
 
 
 def run(argv: list[str], cwd: Path, timeout: float, *, outputs: list[str] | None = None,
-        inputs: list[str] | None = None, stage: str | None = None, check_cancel=None) -> subprocess.CompletedProcess:
-    """Run `argv` (WSL paths) inside WSL in `cwd` (a Windows folder). The command travels as a small script in the
-    temp folder, so nothing depends on how wsl.exe splits a Windows command line.
+        inputs: list[str] | None = None, check_cancel=None) -> subprocess.CompletedProcess:
+    """Run `argv` (WSL paths) inside WSL in `cwd` (a Windows folder). The command travels as a small script in `cwd`
+    (with `outputs`, in the temp folder: `cwd` is the user's), so nothing depends on how wsl.exe splits a Windows
+    command line.
 
-    With `outputs`, it runs in `stage` (a folder in WSL's own file system, a new one by default) instead: `inputs`
-    (paths relative to `cwd`, all of it by default) are copied in first and `outputs` copied back after. The old
-    32-bit compilers need that: a Windows drive's file IDs don't fit in their inode numbers, so every file they look
-    up there fails with "Value too large for defined data type"."""
+    With `outputs`, it runs in a new folder in WSL's /dev/shm instead: `inputs` (paths relative to `cwd`, all of it by
+    default) are copied in first and `outputs` copied back after. The old 32-bit compilers need that: a Windows
+    drive's file IDs don't fit in their inode numbers, so every file they look up there fails with "Value too large for defined data type"."""
     q, here = shlex.quote, path(cwd)
     if outputs is None:
         body = f"cd {q(here)} || exit 1\nexec {shlex.join(argv)}\n"
     else:
-        stage = stage or stage_dir()
+        stage = f"/dev/shm/decompnet-{secrets.token_hex(8)}"
         lines = [f"rm -rf {q(stage)} && mkdir -p {q(stage)} || exit 1", f"trap {q('rm -rf ' + q(stage))} EXIT"]
         for i in inputs if inputs is not None else ["."]:
             into = posixpath.join(stage, posixpath.dirname(i))
@@ -192,7 +210,7 @@ def run(argv: list[str], cwd: Path, timeout: float, *, outputs: list[str] | None
     # A period compiler can crash on odd C (the permuter writes plenty), and WSL saves a dump of about 1 GB for each
     # one run through wibo. It ignores a core limit of 0; exactly 1 byte makes the kernel skip the dump.
     body = "prlimit --pid=$$ --core=1:1 2>/dev/null\n" + body
-    fd, script = tempfile.mkstemp(prefix="decomp-wsl-", suffix=".sh")
+    fd, script = tempfile.mkstemp(prefix="decomp-wsl-", suffix=".sh", dir=cwd if outputs is None else None)
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(body.encode())  # LF line ends, whatever the platform

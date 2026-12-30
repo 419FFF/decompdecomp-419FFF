@@ -415,6 +415,23 @@ def test_thumb_padding_before_the_literal_pool_is_not_a_read_of_r8():
     assert "reads r8" in arm.asm_reason(halves(0x4640, 0x4770), thumb=True)  # mov r0, r8; bx lr
 
 
+def test_a_function_ending_in_a_call_is_not_judged_by_the_padding_or_constants_after_it():
+    """The call may never return. The check looked at the last bytes, the padding's or the pool's, not at the call, and
+    set the function aside: "never returns"."""
+    from decompnet.arch import arm
+
+    halves = lambda *hs: b"".join(h.to_bytes(2, "little") for h in hs)  # noqa: E731
+    words = lambda *ws: b"".join(w.to_bytes(4, "little") for w in ws)  # noqa: E731
+    assert arm.asm_reason(halves(0xB500, 0xF000, 0xF800, 0x46C0), thumb=True) is None  # push {lr}; bl g; mov r8, r8
+    # push {lr}; ldr r0, [pc, #4]; bl g; .word 0x02000000
+    assert arm.asm_reason(halves(0xB500, 0x4801, 0xF000, 0xF800) + words(0x02000000), thumb=True) is None
+    # push {lr}; ldr r0, [pc]; bl g; .word 0x02000000
+    assert arm.asm_reason(words(0xE92D4000, 0xE59F0000, 0xEBFFFFFE, 0x02000000), thumb=False) is None
+    # the same with no call at its end: it does run on
+    assert "never returns" in arm.asm_reason(halves(0xB500, 0x2001, 0x46C0), thumb=True)  # push {lr}; movs r0, #1; nop
+    assert "never returns" in arm.asm_reason(halves(0x46C0), thumb=True)
+
+
 BASE = 0x02100000
 
 

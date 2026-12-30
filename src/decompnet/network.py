@@ -1537,7 +1537,7 @@ class Network:
             if score is not None and best:
                 db.execute("UPDATE functions SET best_score=?, best_source=?, best_agent_id=?, "
                            "last_improved=CASE WHEN ? < COALESCE(n_insns,0)*100 THEN ? ELSE last_improved END, "
-                           "permuted=CASE WHEN ? THEN permuted ELSE 0 END "  # (new C to start from: its turns again)
+                           "permuted=CASE WHEN ? THEN permuted ELSE 0 END "  # (new C to start from: its turns again; the permuters' own isn't)
                            "WHERE id=? AND status='open' AND (best_score IS NULL OR best_score > ?)",
                            (score, source, agent.id, score, now, agent.name in ("permuter", "deep-permuter"), fn["id"], score))
             if matched:

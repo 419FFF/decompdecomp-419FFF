@@ -62,7 +62,10 @@ class PlayStation2(Console):
                  guess="EEGCC-2.9"),
         Compiler("ee-gcc-2.95.2", "EE-GCC 2.95.2 (SN)", "PlayStation 2 games built with SN Systems' ProDG",
                  guess="EEGCC-2.95.2"),
-        Compiler("ee-gcc-2.95.3", "EE-GCC 2.95.3 (SN)", "later PlayStation 2 games built with SN Systems' ProDG",
+        Compiler("ee-gcc-2.95.3-114", "EE-GCC 2.95.3 (SN 114)",
+                 "PlayStation 2 games built with SN Systems' ProDG 2.95.3 before its build 136 (the code saves $ra "
+                 "with sq)", guess="EEGCC-2.95.3-114"),
+        Compiler("ee-gcc-2.95.3", "EE-GCC 2.95.3 (SN 136)", "later PlayStation 2 games built with SN Systems' ProDG",
                  guess="EEGCC-2.95.3"),
         Compiler("ee-gcc-3.2", "EE-GCC 3.2", "late PlayStation 2 games (2003-2005)", guess="EEGCC-3.2"),
         Compiler("mwcps2-2.3.3", "CodeWarrior PS2 2.3.3", "PlayStation 2 games built with CodeWarrior (2000-2001, "

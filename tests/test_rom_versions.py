@@ -45,7 +45,7 @@ def test_library_selects_byte_swapped_version_for_placement_and_build(tmp_path, 
 
     engine = object.__new__(ForkEngine)
     cfg = {}
-    monkeypatch.setattr(ForkEngine, '_save_cfg', lambda *_: None)
+    monkeypatch.setattr(ForkEngine, '_update_cfg', lambda *_: None)
     engine._match_version(SimpleNamespace(), fp, cfg, copy, log=lambda *_: None)
     assert cfg['version'] == 'pal'
     dest = fp.place_game(copy, copy.name, cfg['version'])

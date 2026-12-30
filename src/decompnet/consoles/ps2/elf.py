@@ -26,7 +26,7 @@ DADDU_MOVE = 0x2D  # daddu with no shift: `daddu rd, rs, $zero` is how EE-GCC 2.
 STYLE_MIN_RETURNS = 20  # fewer returns than this is too little code to judge by
 CODEWARRIOR_NOPS = 0.6  # share of returns with a nop in the delay slot: CodeWarrior 94%, GCC 9-19%
 CODEWARRIOR_3_MOVES = 1  # daddu moves per return: CodeWarrior 3 moves with daddu, 2.x without
-SN_SQ_SAVES = 0.5  # share of $ra saves made with sq: SN's EE-GCC 2.95.2
+SN_SQ_SAVES = 0.5  # share of $ra saves made with sq: SN's EE-GCC 2.95.2, and its 2.95.3 before build 136
 # What a compiler leaves in a program when its notes survive linking: (pattern in .comment, compiler guess)
 _GCC = [(rb"GCC: \(GNU\) 2\.9-", "EEGCC-2.9"), (rb"GCC: \(GNU\) 2\.95\.2", "EEGCC-2.95.2"),
         (rb"GCC: \(GNU\) 2\.95\.3", "EEGCC-2.95.3"), (rb"GCC: \(GNU\) 3\.", "EEGCC-3.2")]
@@ -51,6 +51,22 @@ def _sections(data: bytes) -> dict[str, bytes]:
         label = names[name:names.find(b"\0", name)].decode("latin-1")
         out[label] = b"" if kind == SHT_NOBITS else data[offset:offset + size]
     return out
+
+
+def _sn_build(noted: str | None, sq: float) -> str | None:
+    """The GCC a version note names, with SN's EE GCC 2.95.3 in the build its code shows. SN Systems built 2.95.3 in
+    builds that don't make the same code, and the note ("GCC: (GNU) 2.95.3", when linking keeps one) doesn't say
+    which: its build 114 and its 2.95.2 save $ra with sq, its build 136 with sd, and every function that saves $ra
+    differs between them (#480: a game built with 114 was imported with 136, and no such function matched). More
+    than half of the saves made with sq is build 114's."""
+    if noted == "EEGCC-2.95.3" and sq > SN_SQ_SAVES:
+        return "EEGCC-2.95.3-114"
+    return noted
+
+
+# said at the import for a guess the program's own code decided beyond its note (importing.py logs it after the compiler)
+_WHY = {"EEGCC-2.95.3-114": "its note says GCC 2.95.3, and its code saves $ra with sq, as SN Systems' build 114 does "
+                            "(its build 136 saves it with sd)"}
 
 
 def code_style(data: bytes, within: list[tuple[int, int]] | None = None) -> tuple[int, float, float, float]:
@@ -118,11 +134,12 @@ def object_compilers(data: bytes) -> list[tuple[int, int, str]]:
         return []
     order = sorted(starts)
     spans = [(start, min(order[i + 1], ends[start]) if i + 1 < len(order) else ends[start]) for i, start in enumerate(order)]
-    # which GCC: a version note, else SN's 2.95.2 by its $ra saved with sq in the GCC objects' own code (93% of a
-    # 2001 game's, 0% of a launch game's Sony GCC; CodeWarrior's objects save it with sq too, so they don't count)
+    # which GCC: a version note (SN's 2.95.3 in the build its saves show), else SN's 2.95.2 by its $ra saved with
+    # sq in the GCC objects' own code (93% of a 2001 game's, 0% of a launch game's Sony GCC; CodeWarrior's objects
+    # save it with sq too, so they don't count)
     sq = code_style(data, [s for s in spans if starts[s[0]]])[3]
-    gcc = next((guess for pattern, guess in _GCC if re.search(pattern, comment)),
-               "EEGCC-2.95.2" if sq > SN_SQ_SAVES else "EEGCC")
+    gcc = _sn_build(next((guess for pattern, guess in _GCC if re.search(pattern, comment)), None), sq) \
+        or ("EEGCC-2.95.2" if sq > SN_SQ_SAVES else "EEGCC")
     mw = "MWCPS2-2" if re.search(rb"MW MIPS C Compiler \(2\.", comment) else "MWCPS2-3"
     out: list[tuple[int, int, str]] = []
     for start, end in spans:
@@ -138,8 +155,9 @@ def guess_compiler(data: bytes) -> str:
     """Which compiler built the game. Its code says it best (what agents saw on GTA San Andreas, whose one
     "MW MIPS C Compiler" note comes from a library while its own code is EE-GCC 2.96's): CodeWarrior leaves the delay
     slot of a return empty (a nop after 94% of them in its demo builds; GCC 9-19%, GTA SA 11%), 2.x moves registers
-    without daddu, and SN's EE-GCC 2.95.2 saves $ra with sq. A GCC version note picks among the GCCs; without one,
-    EE-GCC 2.96, the PS2 SDK's (the import then tests the compilers on the code). Too little code: the notes alone.
+    without daddu, and SN's EE-GCC 2.95.2 saves $ra with sq. A GCC version note picks among the GCCs (SN's 2.95.3 in
+    the build its saves show: _sn_build); without one, EE-GCC 2.96, the PS2 SDK's (the import then tests the
+    compilers on the code). Too little code: the notes alone.
     The style is only a first guess: a 2001 game's GCC objects (its symbols say so) leave 85% of those delay slots
     empty, as CodeWarrior does, and the import's test of every installed compiler decides. A program that kept its symbols and mixes compilers says which built each object file (object_compilers): the
     one that built most of the code is the game's."""
@@ -155,7 +173,7 @@ def guess_compiler(data: bytes) -> str:
     if returns >= STYLE_MIN_RETURNS:
         if nops > CODEWARRIOR_NOPS:
             return "MWCPS2-3" if moves > CODEWARRIOR_3_MOVES else "MWCPS2-2"
-        return gcc or ("EEGCC-2.95.2" if sq > SN_SQ_SAVES else "EEGCC")
+        return _sn_build(gcc, sq) or ("EEGCC-2.95.2" if sq > SN_SQ_SAVES else "EEGCC")
     if ".mwcats" in sections or b"MW MIPS C Compiler" in comment:
         return "MWCPS2-2" if re.search(rb"MW MIPS C Compiler \(2\.", comment) else "MWCPS2-3"
     return gcc or "EEGCC"
@@ -172,10 +190,12 @@ def read_elf(data: bytes, boot_name: str = "") -> tuple[bytes, dict]:
     if m:
         code = f"{m.group(1)}-{m.group(2)}{m.group(3)}"
     has_symbols = b".symtab" in data[-65536:] or b".symtab" in data[:65536]
+    guess = guess_compiler(data)
     return data, {
         "title": code or boot_name or "PlayStation 2 game", "game_code": code, "region": region_of(code) if code else "Unknown region",
         "version": 0, "entrypoint": entry, "gp": 0, "crc1": 0, "crc2": 0, "size": len(data),
-        "sha1": hashlib.sha1(data).hexdigest(), "byte_order": "elf", "compiler_guess": guess_compiler(data), "platform": "ps2",
+        "sha1": hashlib.sha1(data).hexdigest(), "byte_order": "elf", "compiler_guess": guess,
+        "compiler_why": _WHY.get(guess), "platform": "ps2",
         "boot": boot_name, "symbols": has_symbols,
         "compiler_parts": [list(part) for part in object_compilers(data)],  # after_import gives them their ranges
     }

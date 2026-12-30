@@ -102,6 +102,7 @@ def build(net: RomNetwork, home: Path, port: int, secret: str, pair: sessions.Se
         # itself into this version again (README: Coming from an older version)
         settings.data.update(auto_update=False, check_updates=False)
         settings.save()
+    updates.configure_checking(lambda: settings.data.get("check_updates", True) is not False)
     net.auto_compiler = bool(settings.data.get("auto_compiler"))
     compiler.use_own_dir(home / "tmp")  # where compiles work when no folder is chosen
     compiler.configure_compile_dir(settings.data.get("compile_dir", ""))  # a saved compile folder, from startup
@@ -123,8 +124,6 @@ def build(net: RomNetwork, home: Path, port: int, secret: str, pair: sessions.Se
         return agent, slug
 
     threading.Thread(target=collab.local_addresses, daemon=True).start()  # `tailscale status` can take seconds
-    # rooms this computer belongs to reconnect (members keep their place; their agents wait while the host is away)
-    net.restore_links()
 
     def consoles_start() -> None:  # what each console does for its projects at start (Console.on_start)
 
@@ -146,7 +145,6 @@ def build(net: RomNetwork, home: Path, port: int, secret: str, pair: sessions.Se
                 net.console(row).on_start(net, row["slug"], log=jobs.logger.info)
             except Exception:  # never stands between the user and the app
                 jobs.logger.exception("%s's console work at start failed", row["slug"])
-    threading.Thread(target=consoles_start, daemon=True, name="consoles-start").start()
 
     def old_programs() -> None:  # compilers installed by an older version (oldprograms)
         try:
@@ -154,8 +152,6 @@ def build(net: RomNetwork, home: Path, port: int, secret: str, pair: sessions.Se
                 jobs.logger.info("%d old compiler programs got a manifest", n)
         except Exception:
             jobs.logger.exception("old compilers' manifests failed")
-    threading.Thread(target=old_programs, daemon=True, name="old-programs").start()
-    saves.Autosave(net).start()  # follow work and contributions in each ROM project's authoritative progress folder
 
     def options_now(kind: str, options: dict) -> dict | None:
         """A resumed helper's options as they are now: an API helper's endpoint as saved, with its key (None: the
@@ -177,16 +173,12 @@ def build(net: RomNetwork, home: Path, port: int, secret: str, pair: sessions.Se
             now["model"] = str(options["picked_model"])
         return now
     manager.options_now = options_now
-    manager.resume()  # helpers that were working when the app last stopped carry on (their records say which)
     net.linked_projects = lambda: settings.data.get("linked_projects") or {}
     net.paired_matched = lambda slug: crossref.matched_names(net, net._project(slug))
     # what a crash or a forced close left in a source file comes out now, not at that project's next compile
     for row in net.store.all("SELECT root FROM projects"):
         if row["root"]:
             pending.recover(Path(row["root"]))
-    auto_deep.AutoDeep(net, settings).start()
-    AutoTransfer(net, settings, home / "cross_platform_tried.json").start()
-    Rejudge(net, settings, home / "rejudged.json").start()
 
     mcp = tools.build_mcp(net, agent_of)
 
@@ -271,4 +263,28 @@ def build(net: RomNetwork, home: Path, port: int, secret: str, pair: sessions.Se
 
     security = TransportSecuritySettings(enable_dns_rebinding_protection=True, allowed_hosts=sorted(allowed_hosts),
                                          allowed_origins=[f"http://{h}" for h in sorted(allowed_hosts)])
+
+    # Reconnect rooms before the server answers so leaving a room or starting a helper sees the live link at once.
+    # restore_links skips progress-folder sync, keeping startup responsive even with large saves.
+    try:
+        net.restore_links()
+    except Exception:  # a broken room must not prevent the window or local helpers from starting
+        jobs.logger.exception("could not reconnect rooms at start")
+
+    def resume_work() -> None:
+        # A helper's project_row synchronizes its progress folder. On a large legacy save that takes minutes;
+        # doing it before uvicorn starts left the window waiting and repeat launches fighting for the database.
+        # Finish route registration before any background sync can take the store lock, too.
+        threading.Thread(target=consoles_start, daemon=True, name="consoles-start").start()
+        threading.Thread(target=old_programs, daemon=True, name="old-programs").start()
+        saves.Autosave(net).start()
+        auto_deep.AutoDeep(net, settings).start()
+        AutoTransfer(net, settings, home / "cross_platform_tried.json").start()
+        Rejudge(net, settings, home / "rejudged.json").start()
+        try:
+            manager.resume()
+        except Exception:  # the window must remain available to fix a project's blocked progress
+            jobs.logger.exception("could not resume helpers at start")
+
+    threading.Thread(target=resume_work, daemon=True, name="resume-work").start()
     return mcp, manager, security, quit_app

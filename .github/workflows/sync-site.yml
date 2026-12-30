@@ -1,0 +1,34 @@
+name: Sync site metadata
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "site/consoles.json"
+      - "src/decompnet/consoles/**"
+      - "docs/**"
+      - "README.md"
+      - "ROADMAP.md"
+      - "CONTRIBUTING.md"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Notify decompdecomp.xyz to sync consoles and docs
+        env:
+          SITE_SYNC_SECRET: ${{ secrets.SITE_SYNC_SECRET }}
+        run: |
+          if [ -z "$SITE_SYNC_SECRET" ]; then
+            echo "SITE_SYNC_SECRET is not configured; skipping live site sync."
+            exit 0
+          fi
+          curl -fsSL -X POST "https://decompdecomp.xyz/api/sync-github" \
+            -H "Authorization: Bearer ${SITE_SYNC_SECRET}" \
+            -H "Content-Type: application/json" \
+            -d '{"syncConsoles":true,"syncDocs":true}'
+          echo ""

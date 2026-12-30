@@ -580,14 +580,14 @@ def test_a_gc_project_made_before_gets_dtk_library_functions_set_aside_once(tmp_
         "memset": f"library code: memset ({dtklib.RUNTIME}), {dtklib.DTK_WHY}"}
     events = net.store.all("SELECT kind, detail FROM events WHERE kind='analysis'")
     assert len(events) == 1 and "2 functions are library code decomp-toolkit's signatures know" in events[0]["detail"]
-    assert json.loads((root / ".decomp.wtf.json").read_text(encoding="utf-8"))["analysis"] == 1
+    assert json.loads((root / ".decomp.wtf.json").read_text(encoding="utf-8"))["analysis"] == GAMECUBE.ANALYSIS
 
     GAMECUBE.on_start(net, "p", log=lambda *_: None)  # once: nothing more, whatever the file's state
     (root / "config" / "v" / "set_aside.json").unlink()  # even with the file gone: the step has reached it
     GAMECUBE.on_start(net, "p", log=lambda *_: None)
     assert not (root / "config" / "v" / "set_aside.json").exists()  # the manifest's word alone: not written again
     assert len(net.store.all("SELECT * FROM events WHERE kind='analysis'")) == 1
-    assert json.loads((root / ".decomp.wtf.json").read_text(encoding="utf-8"))["analysis"] == 1
+    assert json.loads((root / ".decomp.wtf.json").read_text(encoding="utf-8"))["analysis"] == GAMECUBE.ANALYSIS
 
     (root / ".decomp.wtf.json").write_text(json.dumps({"created": "from scratch", "platform": "gc", "version": "v",
                                                       "analysis": None}))  # a manifest that lost the word, file there
@@ -596,7 +596,7 @@ def test_a_gc_project_made_before_gets_dtk_library_functions_set_aside_once(tmp_
     GAMECUBE.on_start(net, "p", log=lambda *_: None)
     assert (root / "config" / "v" / "set_aside.json").read_text(encoding="utf-8") == listed  # nothing to add
     assert len(net.store.all("SELECT * FROM events WHERE kind='analysis'")) == 1
-    assert json.loads((root / ".decomp.wtf.json").read_text(encoding="utf-8"))["analysis"] == 1
+    assert json.loads((root / ".decomp.wtf.json").read_text(encoding="utf-8"))["analysis"] == GAMECUBE.ANALYSIS
 
     (root / ".decomp.wtf.json").write_text(json.dumps({"platform": "gc", "version": "v"}))  # a public decomp
     GAMECUBE.on_start(net, "p", log=lambda *_: None)
@@ -624,6 +624,30 @@ def test_a_gc_project_made_before_sets_aside_only_the_names_its_import_wrote(tmp
     assert set(json.loads((root / "config" / "v" / "set_aside.json").read_text(encoding="utf-8"))) == {
         "OSInit", "memset"}
     assert "set_aside.json" in fp.git("show", "--name-only", "HEAD")[1]
+
+
+def test_a_gc_project_whose_build_fails_gets_its_code_sections_at_a_later_start(tmp_path, monkeypatch):
+    """#377: the step that has each file built into its own code section is checked by the project's build. Taken back
+    because the project didn't build without it either, it's tried again at the next start; kept, it's done."""
+    from decompnet.consoles.gc_wii import GAMECUBE
+
+    net = RomNetwork(tmp_path / "decomp.db", tmp_path / "ws")
+    root = tmp_path / "ws" / "p"
+    _dtk_project(net, root, monkeypatch, {"measures": {}, "units": []}, [])
+    manifest = root / ".decomp.wtf.json"
+    manifest.write_text(json.dumps(json.loads(manifest.read_text(encoding="utf-8")) | {"analysis": 1}), encoding="utf-8")
+    builds = iter([False, True])
+
+    def reanalyse(slug, step, paths, log, again):
+        assert paths == ("configure.py",)
+        if not next(builds):
+            again.append("the project doesn't build")
+            return None
+        return "done"
+    monkeypatch.setattr(net.forks, "reanalyse", reanalyse)
+    for level in (1, 2, 2):  # (the third start does nothing)
+        GAMECUBE.on_start(net, "p", log=lambda *_: None)
+        assert json.loads(manifest.read_text(encoding="utf-8"))["analysis"] == level
 
 
 def test_a_manifest_is_replaced_whole_while_a_reader_has_it_open(tmp_path, monkeypatch):

@@ -12,7 +12,8 @@ function element() {
 const elements = new Map();
 const get = (id) => { if (!elements.has(id)) elements.set(id, element()); return elements.get(id); };
 const ctx = {
-  $: get, S: { roomSig: "" }, platformStatus: () => "stable", codePct: () => 0, pctNum: (n) => `${n}%`,
+  $: get, S: { roomSig: "" }, platformStatus: () => "stable", platformStatusLabel: () => "", platformStatusNote: () => "",
+  codePct: () => 0, pctNum: (n) => `${n}%`,
   cFunctions: (ov) => (ov.functions || 0) - (ov.set_aside || 0), linkedText: () => "", plural: (n, word) => `${n} ${word}s`,
   workingAgents: () => ({ n: 0, running: [] }), renderRoomCover() {}, retintFeed() {},
 };

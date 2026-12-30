@@ -27,11 +27,120 @@ def test_object_files_say_which_compiler_built_them(monkeypatch):
     # SN's GCC saves $ra with sq (93% of a 2001 game's GCC objects): its 2.95.2, not Sony's 2.96
     monkeypatch.setattr(ps2, "code_style", lambda data, within=None: (100, 0.16, 0.3, 0.93))
     assert {g for *_, g in ps2.object_compilers(b"")} == {"EEGCC-2.95.2", "MWCPS2-2"}
+    # with a 2.95.3 note, the build the saves show: SN's 2.95.3 build 114 saves $ra with sq, its build 136 with sd
+    # (#480), and a 2.95.3 note alone sent a game built with 114 to 136
+    monkeypatch.setattr(ps2, "_sections", lambda data: {".mwcats": b"", ".comment": b"GCC: (GNU) 2.95.3\0"})
+    assert {g for *_, g in ps2.object_compilers(b"")} == {"EEGCC-2.95.3-114", "MWCPS2-3"}  # (no 2.x in the note)
+    assert ps2.guess_compiler(b"") == "EEGCC-2.95.3-114"
+    monkeypatch.setattr(ps2, "code_style", lambda data, within=None: (100, 0.16, 0.3, 0.0))
+    assert {g for *_, g in ps2.object_compilers(b"")} == {"EEGCC-2.95.3", "MWCPS2-3"}
     monkeypatch.setattr(ps2, "_sections", lambda data: {})
     assert ps2.object_compilers(b"") == []  # no sign of CodeWarrior: unmarked objects are hand-written
     monkeypatch.setattr(ps2, "_sections", lambda data: {".mwcats": b""})
     monkeypatch.setattr(ps2, "_object_starts", lambda data: ({0x200000: True}, {0x200000: 0x2D0080}))
     assert ps2.object_compilers(b"") == []  # one compiler: nothing to split
+
+
+# (how a program's functions save $ra, its note, what the import calls the compiler that built it)
+SN_BUILDS = [("sq", b"GCC: (GNU) 2.95.3", "EEGCC-2.95.3-114"), ("sd", b"GCC: (GNU) 2.95.3", "EEGCC-2.95.3"),
+             ("sq", b"GCC: (GNU) 2.95.2", "EEGCC-2.95.2"), ("sq", b"", "EEGCC-2.95.2"), ("sd", b"", "EEGCC")]
+
+
+def _program(save: str, note: bytes) -> bytes:
+    """A stripped PS2 program of 24 functions that save $ra with `save`, with `note` as its .comment."""
+    import struct
+
+    from decompnet.arch.mips import JR_RA, OPCODE_SHIFT, RA, RS_SHIFT, RT_SHIFT, SD, SP, SQ
+
+    saved = {"sq": SQ, "sd": SD}[save] << OPCODE_SHIFT | SP << RS_SHIFT | RA << RT_SHIFT  # sq/sd $ra, 0($sp)
+    code = struct.pack("<4I", 0x27BDFFF0, saved, JR_RA, 0x27BD0010) * 24  # addiu $sp, -16; save; jr $ra; addiu $sp, 16
+    names = b"\0.comment\0.shstrtab\0"
+    code_at = 0x34 + 32  # after the ELF header and one program header
+    note_at = code_at + len(code)
+    names_at = note_at + len(note)
+    header = b"\x7fELF\x01\x01\x01".ljust(16, b"\0") + struct.pack(
+        "<HHIIIIIHHHHHH", 2, 8, 1, 0x200000, 0x34, names_at + len(names), 0, 0x34, 32, 1, 40, 3, 2)
+    segment = struct.pack("<8I", 1, code_at, 0x200000, 0x200000, len(code), len(code), 5, 16)  # PT_LOAD, R+X
+    sections = bytes(40) + struct.pack("<10I", 1, 1, 0, 0, note_at, len(note), 0, 0, 1, 0) + struct.pack(
+        "<10I", 10, 3, 0, 0, names_at, len(names), 0, 0, 1, 0)
+    return header + segment + code + note + names + sections
+
+
+@pytest.mark.parametrize("save, note, guess", SN_BUILDS,
+                         ids=["2.95.3, sq", "2.95.3, sd", "2.95.2, sq", "no note, sq", "no note, sd"])
+def test_a_2_95_3_note_names_the_build_its_saves_show(save, note, guess):
+    """SN Systems built its EE GCC 2.95.3 in builds that don't make the same code, and its note doesn't say which:
+    #480, a game built with build 114 was imported on 136, functions that save $ra matched nothing, and agents
+    agreed no C makes them. Build 114 saves $ra with sq, as SN's 2.95.2 does; build 136 with sd. The program's own
+    saves pick the build, where before its note alone picked 136 for both."""
+    from decompnet.consoles.ps2 import elf
+
+    data = _program(save, note)
+    assert elf.code_style(data) == (24, 0.0, 0.0, float(save == "sq"))
+    assert elf.guess_compiler(data) == guess
+    # the import says why it picked a build the note alone wouldn't have, and nothing for the others
+    why = elf.read_elf(data)[1]["compiler_why"]
+    assert (why is not None) == (guess == "EEGCC-2.95.3-114") and (not why or "sq" in why)
+
+
+def test_the_build_the_saves_name_is_a_compiler_of_the_console():
+    """The guess is a compiler the console lists and installs, running as its build 136 does."""
+    from decompnet import consoles
+
+    ps2 = consoles.get("ps2")
+    assert ps2.default_compiler({"compiler_guess": "EEGCC-2.95.3-114"}, "") == "ee-gcc-2.95.3-114"
+    assert ps2.default_compiler({"compiler_guess": "EEGCC-2.95.3"}, "") == "ee-gcc-2.95.3"
+    new, old = toolchains.get("ee-gcc-2.95.3-114"), toolchains.get("ee-gcc-2.95.3")
+    for fact in ("cmd", "requires", "flags", "license", "exec_prefix", "cplusplus"):
+        assert getattr(new, fact) == getattr(old, fact), fact
+    assert [p["platforms"] for p in new.parts] == [p["platforms"] for p in old.parts]
+
+
+def test_a_compiler_the_program_names_is_not_replaced_before_it_is_installed(tmp_path, monkeypatch):
+    """#480: a game built with SN's 2.95.3 build 114, imported where only the older packs are installed. 114 counted 0
+    matches without being tried, so the import moved the project to 2.95.2 or build 136, which make the same small
+    functions. It stays on 114, also once "Install all" brings 114 and 2.95.2 matches as many drafts. A first guess
+    the program doesn't back (no compiler_why) is still replaced."""
+    import json
+    from types import SimpleNamespace
+
+    from decompnet import compiler, consoles, seeds
+    from decompnet.app.engine import RomNetwork
+    from decompnet.consoles.ps2 import elf
+
+    have = {"wibo", "ee-gcc-2.95.2", "ee-gcc-2.95.3"}
+    monkeypatch.setattr(toolchains, "current_platform", lambda: "linux-x86_64")
+    monkeypatch.setattr(toolchains, "installed", lambda tid, *_, **__: {} if tid in have else None)
+    monkeypatch.setattr(toolchains, "install", lambda tid, accept_license=False, log=None: have.add(tid))
+    monkeypatch.setattr(seeds, "available", lambda: True)
+    monkeypatch.setattr(seeds, "generate_from_asm", lambda *args, **kwargs: "a draft")
+    monkeypatch.setattr(compiler, "compile_source", lambda *args: SimpleNamespace(ok=True, obj=b""))
+    net = RomNetwork(tmp_path / "app.db", tmp_path)
+    monkeypatch.setattr(net, "_evaluate", lambda fn, proj, obj: (b"", True, None))  # every compiler matches every draft
+    monkeypatch.setattr(net, "_asm_text", lambda fn, proj: "")
+    ps2 = consoles.get("ps2")
+    named = elf.read_elf(_program("sq", b"GCC: (GNU) 2.95.3"))[1]
+
+    def imported(slug, rom):
+        cfg = {"kind": "rom", "platform": "ps2", "gp": 0, "rom": rom, "context": {"file": None},
+               "compiler": {"toolchain": ps2.default_compiler(rom, ""), "flags": ["-O2", "-G0"], "timeout": 20}}
+        with net.store.tx() as db:
+            pid = db.execute("INSERT INTO projects(slug,name,root,config) VALUES(?,?,?,?)",
+                             (slug, slug, str(tmp_path), json.dumps(cfg))).lastrowid
+            db.execute("INSERT INTO context_versions(project_id,version,header) VALUES(?,1,'')", (pid,))
+            for k in range(4):
+                db.execute("INSERT INTO functions(project_id,name,vram,size,n_insns) VALUES(?,?,?,?,?)",
+                           (pid, f"f{k}", 0x200000 + 16 * k, 16, 4))
+        said = []
+        net.test_compilers(slug, [c.id for c in ps2.compilers], log=said.append)
+        return net.cfg(net.project_row(slug))["compiler"]["toolchain"], said
+
+    toolchain, said = imported("named", named)
+    assert toolchain == "ee-gcc-2.95.3-114" and "stays" in said[0]
+    assert imported("unbacked", {**named, "compiler_why": None})[0] == "ee-gcc-2.95.2"
+    counts = net.install_compilers("named", accept_license=False, log=lambda *_: None)["test"]
+    assert counts["ee-gcc-2.95.3-114"] == counts["ee-gcc-2.95.2"] == 4
+    assert net.cfg(net.project_row("named"))["compiler"]["toolchain"] == "ee-gcc-2.95.3-114"
 
 
 def test_the_import_gives_other_compilers_their_object_files():

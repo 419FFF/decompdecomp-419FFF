@@ -2,6 +2,7 @@
 
 import json
 import logging
+import os
 import shutil
 import threading
 import time
@@ -514,7 +515,9 @@ def test_unresolved_git_operations_do_not_overwrite_progress(project, bad):
     ("symbols", [{"name": "bad-name", "address": 4, "size": 1, "kind": "func"}]),
     ("symbols", [{"name": "ok", "address": True, "size": 1, "kind": "func"}]),
     ("layout", [{"name": "f", "vram": 4096, "size": True}]),
+    ("layout", [{"name": "f", "vram": 4096, "size": 4}, {"name": "g", "vram": 4100, "size": False}]),
     ("set_aside", [{"name": "f", "vram": True}]),
+    ("set_aside", [{"name": "f", "vram": 4096, "not_c": {"a": {"model": "m", "why": "w", "t": True}}}]),
     ("notes", [{"function": None, "text": 1, "by": "friend"}]),
     ("knowledge", [False]),
 ])
@@ -558,7 +561,8 @@ def test_a_failed_sync_waits_for_a_change_before_reads_and_the_autosave_try_it_a
     assert tries == ["f", "f", "f"]
     # and a minute later, however often it was read meanwhile (its game file may be back)
     clock = [time.monotonic()]
-    monkeypatch.setattr("decompnet.app.progress.time", SimpleNamespace(monotonic=lambda: clock[0], time=time.time))
+    monkeypatch.setattr("decompnet.app.progress.time", SimpleNamespace(monotonic=lambda: clock[0], time=time.time,
+                                                                     time_ns=time.time_ns))
     for _ in range(3):
         clock[0] += 25
         saves.Autosave(net).run_once()
@@ -1462,3 +1466,196 @@ def test_a_failed_autosave_pass_doesnt_end_the_thread(project, monkeypatch):
     monkeypatch.setattr(autosave.stop, "wait", lambda seconds: None)
     autosave._loop()
     assert len(passes) == 2
+
+
+def _fake_clock(monkeypatch, wall_ns: int, mono: float | None = None):
+    clock = [wall_ns, time.monotonic() if mono is None else mono]
+    monkeypatch.setattr(
+        "decompnet.app.progress.time",
+        SimpleNamespace(
+            time_ns=lambda: clock[0],
+            time=lambda: clock[0] / 1_000_000_000,
+            monotonic=lambda: clock[1],
+        ),
+    )
+    return clock
+
+
+def _same_size_same_tick_write(path: Path, prefix: bytes) -> bytes:
+    before = path.stat()
+    payload = prefix + b"x" * (before.st_size - len(prefix))
+    assert len(payload) == before.st_size
+    path.write_bytes(payload)
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+    after = path.stat()
+    assert after.st_size == before.st_size and after.st_mtime_ns == before.st_mtime_ns
+    return payload
+
+
+def test_a_forced_sync_catches_a_same_size_edit_in_the_same_clock_tick(project, monkeypatch):
+    """#478: an in-place edit to the same byte size within the sync's clock tick keeps the file's size and mtime,
+    so a forced sync re-hashes files written in that tick instead of trusting their stats alone."""
+    net, folder, judged = project
+    _fake_clock(monkeypatch, time.time_ns())
+    with net.store.tx() as db:
+        db.execute("UPDATE functions SET status='matched',matched_source='good original',matched_at=1 WHERE name='f'")
+    assert net.progress.sync("game", force=True)
+    path = folder / "src/f.c"
+    first_edit = _same_size_same_tick_write(path, b"fail")
+    assert net.progress._signature(folder) == net.progress.signatures["game"]
+    assert net.progress.sync("game", force=True)
+    fn = net._function("f", "game")
+    assert fn["status"] == "open" and fn["best_source"] == first_edit.decode("utf-8")
+    assert judged[-1] == ("f", first_edit.decode("utf-8"))
+
+    # A second same-size rewrite in the same tick must also be seen, with the updated hash recorded after the pull.
+    second_edit = _same_size_same_tick_write(path, b"good")
+    assert net.progress._signature(folder) == net.progress.signatures["game"]
+    assert net.progress.sync("game", force=True)
+    assert net._function("f", "game")["status"] == "matched"
+    assert judged[-1] == ("f", second_edit.decode("utf-8"))
+
+    # A same-size, same-tick edit to a header also rejudges existing matches.
+    header = folder / "include/common.h"
+    header.write_bytes(b"/* clean hdr */")
+    assert net.progress.sync("game", force=True)
+    _same_size_same_tick_write(header, b"/* broken hd */")
+    assert net.progress._signature(folder) == net.progress.signatures["game"]
+    assert net.progress.sync("game", force=True)
+    assert net._function("f", "game")["status"] == "open"
+
+
+def test_a_same_tick_edit_is_caught_when_another_function_changes_in_the_database(project, monkeypatch):
+    """#478: a database change for another function takes `_sync`'s fast path if the folder signature looks unchanged;
+    racy files must still be checked there so the edit is judged alongside publishing the other function."""
+    net, folder, judged = project
+    _fake_clock(monkeypatch, time.time_ns())
+    with net.store.tx() as db:
+        db.execute("UPDATE functions SET status='matched',matched_source='good original',matched_at=1 WHERE name='f'")
+    assert net.progress.sync("game", force=True)
+    edit = _same_size_same_tick_write(folder / "src/f.c", b"fail")
+    with net.store.tx() as db:
+        db.execute("UPDATE functions SET best_source='local g attempt',best_score=10 WHERE name='g'")
+    assert net.progress.sync("game", force=True)
+    assert net._function("f", "game")["status"] == "open"
+    assert ("f", edit.decode("utf-8")) in judged
+    assert (folder / "best/g.c").read_text(encoding="utf-8") == "local g attempt\n"
+
+
+def test_a_same_tick_edit_is_still_caught_when_the_forced_sync_runs_much_later(project, monkeypatch):
+    """#478: racy state tracks files written in the last sync's tick, not files modified within N seconds of now, so
+    a same-tick edit is still seen even if the next forced sync happens seconds later."""
+    net, folder, judged = project
+    clock = _fake_clock(monkeypatch, time.time_ns())
+    with net.store.tx() as db:
+        db.execute("UPDATE functions SET status='matched',matched_source='good original',matched_at=1 WHERE name='f'")
+    assert net.progress.sync("game", force=True)
+    edit = _same_size_same_tick_write(folder / "src/f.c", b"fail")
+    clock[0] += 10_000_000_000
+    clock[1] += 10.0
+    assert net.progress.sync("game", force=True)
+    assert net._function("f", "game")["status"] == "open"
+    assert judged[-1] == ("f", edit.decode("utf-8"))
+
+
+def test_untouched_old_files_are_not_reread_on_forced_syncs(project, monkeypatch):
+    """#478: only files written in the sync's own clock tick are re-hashed, and once the clock moves past that tick
+    and one forced sync confirms their bytes, subsequent forced syncs do no file reads at all."""
+    net, folder, _ = project
+    clock = _fake_clock(monkeypatch, time.time_ns())
+    with net.store.tx() as db:
+        db.execute("UPDATE functions SET status='matched',matched_source='good g match',matched_at=1 WHERE name='g'")
+    assert net.progress.sync("game", force=True)
+    # Move past g's tick and confirm it clean before f is written in a later tick.
+    clock[0] += 3_000_000_000
+    clock[1] += 3.0
+    assert not net.progress.sync("game", force=True)
+    assert "game" not in net.progress.racy
+
+    # Now write f in a fresh tick: only f (and the manifest) are racy; untouched g is not re-read.
+    clock[0] = time.time_ns()
+    with net.store.tx() as db:
+        db.execute("UPDATE functions SET status='matched',matched_source='good original',matched_at=1 WHERE name='f'")
+    assert net.progress.sync("game", force=True)
+    assert "src/f.c" in net.progress.racy["game"]
+    assert "src/g.c" not in net.progress.racy["game"]
+
+    reads = []
+    original_read_text = Path.read_text
+
+    def tracked_read_text(self, *args, **kwargs):
+        if folder in self.parents:
+            reads.append(self.relative_to(folder).as_posix())
+        return original_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", tracked_read_text)
+    assert not net.progress.sync("game", force=True)
+    assert "src/f.c" in reads and "src/g.c" not in reads
+
+    # Advance past f's tick: one forced no-op confirms and drops f, and the next forced no-op reads nothing.
+    clock[0] += 3_000_000_000
+    clock[1] += 3.0
+    reads.clear()
+    assert not net.progress.sync("game", force=True)
+    assert "game" not in net.progress.racy
+    reads.clear()
+    assert not net.progress.sync("game", force=True)
+    assert reads == []
+
+
+@pytest.mark.parametrize("tick_seconds", [1, 2])
+def test_a_whole_second_filesystem_keeps_a_file_racy_for_its_full_clock_tick(project, monkeypatch, tick_seconds):
+    """#478: whole-second mtimes (HFS+/ext3 1 s, FAT32 2 s) stay racy until their full tick has passed."""
+    net, folder, judged = project
+    # Pick an odd whole second for 1 s and an even whole second for 2 s.
+    base_sec = 1_700_000_001 if tick_seconds == 1 else 1_700_000_002
+    base_ns = base_sec * 1_000_000_000
+    (folder / "src").mkdir(exist_ok=True)
+    path = folder / "src/f.c"
+    path.write_bytes(b"good original\n")
+    os.utime(path, ns=(base_ns, base_ns))
+    mono_start = time.monotonic()
+    clock = _fake_clock(monkeypatch, base_ns + 500_000_000, mono_start)
+    assert net.progress.sync("game", force=True)
+    assert "src/f.c" in net.progress.racy["game"]
+
+    # Still inside the filesystem's 1 s / 2 s tick: a forced no-op keeps the file racy.
+    clock[0] = base_ns + tick_seconds * 1_000_000_000 - 100_000_000
+    clock[1] = mono_start + tick_seconds - 0.6
+    assert not net.progress.sync("game", force=True)
+    assert "src/f.c" in net.progress.racy["game"]
+
+    # A same-size edit with the same whole-second mtime is caught and judged.
+    edit = _same_size_same_tick_write(path, b"fail")
+    assert net.progress.sync("game", force=True)
+    assert net._function("f", "game")["status"] == "open"
+    assert judged[-1] == ("f", edit.decode("utf-8"))
+
+    # Once the full tick has passed, one forced no-op confirms and drops it.
+    clock[0] = base_ns + (tick_seconds + 1) * 1_000_000_000
+    clock[1] = mono_start + tick_seconds + 2.0
+    assert not net.progress.sync("game", force=True)
+    assert "src/f.c" not in net.progress.racy.get("game", {})
+
+
+@pytest.mark.parametrize("last_sync", ["restart, then a write", "restart, then a read", "another function's write"])
+def test_a_same_tick_edit_is_caught_whichever_way_the_last_sync_went(project, monkeypatch, last_sync):
+    """#478: a first sync after a restart, with or without something to write, and a sync that writes only another
+    function's file must each keep f racy."""
+    net, folder, _ = project
+    _fake_clock(monkeypatch, time.time_ns())
+    if last_sync == "restart, then a write":
+        net.progress = Progress(net)
+    with net.store.tx() as db:
+        db.execute("UPDATE functions SET status='matched',matched_source='good original',matched_at=1 WHERE name='f'")
+    assert net.progress.sync("game", force=True)
+    if last_sync == "restart, then a read":
+        net.progress = Progress(net)
+        assert not net.progress.sync("game", force=True)
+    elif last_sync == "another function's write":
+        with net.store.tx() as db:
+            db.execute("UPDATE functions SET best_source='local g attempt',best_score=10 WHERE name='g'")
+        assert net.progress.sync("game", force=True)
+    _same_size_same_tick_write(folder / "src/f.c", b"fail")
+    assert net.progress.sync("game", force=True)
+    assert net._function("f", "game")["status"] == "open"

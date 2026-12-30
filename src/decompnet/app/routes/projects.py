@@ -6,7 +6,10 @@ Each is fn(slug, request, data) wrapped by with_project, which checks the reques
 from __future__ import annotations
 
 import json
+import logging
 import shutil
+import threading
+from datetime import datetime, timezone
 from pathlib import Path
 
 from starlette.requests import Request
@@ -15,10 +18,12 @@ from starlette.responses import JSONResponse, Response
 from ... import consoles, hostenv, toolchains
 from ...forks.project import SCOPES
 from ...network import NetworkError
-from .. import deep_permuter, saves
+from .. import deep_permuter, save_readme, saves, site_config
 from ..engine import parse_ranges
 from ..support import DEFAULT_COMPARE_WORKERS
 from . import App
+
+log = logging.getLogger("decompdecomp")
 
 
 def register(app: App) -> None:
@@ -86,6 +91,7 @@ def register(app: App) -> None:
         return out
 
     profile_jobs = {}
+    compiler_jobs: dict[str, str] = {}
 
     def p_compiler_default_test(slug, request, data):
         from .. import compiler_default_test as trial
@@ -121,10 +127,16 @@ def register(app: App) -> None:
                                  cleanup(net, slug, log=log, source_profile=data.get("profile")))}
 
     def p_compiler(slug, request, data):
-        if net.fork_slug(slug) and "auto" not in data:  # its source files each have a compiler (DS)
+        if net.fork_slug(slug) and "auto" not in data:  # its source files each have a compiler (PC, DS, GC/Wii)
             tc = str(data.get("toolchain", ""))
-            if not str(data.get("ranges") or "").strip():  # the whole game: every file, one at a time
-                return {"job": jobs.start("compiler", lambda log: net.forks.set_compiler_everywhere(slug, tc, log))}
+            if not str(data.get("ranges") or "").strip():  # the whole game: one running switch per project
+                with jobs._lock:
+                    previous = compiler_jobs.get(slug)
+                    if previous and jobs.jobs.get(previous, {}).get("state") == "running":
+                        return {"job": previous}
+                    jid = jobs.start("compiler", lambda log: net.forks.set_compiler_everywhere(slug, tc, log))
+                    compiler_jobs[slug] = jid
+                    return {"job": jid}
             said = net.forks.set_compiler_ranges(slug, parse_ranges(str(data["ranges"])), None if data.get("remove") else tc)
             return net.overview(slug) | {"said": said, "reopened": []}
         reopened = []
@@ -384,9 +396,198 @@ def register(app: App) -> None:
 
         return start_deep_job(slug, deep_permuter.AUTOPILOT, None, prepare)
 
+    def _showcase_row(slug: str):
+        proj = net.store.one("SELECT * FROM projects WHERE slug=?", slug)
+        if proj is None:
+            raise NetworkError(f"no project {slug!r} here: check its name, or whether it was removed")
+        return proj
+
+    def _showcase_info(slug: str) -> dict:
+        proj = _showcase_row(slug)
+        cfg = net.cfg(proj)
+        sc = cfg.get("showcase") if isinstance(cfg.get("showcase"), dict) else {}
+        snap = saves.build_showcase_snapshot(net, proj, include_models=False)
+        repo_url = saves.project_repo_url(net, proj)
+        submit_url = site_config.showcase_submit_url({
+            "title": proj["name"] or proj["slug"],
+            "repo": repo_url,
+            "platform": snap["platform"],
+            "match": snap["match_percent"],
+            "matched": snap["matched_functions"],
+            "total": snap["total_functions"],
+            "kind": snap["kind"],
+            "compiler": snap["compiler"],
+        })
+        raw_token = sc.get("token") if isinstance(sc.get("token"), str) else ""
+        sc_slug = str(sc.get("slug") or "")
+        card_md, badge_md = save_readme.showcase_markdown(cfg, proj["name"] or proj["slug"])
+        return {
+            "enabled": site_config.projects_enabled(),
+            "site_origin": site_config.site_origin(),
+            "title": proj["name"] or proj["slug"],
+            "platform": snap["platform"],
+            "kind": snap["kind"],
+            "compiler": snap["compiler"],
+            "repo_url": repo_url or "",
+            "stats": {
+                "matched_functions": snap["matched_functions"],
+                "total_functions": snap["total_functions"],
+                "set_aside_functions": snap["set_aside_functions"],
+                "polished_functions": snap["polished_functions"],
+                "matched_bytes": snap["matched_bytes"],
+                "total_code_bytes": snap["total_code_bytes"],
+                "match_percent": snap["match_percent"],
+                "byte_percent": snap["byte_percent"],
+                "rebuild_verified": snap["rebuild_verified"],
+            },
+            "submit_url": submit_url,
+            "showcase_slug": sc_slug,
+            "showcase_configured": bool(sc_slug and raw_token),
+            "token_hint": (raw_token[:8] + "…") if len(raw_token) >= 8 else "",
+            "auto_publish": bool(sc.get("auto_publish")),
+            "include_models": bool(sc.get("include_models")),
+            "last_published_at": str(sc.get("last_published_at") or ""),
+            "project_url": str(sc.get("project_url") or ""),
+            "card_markdown": card_md,
+            "badge_markdown": badge_md,
+        }
+
+    def _record_showcase_publish(project_id: int, published_at: str, project_url: str) -> None:
+        with net.store.tx() as db:
+            row = db.execute("SELECT config FROM projects WHERE id=?", (project_id,)).fetchone()
+            if row is None:
+                return
+            cfg = json.loads(row["config"])
+            sc = dict(cfg.get("showcase") or {}) if isinstance(cfg.get("showcase"), dict) else {}
+            sc["last_published_at"] = published_at
+            if project_url:
+                sc["project_url"] = project_url
+            cfg["showcase"] = sc
+            db.execute("UPDATE projects SET config=? WHERE id=?", (json.dumps(cfg), project_id))
+
+    def _start_auto_publish(slug: str) -> bool:
+        proj = net.store.one("SELECT * FROM projects WHERE slug=?", slug)
+        if proj is None or not site_config.projects_enabled():
+            return False
+        cfg = net.cfg(proj)
+        sc = cfg.get("showcase") if isinstance(cfg.get("showcase"), dict) else {}
+        sc_slug = str(sc.get("slug") or "")
+        raw_token = sc.get("token") if isinstance(sc.get("token"), str) else ""
+        if not (sc.get("auto_publish") and sc_slug and raw_token):
+            return False
+        include_models = bool(sc.get("include_models"))
+        project_id = proj["id"]
+
+        def _run() -> None:
+            try:
+                latest = net.store.one("SELECT * FROM projects WHERE id=?", project_id)
+                if latest is None:
+                    return
+                snapshot = saves.build_showcase_snapshot(net, latest, include_models=include_models)
+                result = site_config.publish_showcase(sc_slug, raw_token, snapshot)
+                published_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                _record_showcase_publish(project_id, published_at, result.get("url") or "")
+            except Exception as exc:  # never fails a local save when offline or misconfigured
+                log.info("%s: auto-publish to showcase skipped: %s", slug, exc)
+
+        threading.Thread(target=_run, daemon=True, name=f"showcase-publish-{slug}").start()
+        return True
+
     def p_save(slug, request, data):
         """Save the project's work as plain files (app/saves.py): to its progress/ folder, or one the user picks."""
-        return saves.save(net, slug, hostenv.local_path(data["folder"]) if data.get("folder") else None)
+        res = saves.save(net, slug, hostenv.local_path(data["folder"]) if data.get("folder") else None)
+        if _start_auto_publish(slug):
+            res["showcase_publishing"] = True
+        return res
+
+    @mcp.custom_route("/api/showcase/info", methods=["GET"])
+    async def api_showcase_info(request: Request) -> Response:
+        if (bad := guard(request)):
+            return bad
+        slug = request.query_params.get("slug", "")
+        try:
+            return JSONResponse(await call(_showcase_info, slug))
+        except NetworkError as e:
+            return fail(e, 404 if "no project" in str(e) else 400)
+
+    @mcp.custom_route("/api/showcase/config", methods=["POST"])
+    async def api_showcase_config(request: Request) -> Response:
+        if (bad := guard(request, write=True)):
+            return bad
+        data = await body(request)
+        slug = str(data.get("slug") or "")
+
+        def update_config() -> dict:
+            proj = _showcase_row(slug)
+            if "showcase_slug" in data:
+                raw_sc = str(data.get("showcase_slug") or "").strip().lower()
+                if raw_sc and not site_config._valid_showcase_slug(raw_sc):
+                    raise NetworkError("Showcase slug may only contain lowercase letters, digits, and hyphens (up to 64 characters).")
+            raw_token = None
+            if not data.get("clear_token") and "token" in data and isinstance(data["token"], str) and data["token"].strip():
+                candidate = data["token"].strip()
+                if not site_config._valid_token(candidate):
+                    raise NetworkError("Enter a valid showcase publish token.")
+                raw_token = candidate
+            with net.store.tx() as db:
+                row = db.execute("SELECT config FROM projects WHERE id=?", (proj["id"],)).fetchone()
+                cfg = json.loads(row["config"])
+                sc = dict(cfg.get("showcase") or {}) if isinstance(cfg.get("showcase"), dict) else {}
+                if "showcase_slug" in data:
+                    clean = str(data.get("showcase_slug") or "").strip().lower()
+                    if clean:
+                        sc["slug"] = clean
+                    else:
+                        sc.pop("slug", None)
+                if data.get("clear_token"):
+                    sc.pop("token", None)
+                    sc["auto_publish"] = False
+                elif raw_token is not None:
+                    sc["token"] = raw_token
+                if "auto_publish" in data and not data.get("clear_token"):
+                    sc["auto_publish"] = bool(data["auto_publish"])
+                if "include_models" in data:
+                    sc["include_models"] = bool(data["include_models"])
+                cfg["showcase"] = sc
+                db.execute("UPDATE projects SET config=? WHERE id=?", (json.dumps(cfg), proj["id"]))
+            if "showcase_slug" in data:
+                saves.refresh_readme_if_present(net, slug)
+            return _showcase_info(slug)
+
+        try:
+            return JSONResponse(await call(update_config))
+        except (NetworkError, ValueError) as e:
+            return fail(e, 404 if "no project" in str(e) else 400)
+
+    @mcp.custom_route("/api/showcase/publish", methods=["POST"])
+    async def api_showcase_publish(request: Request) -> Response:
+        if (bad := guard(request, write=True)):
+            return bad
+        data = await body(request)
+        slug = str(data.get("slug") or "")
+
+        def publish_now() -> dict:
+            proj = _showcase_row(slug)
+            cfg = net.cfg(proj)
+            sc = cfg.get("showcase") if isinstance(cfg.get("showcase"), dict) else {}
+            site_slug = str(data.get("showcase_slug") or "").strip().lower() or str(sc.get("slug") or "")
+            token = str(data.get("token") or "").strip() or (sc.get("token") if isinstance(sc.get("token"), str) else "")
+            if not site_slug:
+                raise NetworkError("Enter your showcase project slug before publishing.")
+            if not token:
+                raise NetworkError("Enter your showcase publish token before publishing.")
+            include_models = (bool(data["include_models"]) if "include_models" in data
+                              else bool(sc.get("include_models")))
+            snapshot = saves.build_showcase_snapshot(net, proj, include_models=include_models)
+            result = site_config.publish_showcase(site_slug, token, snapshot)
+            published_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            _record_showcase_publish(proj["id"], published_at, result.get("url") or "")
+            return {**result, "ok": True, "last_published_at": published_at}
+
+        try:
+            return JSONResponse(await call(publish_now))
+        except (NetworkError, ValueError) as e:
+            return fail(e, 404 if "no project" in str(e) else 400)
 
     def p_knowledge(slug, request, data):
         """What agents learned: GET lists it; POST accepts or rejects one ({id, accept}), or sets whether agreed

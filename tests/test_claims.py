@@ -1031,18 +1031,21 @@ def test_a_try_renews_its_hold_only_when_half_of_it_is_gone(tmp_path, monkeypatc
 
 
 R8 = "reads r8 before saving it, so the code before it set it up: the rest of a function"
+NO_RETURN = "never returns: a piece of a function"
 
 
 @pytest.mark.parametrize("saved, now, status", [
     ({"asm_code": R8}, None, "open"),  # the padding nop is no read of r8 any more: back to the agents
+    ({"asm_code": NO_RETURN}, None, "open"),  # nor padding or constants after a call at a function's end
+    ({"asm_code": NO_RETURN}, NO_RETURN, "asm"),
     ({"asm_code": "reads r9 before saving it, so the code before it set it up: the rest of a function"}, None, "asm"),
     ({"asm_code": "3 agents found no C makes it"}, None, "asm"),
     ({"asm_code": R8}, "reads r8 before saving it: still a piece", "asm"),  # a real read of r8
     ({"asm_code": R8, "set_aside": True}, None, "asm"),  # library code stays where the project put it
     ({"asm_code": "you set it aside: reads r8 before saving it"}, None, "asm"),  # the user's words only quote it
     ({"asm_code": "2 agents (a, b) found no C makes it: reads r8 before saving it"}, None, "asm"),
-], ids=["reopened", "another-reason", "agents-verdict", "reason-remains", "library", "user-quote", "agents-quote"])
-def test_functions_set_aside_for_reading_r8_are_reopened_when_the_check_says_no_more(tmp_path, monkeypatch, saved, now,
+], ids=["reopened", "ends-in-a-call", "still-never-returns", "another-reason", "agents-verdict", "reason-remains", "library", "user-quote", "agents-quote"])
+def test_functions_the_piece_check_misread_are_reopened_when_it_says_no_more(tmp_path, monkeypatch, saved, now,
                                                                                     status):
     """#455: the Thumb padding nop was taken for a read of r8, and 736 functions of one project were set aside. With
     the check fixed, those whose saved reason was that one and that the check no longer gives are open again."""
@@ -1064,4 +1067,4 @@ def test_functions_set_aside_for_reading_r8_are_reopened_when_the_check_says_no_
     assert ("asm_code" in json.loads(row["meta"])) == (status == "asm")
     said = [e["detail"] for e in net.store.all("SELECT detail FROM events WHERE kind='analysis'")]
     assert bool(said) == (status == "open")  # the feed says when functions were reopened
-    assert all(d.startswith("1 function reopened: set aside for reading r8") for d in said)
+    assert all(d.startswith("1 function reopened: the check") for d in said)

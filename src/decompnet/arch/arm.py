@@ -130,10 +130,11 @@ def piece(code: bytes, thumb: bool) -> str | None:
             if op.type == capstone.arm.ARM_OP_MEM and op.mem.base == capstone.arm.ARM_REG_PC and not op.mem.index:
                 at = ((i.address + 4) & ~3 if thumb else i.address + 8) + op.mem.disp
                 pool |= {at, at + 2}
+    # without the pool's words, and the nop the compiler pads before the pool (mov r8, r8: no read of r8)
+    body = [i for i in ins if i.address not in pool
+            and not (thumb and int.from_bytes(i.bytes, "little") in THUMB_NOPS)]
     saved, ready, ended = False, set(), False  # pushed anything; the caller's registers saved or set; returned
-    for i in ins:
-        if i.address in pool or (thumb and int.from_bytes(i.bytes, "little") in THUMB_NOPS):
-            continue  # the pool's words, or the nop the compiler pads before the pool (mov r8, r8: no read of r8)
+    for i in body:
         name, ops, always = i.mnemonic, i.op_str, i.cc in (capstone.arm.ARM_CC_AL, capstone.arm.ARM_CC_INVALID)
         if name.startswith("ldr") and ops.startswith("pc, [pc, r"):
             break  # a table of addresses follows: not instructions
@@ -154,7 +155,7 @@ def piece(code: bytes, thumb: bool) -> str | None:
         ready |= written
         if always and (name == "b" or name == "bx" or ops.startswith("pc,")):
             ended = True  # a return, a tail call or a loop: a whole function's end, or a branch inside it
-    if ended or sum(i.size for i in ins) < len(code) or ins[-1].mnemonic in ("bl", "blx"):
+    if ended or sum(i.size for i in ins) < len(code) or (body or ins)[-1].mnemonic in ("bl", "blx"):
         return None
     if ins[0].mnemonic in ("push", "stmdb", "stmfd") and "lr" not in ins[0].op_str:
         return f"saves registers and runs on into the next function: the start of {_PIECE}"
