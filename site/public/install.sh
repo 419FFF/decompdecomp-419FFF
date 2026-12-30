@@ -21,7 +21,7 @@
 # The same through the environment: DECOMP_SOURCE=..., DECOMP_BRANCH=<name>.
 set -euo pipefail
 
-VERSION="1.0.13-alpha.2"
+VERSION="1.0.13-alpha.3"
 REPO="decompteam/decompdecomp"
 START=1
 SOURCE="${DECOMP_SOURCE:-}"
