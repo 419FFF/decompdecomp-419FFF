@@ -21,7 +21,7 @@ from ...forks.project import SCOPES
 from ...network import NetworkError
 from .. import cleanup, edition, picker, saves, site_config, updates
 from ..engine import COMPILERS, TOOLS
-from ..support import MAX_DISC, job_error, static_file
+from ..support import MAX_DISC, clean_meta, job_error, source_title, static_file
 from . import App
 
 DEBUG_SUFFIXES = (".pdb", ".map", ".functions.jsonl")  # sidecars read by the PC and PS4 importers
@@ -55,7 +55,8 @@ def register(app: App) -> None:
                 "account_usage": manager.account_usage(), "api_presets": API_PRESETS, "settings": settings.public(), "mcp_url": mcp_url,
                 # every console: names, status (with live site_config overrides), compilers, layout, features
                 "consoles": [site_config.apply_console_overrides(c.describe()) for c in consoles.CONSOLES],
-                "site_announcement": site_config.announcement()}
+                "site_announcement": site_config.announcement(),
+                "importing": jobs.pending_projects()}
 
     def autopilot(slug: str) -> None:
         """Free matches first, in the background, when the user wants that (the default): a game started from
@@ -92,7 +93,7 @@ def register(app: App) -> None:
 
     @mcp.custom_route("/api/projects", methods=["GET"])
     async def api_projects(request: Request) -> Response:
-        """The project list. With `since` (the signature of the list the GUI has): {sig, projects}, or just
+        """The project list. With `since` (the signature of the list the GUI has): {sig, projects, importing}, or just
         {sig, same: true} when nothing changed, so the sidebar's ask every 5 s redraws nothing for hundreds of games.
         Without it, the list itself, as before."""
         if (bad := guard(request)):
@@ -100,10 +101,12 @@ def register(app: App) -> None:
         projects = await call(project_list)
         if "since" not in request.query_params:
             return JSONResponse(projects)
-        sig = hashlib.sha1(json.dumps(projects, sort_keys=True, default=str).encode()).hexdigest()[:16]
+        importing = jobs.pending_projects()
+        sig = hashlib.sha1(json.dumps({"projects": projects, "importing": importing},
+                                      sort_keys=True, default=str).encode()).hexdigest()[:16]
         if request.query_params["since"] == sig:
             return JSONResponse({"sig": sig, "same": True})
-        return JSONResponse({"sig": sig, "projects": projects})
+        return JSONResponse({"sig": sig, "projects": projects, "importing": importing})
 
     @mcp.custom_route("/api/state", methods=["GET"])
     async def api_state(request: Request) -> Response:
@@ -234,7 +237,10 @@ def register(app: App) -> None:
         source, game = str(data.get("source") or "").strip(), hostenv.local_path(str(data.get("path") or ""))
         if not source or not game.is_file():
             return fail(ValueError("pick the saved project (a folder or a git address) and your copy of the game"))
-        return JSONResponse({"job": jobs.start("restore", lambda log: saves.restore(net, source, game, log=log))})
+        title = str(data.get("title") or "").strip() or source_title(source, "Saved project")
+        meta = clean_meta(title, str(data.get("platform_short") or ""))
+        return JSONResponse({"job": jobs.start("restore", lambda log: saves.restore(net, source, game, log=log),
+                                               meta=meta)})
 
     @mcp.custom_route("/api/pick", methods=["POST"])
     async def api_pick(request: Request) -> Response:
@@ -333,6 +339,10 @@ def register(app: App) -> None:
                     shutil.rmtree(game.parent, ignore_errors=True)
                     return fail(e)
         uploaded = isinstance(game, Path) and game.parent.parent == home / "uploads"
+        is_demo = q.get("demo") == "1"
+        meta_title = (q.get("title") or "").strip() or ("Demo Quest 64" if is_demo else (Path(name).stem or name))
+        meta_platform = (q.get("platform_short") or "").strip() or ("N64" if is_demo else "")
+        meta = clean_meta(meta_title, meta_platform)
 
         def work(log):
             try:
@@ -347,7 +357,7 @@ def register(app: App) -> None:
             settings.save()
             autopilot(slug)
             return {"slug": slug}
-        return JSONResponse({"job": jobs.start("import", work)})
+        return JSONResponse({"job": jobs.start("import", work, meta=meta)})
 
     COLUMN_KEYS = ("vram", "cc", "ccx")
     GZIP_FROM_BYTES = 4096  # smaller answers aren't worth compressing
@@ -467,5 +477,12 @@ def register(app: App) -> None:
             return bad
         data = await body(request)
         return JSONResponse({"cancelled": jobs.cancel(str(data.get("id") or ""))})
+
+    @mcp.custom_route("/api/job/dismiss", methods=["POST"])
+    async def api_dismiss_job(request: Request) -> Response:
+        if (bad := guard(request, write=True)):
+            return bad
+        data = await body(request)
+        return JSONResponse({"dismissed": jobs.dismiss(str(data.get("id") or ""))})
 
     app.autopilot = autopilot

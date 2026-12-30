@@ -20,7 +20,7 @@ from starlette.responses import JSONResponse, Response
 from ... import hostenv
 from ...network import NetworkError
 from .. import cli, collab
-from ..support import MAX_DISC
+from ..support import MAX_DISC, clean_meta
 from . import App
 
 
@@ -230,6 +230,8 @@ def register(app: App) -> None:
                 game = None
         uploaded = game is not None and game.parent.parent == home / "uploads"
 
+        meta = clean_meta(q.get("title") or "Team room", q.get("platform_short") or "")
+
         def work(log):
             try:
                 slug = collab.join_room(net, link, name, game or b"", log=log)
@@ -239,7 +241,7 @@ def register(app: App) -> None:
             settings.data["last_project"] = slug
             settings.save()
             return {"slug": slug}
-        return JSONResponse({"job": jobs.start("join", work)})
+        return JSONResponse({"job": jobs.start("join", work, meta=meta)})
 
     @mcp.custom_route("/api/collab/reconnect", methods=["POST"])
     async def api_collab_reconnect(request: Request) -> Response:

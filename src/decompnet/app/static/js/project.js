@@ -717,12 +717,13 @@ function openJoin() {
       const q = `link=${encodeURIComponent($("jLink").value.trim())}&name=${encodeURIComponent($("jName").value)}`
         + `&confirmed=1&path=${encodeURIComponent(path)}`;
       const { job } = await api(`/api/collab/join?${q}`, { method: "POST", raw: new Blob([]) });
+      loadNav();
       const res = await followJob(job, log);
       if ($("jLog") === log) closeDialog();
       loadNav();
       location.hash = `#/p/${res.slug}`;
       toast("Joined the room.", "match");
-    } catch (e) { showJobError(log, e.message); } finally { finish(); if ($("jLog") === log) check(); }
+    } catch (e) { loadNav(); showJobError(log, e.message); } finally { finish(); if ($("jLog") === log) check(); }
   };
 }
 
@@ -927,14 +928,15 @@ function openForkDialog(p) {
     showJobError($("forkLog"), "");
     try {
       const { job } = await api("/api/fork", { method: "POST", body: { repo: p.repo_url, name: p.name, platform: p.platform, version: p.version } });
+      loadNav();
       $("forkWork").hidden = false;
       const r = await followJob(job, $("forkLog"));
-      $("forkWork").hidden = true;
-      closeDialog();
+      if ($("forkWork")) $("forkWork").hidden = true;
+      if ($("forkLog")) closeDialog();
       await loadState();
       loadNav();
       location.hash = `#/p/${r.slug}`;
-    } catch (e) { if ($("forkLog")) { $("forkWork").hidden = true; showJobError($("forkLog"), e.message); $("forkGo").disabled = !!$("forkOk") && !$("forkOk").checked; } }
+    } catch (e) { loadNav(); if ($("forkLog")) { $("forkWork").hidden = true; showJobError($("forkLog"), e.message); $("forkGo").disabled = !!$("forkOk") && !$("forkOk").checked; } }
   };
 }
 

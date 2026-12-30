@@ -121,6 +121,10 @@
         <div class="workbar" id="impWork" role="progressbar" aria-label="Importing project" hidden><i></i></div>
         <div class="upbar" id="impUp" hidden><i></i></div>
         <details class="logbox"><summary>Details</summary><pre class="joblog" id="jobLog"></pre></details>
+        <div class="row busy-actions">
+          <button class="ghost small-btn" id="busyCancel" type="button" hidden>Cancel import</button>
+          <button class="ghost small-btn" id="busyOther" type="button" hidden>Import another file</button>
+        </div>
       </div>
       <div class="drop-error" id="dropError" hidden>
         <p class="drop-title">Couldn't import <span id="errName"></span></p>

@@ -834,6 +834,17 @@ body { font-family: var(--sans); font-size: 15px; }
 .nav-item.on { background: var(--hl); color: var(--hl-ink); box-shadow: none; }
 .nav-item.on svg { fill: var(--hl-ink); }
 .nav-proj.on { background: var(--panel); border-color: var(--faint); }
+/* projects undergoing initial import/analysis: muted and dashed, still clickable to follow or cancel */
+.nav-proj.importing { opacity: .72; color: var(--ink-2); border: 1px dashed var(--line); min-width: 0; }
+.nav-proj.importing:hover { opacity: .92; background: var(--bg-alt); border-color: var(--faint); }
+.nav-proj.importing.on { opacity: 1; background: var(--panel); border: 1px dashed var(--faint); }
+.nav-proj.importing .swatch.muted-sw { background: var(--faint); }
+.nav-proj.importing .np-meta { min-width: 0; }
+.nav-proj.importing .np-step { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nav-proj.importing.broken { opacity: .88; border-color: color-mix(in srgb, var(--miss) 45%, var(--line)); }
+.nav-proj.importing.broken .np-meta { color: var(--miss); }
+.np-bar.indeterminate i { width: 38%; background: var(--muted); animation: workbar 1.25s ease-in-out infinite alternate; }
+.busy-actions { justify-content: center; margin-top: 2px; }
 
 /* the overview's numbers: ruled columns, not cards */
 .kpis { gap: 28px; }

@@ -566,3 +566,12 @@ def test_site_config_badges_notes_and_announcement_banner():
         pytest.skip("needs node")
     subprocess.run([NODE, str(Path(__file__).with_name("gui_site_config.js"))], check=True,
                    capture_output=True, text=True, encoding="utf-8", timeout=GUI_TIMEOUT_SECONDS)
+
+
+def test_importing_projects_show_in_sidebar_and_reattach_across_navigation():
+    """Projects undergoing initial import appear muted in the sidebar, survive navigation and reloads,
+    re-attach live logs and cancel on click, avoid hijacking on background completion, and dismiss on error."""
+    if NODE is None:
+        pytest.skip("needs node")
+    subprocess.run([NODE, str(Path(__file__).with_name("gui_import_sidebar.js"))], check=True,
+                   capture_output=True, text=True, encoding="utf-8", timeout=GUI_TIMEOUT_SECONDS)

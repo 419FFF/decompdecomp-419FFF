@@ -5,15 +5,20 @@ function setWidths(root) { root.querySelectorAll("[data-w]").forEach((el) => { e
 
 function markNav() {
   const h = location.hash || "#/";
-  const route = h.startsWith("#/p/") ? "project" : (h.replace("#/", "") || "home");
+  const imp = h.match(/^#\/import\/([\w-]+)/);
+  const route = h.startsWith("#/p/") ? "project" : imp ? "import" : (h.replace("#/", "") || "home");
   document.querySelectorAll(".nav [data-route]").forEach((a) => a.classList.toggle("on", a.dataset.route === route));
-  document.querySelectorAll(".nav-proj").forEach((a) => a.classList.toggle("on", a.dataset.slug === S.slug && route === "project"));
+  document.querySelectorAll(".nav-proj").forEach((a) => a.classList.toggle("on",
+    a.dataset.importId
+      ? ((route === "import" && a.dataset.importId === imp[1])
+        || (route === "home" && Boolean(S.focusedImport) && a.dataset.importId === S.focusedImport))
+      : (a.dataset.slug === S.slug && route === "project")));
 }
 /* One ask at a time: when the list took longer than 5 s (11 s with two projects whose game file was gone), the
    timer's asks piled up and kept the app's workers busy. One asked for meanwhile (a project renamed) goes after it. */
 let navLoading = false, navAgain = false, navSig = "";
 async function loadNav(timer = false) {
-  if (document.hidden && S.projects.length) return;  // the window is minimised: nobody sees the list
+  if (document.hidden && (S.projects.length || (S.importing && S.importing.length))) return;  // the window is minimised: nobody sees the list
   if (navLoading) { navAgain = navAgain || !timer; return; }
   navLoading = true;
   try {
@@ -22,9 +27,13 @@ async function loadNav(timer = false) {
     const got = await api(timer && navSig ? `/api/projects?since=${navSig}` : "/api/projects?since=");
     if (Array.isArray(got)) { S.projects = got; navSig = ""; }  // (an older server: the list itself)
     else if (got.same) return;
-    else { S.projects = got.projects; navSig = got.sig; }
+    else {
+      S.projects = got.projects;
+      if (Array.isArray(got.importing)) S.importing = got.importing;
+      navSig = got.sig;
+    }
   } catch (e) {
-    if (!S.projects?.length) $("navProjects").innerHTML = `<p class="nav-empty">Couldn't load your projects: ${esc(e.message)}</p>`;
+    if (!S.projects?.length && !S.importing?.length) $("navProjects").innerHTML = `<p class="nav-empty">Couldn't load your projects: ${esc(e.message)}</p>`;
     return;
   } finally {
     navLoading = false;
@@ -48,16 +57,48 @@ function colourOf(slug) {
 const NAV_FILTER_FROM = 12;
 let navFilter = "", navDrawn = "";
 
+const IMPORT_VERB = { import: "analysing…", fork: "cloning…", restore: "restoring…", join: "joining…" };
+function renderImportingRow(p) {
+  const failed = p.state === "error";
+  const plat = p.platform_short || "";
+  const verb = IMPORT_VERB[p.kind] || "analysing…";
+  const step = failed ? "import failed" : (p.step && p.step !== "starting" ? p.step : verb);
+  const dot = failed
+    ? `<span class="dot err" title="${esc(p.error || "Import failed")}"></span>`
+    : `<span class="dot work" title="${esc(step)}"></span>`;
+  const tip = failed
+    ? `${p.title} — ${p.error || "Import failed"}`
+    : `${p.title}${plat ? ` (${plat})` : ""} — ${step}`;
+  let bar = "";
+  if (!failed) {
+    const prog = p.progress;
+    if (prog && prog.total > 0 && prog.completed != null) {
+      const pct = Math.max(0, Math.min(100, (100 * prog.completed) / prog.total));
+      bar = `<span class="np-bar"><i data-w="${pct.toFixed(2)}"></i></span>`;
+    } else {
+      bar = `<span class="np-bar indeterminate"><i></i></span>`;
+    }
+  }
+  return `<a class="nav-proj importing${failed ? " broken" : ""}" href="#/import/${esc(p.id)}" data-import-id="${esc(p.id)}" title="${esc(tip)}">
+    <span class="np-top"><span class="swatch muted-sw" aria-hidden="true"></span><span class="np-name">${esc(p.title)}</span>${dot}</span>
+    <span class="np-meta">${plat ? `<span>${esc(plat)}</span>` : ""}<span class="np-step">${esc(step)}</span></span>
+    ${bar}</a>`;
+}
+
 function renderNav() {
   const box = $("navProjects");
   const filter = $("navFilter");
+  const importing = Array.isArray(S.importing) ? S.importing : [];
   if (filter) filter.hidden = S.projects.length < NAV_FILTER_FROM;
+  const match = (text) => !navFilter || text.toLowerCase().includes(navFilter);
+  const wantedImp = S.projects.length < NAV_FILTER_FROM || !navFilter ? importing
+    : importing.filter((p) => match(`${p.title} ${p.platform_short || ""} ${p.step || ""}`));
   const wanted = S.projects.length < NAV_FILTER_FROM || !navFilter ? S.projects
-    : S.projects.filter((p) => `${p.title} ${p.platform_short || ""} ${p.platform_name || ""}`.toLowerCase().includes(navFilter));
+    : S.projects.filter((p) => match(`${p.title} ${p.platform_short || ""} ${p.platform_name || ""}`));
   let html;
-  if (!S.projects.length) html = `<p class="nav-empty">None yet: drop in a game.</p>`;
-  else if (!wanted.length) html = `<p class="nav-empty">No project matches.</p>`;
-  else html = wanted.map((p) => {
+  if (!S.projects.length && !importing.length) html = `<p class="nav-empty">None yet: drop in a game.</p>`;
+  else if (!wanted.length && !wantedImp.length) html = `<p class="nav-empty">No project matches.</p>`;
+  else html = wantedImp.map(renderImportingRow).join("") + wanted.map((p) => {
     const pct = codePct(p);
     const short = p.platform_short || p.platform_name || "?";
     const state = p.working ? `<span class="dot on" title="${p.working} agent${p.working === 1 ? "" : "s"} working"></span>`
@@ -106,7 +147,7 @@ newMenu.onclick = (e) => {
   else if (what === "fork") location.hash = "#/catalog";
   else if (what === "restore") openRestore();
   else if (what === "join") openJoin();
-  else if (what === "demo") $("demoBtn").click();
+  else if (what === "demo") { if (location.hash && location.hash !== "#/") location.hash = "#/"; $("demoBtn").click(); }
 };
 newMenu.addEventListener("keydown", (e) => {
   const items = [...newMenu.querySelectorAll("button")];

@@ -12,9 +12,10 @@ from pathlib import Path
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
+from ... import consoles
 from ...network import NetworkError
 from .. import site_config
-from ..support import MAX_DISC
+from ..support import MAX_DISC, clean_meta, source_title
 from . import App
 
 
@@ -51,14 +52,19 @@ def register(app: App) -> None:
         if (bad := guard(request, write=True)):
             return bad
         data = await body(request)
+        repo = str(data.get("repo", ""))
+        name = str(data.get("name") or "")
+        platform = str(data.get("platform") or "")
+        title = name.strip() or source_title(repo, "Forking project")
+        platform_short = consoles.get(platform).short if platform else ""
+        meta = clean_meta(title, platform_short)
 
         def work(log):
-            slug = net.forks.clone(str(data.get("repo", "")), name=str(data.get("name") or ""),
-                                   platform=str(data.get("platform") or ""), version=data.get("version") or None, log=log)
+            slug = net.forks.clone(repo, name=name, platform=platform, version=data.get("version") or None, log=log)
             settings.data["last_project"] = slug
             settings.save()
             return {"slug": slug}
-        return JSONResponse({"job": jobs.start("fork", work)})
+        return JSONResponse({"job": jobs.start("fork", work, meta=meta)})
 
     def fork_of(slug: str):
         if not net.fork_slug(slug):

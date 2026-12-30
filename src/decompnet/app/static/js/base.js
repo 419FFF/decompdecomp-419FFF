@@ -268,7 +268,7 @@ const S = {
   mapView: "progress",  // the ROM map's colours: progress, or the compiler map
   st: null, slug: null, ov: null, map: [], byName: new Map(), lastEvent: 0, lastAttempt: 0, seq: {}, clearedSeq: {}, sessions: [], tab: "overview",
   scores: new Map(), claims: [], flash: new Map(), timer: null, statsTimer: null, lastMapFetch: 0, fn: null, stats: null,
-  projects: [], agents: null,
+  projects: [], importing: [], focusedImport: null, agents: null,
   gen: 0, primed: false, openedAt: 0,  // which opening of a project polls belong to, its first poll done, and when
 };
 const VIEWS = ["home", "catalog", "project", "agentsPage", "toolsPage", "settingsPage"];
@@ -311,6 +311,7 @@ async function copyText(text) {
 
 async function loadState() {
   S.st = await api("/api/state"); $("navVersion").textContent = `v${S.st.version}`;
+  if (Array.isArray(S.st.importing)) { S.importing = S.st.importing; if (typeof renderNav === "function") renderNav(); }
   const i = S.st.install || {}, branch = !S.st.dev && i.channel === "branch";
   $("navBranch").hidden = !branch;
   if (branch) {
@@ -334,6 +335,7 @@ function agentsFound() {
 function route() {
   const h = location.hash;
   const m = h.match(/^#\/p\/([\w-]+)(?:\/(\w+))?/);
+  const imp = h.match(/^#\/import\/([\w-]+)/);
   closeAll();
   closeNav();
   hideLaunch();
@@ -343,7 +345,8 @@ function route() {
     openProject(m[1], m[2] || "overview");
   } else {
     leaveProject();
-    if (h === "#/catalog") showCatalog();
+    if (imp) showImportJob(imp[1]);
+    else if (h === "#/catalog") showCatalog();
     else if (h === "#/agents") showAgentsPage();
     else if (h === "#/tools") showToolsPage();
     else if (h === "#/settings") showSettingsPage();

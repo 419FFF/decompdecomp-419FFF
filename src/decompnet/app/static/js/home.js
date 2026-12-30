@@ -2,6 +2,12 @@
 /* ------------------------------------------------------------------ home */
 let picked = null;
 let consentPack = "";
+const importWatchers = new Map();  // jid -> { id, kind, title, heading, name, started, job, cancelling, polling }
+let uploadingImport = null;        // { title, name, started } while uploading before { job } returns
+let failedImportId = null;         // jid currently shown in #dropError (dismissed via #errBack)
+let dropDetached = false;          // user chose "Import another file" while an import runs in the sidebar
+let busyTimer = null;              // single 1s interval updating #busyTime while #dropBusy is shown
+let attachToken = 0;               // guards async showImportJob/attachImportJob fetches against rapid navigation
 
 const SITE_NOTICE_KEY = "decomp-site-notice-dismissed";
 /* Optional live announcement from decompdecomp.xyz (/api/app-config), dismissible per announcement id. */
@@ -43,13 +49,7 @@ function renderBridgesNotice() {
   };
 }
 
-async function showHome() {
-  show("home");
-  resetDrop();
-  loadState().catch(() => {});  // the version and the compiler lists: the projects don't wait for them
-  let projects;
-  try { projects = S.projects = await api("/api/projects"); } catch { projects = S.projects || []; }
-  renderNav();
+function renderHomeCards(projects) {
   const box = $("projects");
   box.innerHTML = "";
   $("recent").hidden = !projects.length;
@@ -89,6 +89,51 @@ async function showHome() {
   requestAnimationFrame(() => { for (const [a, pct] of meters) a.querySelector(".meter i").style.width = pct + "%"; });
 }
 
+async function loadHomeProjects() {
+  loadState().catch(() => {});  // the version and the compiler lists: the projects don't wait for them
+  try {
+    const got = await api("/api/projects?since=");
+    if (Array.isArray(got)) S.projects = got;
+    else {
+      S.projects = got.projects || [];
+      if (Array.isArray(got.importing)) S.importing = got.importing;
+    }
+  } catch { /* keep S.projects and S.importing */ }
+  if (!(S.importing || []).some((p) => p.kind === "import" && p.state === "running")) dropDetached = false;
+  renderNav();
+  renderHomeCards(S.projects || []);
+}
+
+async function showHome() {
+  show("home");
+  if (uploadingImport) {
+    $("dropIdle").hidden = true;
+    $("dropPicked").hidden = true;
+    $("dropError").hidden = true;
+    $("dropBusy").hidden = false;
+    startBusyTimer();
+  } else if (S.focusedImport) {
+    const watcher = importWatchers.get(S.focusedImport);
+    if (watcher && watcher.polling) renderBusyImport(watcher);
+    else if (failedImportId === S.focusedImport) {
+      $("dropIdle").hidden = true;
+      $("dropPicked").hidden = true;
+      $("dropBusy").hidden = true;
+      $("dropError").hidden = false;
+    } else {
+      attachImportJob(S.focusedImport);
+    }
+  } else if (!picked) {
+    resetDrop();
+  }
+  await loadHomeProjects();
+  if (!uploadingImport && !picked && !S.focusedImport && !dropDetached && !$("home").hidden
+      && (location.hash === "" || location.hash === "#/")) {
+    const running = (S.importing || []).find((p) => p.kind === "import" && p.state === "running");
+    if (running) attachImportJob(running.id);
+  }
+}
+
 /* A project whose folder was deleted from the computer: its database records can still be removed here. */
 function missingProjectHtml(p) {
   return `<div class="cc-top"><span class="plat">${esc(p.platform_short || p.platform_name || "?")}</span><span class="grow"></span><span class="swatch pc-${colourOf(p.slug)}" aria-hidden="true"></span></div>
@@ -114,10 +159,16 @@ function removeMissingProject(p) {
 function resetDrop() {
   picked = null;
   consentPack = "";
+  failedImportId = null;
+  stopBusyTimer();
   $("dropIdle").hidden = false;
   $("dropPicked").hidden = true;
   $("dropBusy").hidden = true;
   $("dropError").hidden = true;
+  if ($("impWork")) $("impWork").hidden = true;
+  if ($("impUp")) $("impUp").hidden = true;
+  if ($("busyCancel")) { $("busyCancel").hidden = true; $("busyCancel").disabled = false; $("busyCancel").textContent = "Cancel import"; }
+  if ($("busyOther")) $("busyOther").hidden = true;
   $("own").checked = false;
   $("analyse").disabled = true;
   $("file").value = "";
@@ -495,7 +546,10 @@ async function pickFile(file, extras = []) {
     $("romByPath").onclick = (e) => { e.stopPropagation(); resetDrop(); askPath(); };
   }
   setupCompilers(info);
+  S.focusedImport = null;
   $("dropIdle").hidden = true;
+  $("dropBusy").hidden = true;
+  $("dropError").hidden = true;
   $("dropPicked").hidden = false;
   updateAnalyse();
 }
@@ -588,47 +642,295 @@ function fillCompilers(select, current, platform, only) {
   }).join("");
 }
 
-async function runImport(query, file, title, name = "") {
+const IMPORT_HEADING = {
+  import: (t) => (t ? `Analysing ${t}…` : "Analysing…"),
+  fork: (t) => (t ? `Forking ${t}…` : "Forking project…"),
+  restore: (t) => (t ? `Opening ${t}…` : "Opening saved project…"),
+  join: (t) => (t ? `Joining ${t}…` : "Joining room…"),
+};
+function importHeading(kind, title) {
+  return (IMPORT_HEADING[kind] || IMPORT_HEADING.import)(title);
+}
+function lastLogStep(lines) {
+  const last = (lines || []).filter((l) => String(l).trim()).pop();
+  return last ? String(last).trim().replace(/\s+/g, " ").slice(0, 120) : "starting";
+}
+function elapsedText(startedSec) {
+  if (!startedSec) return "";
+  const s = Math.max(0, Math.round(Date.now() / 1000 - startedSec));
+  return s >= 3 ? ` · ${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}` : "";
+}
+function isWatchingImport(jid) {
+  if (!jid) return false;
+  const h = location.hash || "#/";
+  if (h === `#/import/${jid}`) return true;
+  return (h === "#/" || h === "") && !$("home").hidden && S.focusedImport === jid;
+}
+function stopBusyTimer() {
+  if (busyTimer) { clearInterval(busyTimer); busyTimer = null; }
+  if ($("busyTime")) $("busyTime").textContent = "";
+}
+function updateBusyTime() {
+  const el = $("busyTime");
+  if (!el || $("dropBusy").hidden) { stopBusyTimer(); return; }
+  if (uploadingImport) { el.textContent = elapsedText(uploadingImport.started); return; }
+  const watcher = S.focusedImport && importWatchers.get(S.focusedImport);
+  if (watcher && watcher.started) el.textContent = elapsedText(watcher.started);
+  else stopBusyTimer();
+}
+function startBusyTimer() {
+  updateBusyTime();
+  if (!busyTimer) busyTimer = setInterval(updateBusyTime, 1000);
+}
+function renderBusyImport(watcher) {
   $("dropIdle").hidden = true;
   $("dropPicked").hidden = true;
+  $("dropError").hidden = true;
+  $("dropBusy").hidden = false;
+  $("busyTitle").textContent = watcher.heading || importHeading(watcher.kind, watcher.title);
+  const lines = watcher.job?.log || [];
+  $("busyStep").textContent = lastLogStep(lines);
+  const logEl = $("jobLog");
+  logEl.textContent = lines.join("\n");
+  if (logEl._followTail !== false) logEl.scrollTop = logEl.scrollHeight;
+  $("impUp").hidden = true;
+  $("impWork").hidden = false;
+  if ($("busyCancel")) {
+    $("busyCancel").hidden = false;
+    $("busyCancel").disabled = !!watcher.cancelling;
+    $("busyCancel").textContent = watcher.cancelling ? "Cancelling…" : "Cancel import";
+  }
+  if ($("busyOther")) $("busyOther").hidden = false;
+  startBusyTimer();
+}
+
+async function showImportJob(jid) {
+  show("home");
+  dropDetached = false;
+  loadHomeProjects();
+  await attachImportJob(jid);
+}
+
+async function attachImportJob(jid) {
+  const token = ++attachToken;
+  S.focusedImport = jid;
+  dropDetached = false;
+  const existing = importWatchers.get(jid);
+  const pending = (S.importing || []).find((p) => p.id === jid);
+  if (existing && existing.polling) {
+    renderBusyImport(existing);
+    markNav();
+    return;
+  }
+  $("dropIdle").hidden = true;
+  $("dropPicked").hidden = true;
+  $("dropError").hidden = true;
+  $("dropBusy").hidden = false;
+  $("busyTitle").textContent = importHeading(pending?.kind || "import", pending?.title || "");
+  $("busyStep").textContent = pending?.step || "loading…";
+  $("jobLog").textContent = "";
+  $("impUp").hidden = true;
+  $("impWork").hidden = false;
+  if ($("busyCancel")) { $("busyCancel").hidden = true; $("busyCancel").disabled = false; $("busyCancel").textContent = "Cancel import"; }
+  if ($("busyOther")) $("busyOther").hidden = false;
+  markNav();
+  let job;
+  try {
+    job = await api(`/api/job?id=${encodeURIComponent(jid)}`);
+  } catch (e) {
+    if (token !== attachToken || S.focusedImport !== jid) return;
+    S.focusedImport = null;
+    resetDrop();
+    loadNav();
+    if (location.hash === `#/import/${jid}`) location.hash = "#/";
+    toast(esc(e.message || "That import is no longer running."), "err");
+    return;
+  }
+  if (token !== attachToken || S.focusedImport !== jid || $("home").hidden) return;
+  const title = job.meta?.title || pending?.title || "";
+  const kind = job.kind || pending?.kind || "import";
+  if (job.state === "done") {
+    S.focusedImport = null;
+    resetDrop();
+    loadNav();
+    if (job.result?.slug) location.hash = `#/p/${job.result.slug}`;
+    else if (location.hash === `#/import/${jid}`) location.hash = "#/";
+    return;
+  }
+  if (job.state === "cancelled") {
+    S.focusedImport = null;
+    resetDrop();
+    loadNav();
+    if (location.hash === `#/import/${jid}`) location.hash = "#/";
+    toast("Import cancelled.");
+    return;
+  }
+  if (job.state === "error") {
+    const err = new Error(job.error || "The job failed. Try again.");
+    err.job = job;
+    importFailed(title || "the game", err, (job.log || []).join("\n"), jid);
+    markNav();
+    return;
+  }
+  const watcher = {
+    id: jid, kind, title, heading: importHeading(kind, title), name: title,
+    started: job.t || pending?.started || Date.now() / 1000,
+    job, cancelling: false, polling: false,
+  };
+  importWatchers.set(jid, watcher);
+  renderBusyImport(watcher);
+  markNav();
+  watchImportJob(jid, watcher, true);
+}
+
+async function watchImportJob(jid, info = {}, alreadyFetched = false) {
+  let watcher = importWatchers.get(jid);
+  if (!watcher) {
+    watcher = {
+      id: jid, kind: info.kind || "import", title: info.title || "", heading: info.heading || "",
+      name: info.name || info.title || "", started: info.started || Date.now() / 1000,
+      job: info.job || null, cancelling: false, polling: false,
+    };
+    importWatchers.set(jid, watcher);
+  } else {
+    if (info.heading && !watcher.heading) watcher.heading = info.heading;
+    if (info.title && !watcher.title) watcher.title = info.title;
+    if (info.name && !watcher.name) watcher.name = info.name;
+  }
+  if (watcher.polling) return null;
+  watcher.polling = true;
+  let waitFirst = alreadyFetched;
+  try {
+    for (;;) {
+      if (waitFirst) { waitFirst = false; await sleep(JOB_POLL_MS); }
+      const job = await api(`/api/job?id=${encodeURIComponent(jid)}`);
+      watcher.job = job;
+      if (job.kind) watcher.kind = job.kind;
+      if (job.t) watcher.started = job.t;
+      if (job.meta?.title) watcher.title = job.meta.title;
+      if (!watcher.heading) watcher.heading = importHeading(watcher.kind, watcher.title);
+      if (job.state === "running") {
+        if (isWatchingImport(jid)) renderBusyImport(watcher);
+        await sleep(JOB_POLL_MS);
+        continue;
+      }
+      watcher.polling = false;
+      importWatchers.delete(jid);
+      const watching = isWatchingImport(jid);
+      const label = watcher.title || watcher.name || "Project";
+      if (job.state === "done") {
+        if (S.focusedImport === jid) S.focusedImport = null;
+        if (watching) stopBusyTimer();
+        loadNav();
+        const slug = job.result?.slug;
+        if (watching) {
+          resetDrop();
+          if (slug) location.hash = `#/p/${slug}`;
+        } else {
+          toast(slug ? `Ready: <a class="link" href="#/p/${esc(slug)}">${esc(label)}</a>` : `Ready: ${esc(label)}`, "match");
+          if (!$("home").hidden && !$("dropIdle").hidden) loadHomeProjects();
+        }
+        return job.result;
+      }
+      if (job.state === "cancelled") {
+        if (S.focusedImport === jid) S.focusedImport = null;
+        if (watching) {
+          resetDrop();
+          if (location.hash === `#/import/${jid}`) location.hash = "#/";
+        }
+        loadNav();
+        toast("Import cancelled.");
+        return null;
+      }
+      if (watching) stopBusyTimer();
+      loadNav();
+      const err = new Error(job.error || "The job failed. Try again.");
+      err.job = job;
+      if (watching) {
+        importFailed(label, err, (job.log || []).join("\n"), jid);
+      } else {
+        if (S.focusedImport === jid) S.focusedImport = null;
+        const summary = String(err.message || "").split("\n")[0];
+        toast(`Couldn't import <a class="link" href="#/import/${esc(jid)}">${esc(label)}</a>: ${esc(summary)}`, "err");
+      }
+      return null;
+    }
+  } catch (e) {
+    watcher.polling = false;
+    importWatchers.delete(jid);
+    const watching = isWatchingImport(jid);
+    if (watching) {
+      stopBusyTimer();
+      importFailed(watcher.title || watcher.name || "the game", e, (watcher.job?.log || []).join("\n"), jid);
+    } else if (S.focusedImport === jid) {
+      S.focusedImport = null;
+    }
+    loadNav();
+    return null;
+  }
+}
+
+async function runImport(query, file, title, name = "", meta = {}) {
+  const cleanTitle = (meta.title || "").trim() || name.replace(/\.[^.]*$/, "") || title.replace(/^\w+ |…$/g, "");
+  const cleanPlat = (meta.platform_short || "").trim();
+  let fullQuery = query;
+  if (cleanTitle && !/(?:^|&)title=/.test(fullQuery)) fullQuery += `&title=${encodeURIComponent(cleanTitle)}`;
+  if (cleanPlat && !/(?:^|&)platform_short=/.test(fullQuery)) fullQuery += `&platform_short=${encodeURIComponent(cleanPlat)}`;
+  dropDetached = false;
+  S.focusedImport = null;
+  failedImportId = null;
+  uploadingImport = { title, name, started: Date.now() / 1000 };
+  $("dropIdle").hidden = true;
+  $("dropPicked").hidden = true;
+  $("dropError").hidden = true;
   $("dropBusy").hidden = false;
   $("busyTitle").textContent = title;
   $("busyStep").textContent = "starting";
   $("jobLog").textContent = "";
   $("impUp").hidden = !(file instanceof Blob);
   $("impWork").hidden = file instanceof Blob;
-  const t0 = Date.now();
-  const tick = setInterval(() => {
-    const s = Math.round((Date.now() - t0) / 1000);
-    $("busyTime").textContent = s >= 3 ? ` · ${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}` : "";
-  }, 1000);
+  if ($("busyCancel")) { $("busyCancel").hidden = true; $("busyCancel").disabled = false; $("busyCancel").textContent = "Cancel import"; }
+  if ($("busyOther")) $("busyOther").hidden = true;
+  startBusyTimer();
+  let started;
   try {
-    let started;
     if (file instanceof Blob) {
-      started = await uploadFile(`/api/import?${query}&name=${encodeURIComponent(name || file.name || "game.bin")}`, file,
+      started = await uploadFile(`/api/import?${fullQuery}&name=${encodeURIComponent(name || file.name || "game.bin")}`, file,
         (p) => { $("impUp").firstElementChild.style.width = (p * 100).toFixed(1) + "%"; $("busyTitle").textContent = p < 1 ? `Copying ${title.replace(/^\w+ /, "")} into decompdecomp… ${(p * 100).toFixed(0)}%` : title; });
     } else {
-      started = await api(`/api/import?${query}`, { method: "POST", raw: file ?? new ArrayBuffer(0) });
+      started = await api(`/api/import?${fullQuery}`, { method: "POST", raw: file ?? new ArrayBuffer(0) });
     }
-    $("impUp").hidden = true;
-    $("impWork").hidden = false;
-    const res = await followJob(started.job, $("jobLog"), (log) => {
-      const last = log.filter((l) => l.trim()).pop();
-      if (last) $("busyStep").textContent = last.trim().replace(/\s+/g, " ").slice(0, 120);
-    });
-    loadNav();
-    location.hash = `#/p/${res.slug}`;
   } catch (e) {
-    importFailed(name || title.replace(/^\w+ |…$/g, ""), e, $("jobLog").textContent);
-  } finally { clearInterval(tick); $("busyTime").textContent = ""; $("impWork").hidden = true; }
+    uploadingImport = null;
+    stopBusyTimer();
+    $("impWork").hidden = true;
+    importFailed(name || cleanTitle, e, $("jobLog").textContent, null);
+    return;
+  }
+  uploadingImport = null;
+  const jid = started.job;
+  S.focusedImport = jid;
+  const watcher = {
+    id: jid, kind: "import", title: cleanTitle, heading: title, name: name || cleanTitle,
+    started: Date.now() / 1000, job: null, cancelling: false, polling: false,
+  };
+  importWatchers.set(jid, watcher);
+  if (isWatchingImport(jid)) renderBusyImport(watcher);
+  loadNav();
+  return watchImportJob(jid, watcher, false);
 }
 
 /* A failed import stays on screen with what happened, ready to report: a toast is gone before it's read. */
-function importFailed(name, e, logText) {
+function importFailed(name, e, logText, jid = null) {
   const job = e.job || {};
   const log = (job.log ? job.log.join("\n") : logText || "").trim();
+  failedImportId = jid || null;
+  if (failedImportId) S.focusedImport = failedImportId;
+  stopBusyTimer();
   $("dropIdle").hidden = true; $("dropPicked").hidden = true; $("dropBusy").hidden = true;
   $("dropError").hidden = false;
+  if ($("impWork")) $("impWork").hidden = true;
+  if ($("impUp")) $("impUp").hidden = true;
   $("errName").textContent = name || "the game";
   $("errMsg").textContent = e.message;
   $("errLog").textContent = [log, job.trace].filter(Boolean).join("\n\n") || "(nothing was logged)";
@@ -646,7 +948,46 @@ function importFailed(name, e, logText) {
     else toast("Couldn't reach the clipboard: select the text under What happened instead", "err");
   };
 }
-$("errBack").onclick = (e) => { e.stopPropagation(); resetDrop(); };
+$("errBack").onclick = async (e) => {
+  e.stopPropagation();
+  const jid = failedImportId;
+  failedImportId = null;
+  S.focusedImport = null;
+  dropDetached = true;
+  resetDrop();
+  if (location.hash.startsWith("#/import/")) location.hash = "#/";
+  if (jid) {
+    try { await api("/api/job/dismiss", { method: "POST", body: { id: jid } }); } catch { /* ignore */ }
+    loadNav();
+  }
+};
+if ($("busyCancel")) {
+  $("busyCancel").onclick = async (e) => {
+    e.stopPropagation();
+    const jid = S.focusedImport;
+    const watcher = jid && importWatchers.get(jid);
+    if (!jid || !watcher || watcher.cancelling) return;
+    watcher.cancelling = true;
+    renderBusyImport(watcher);
+    try {
+      await api("/api/job/cancel", { method: "POST", body: { id: jid } });
+    } catch (err) {
+      watcher.cancelling = false;
+      renderBusyImport(watcher);
+      toast(esc(err.message), "err");
+    }
+  };
+}
+if ($("busyOther")) {
+  $("busyOther").onclick = (e) => {
+    e.stopPropagation();
+    S.focusedImport = null;
+    dropDetached = true;
+    resetDrop();
+    if (location.hash.startsWith("#/import/")) location.hash = "#/";
+    markNav();
+  };
+}
 
 async function ensureCodeWarrior() {
   if ($("mwConsent").hidden) return;
@@ -676,7 +1017,10 @@ $("analyse").onclick = async () => {
   const extras = picked.extras.length ? `&extras=${encodeURIComponent(JSON.stringify(picked.extras.map((f) => [f.name, f.size])))}` : "";
   const chosen = Object.fromEntries([...$("importOptions").querySelectorAll("select[data-option]")].map((s) => [s.dataset.option, s.value]));
   const options = Object.keys(chosen).length ? `&options=${encodeURIComponent(JSON.stringify(chosen))}` : "";
-  runImport(`confirmed=1${tc ? `&toolchain=${encodeURIComponent(tc)}` : ""}${scope ? `&scope=${scope}` : ""}${options}${all}${extras}`, body, title, picked.name);
+  const gameTitle = picked.info.title || picked.name.replace(/\.[^.]*$/, "");
+  const platShort = consoleOf(picked.info.platform)?.short || "";
+  runImport(`confirmed=1${tc ? `&toolchain=${encodeURIComponent(tc)}` : ""}${scope ? `&scope=${scope}` : ""}${options}${all}${extras}`,
+    body, title, picked.name, { title: gameTitle, platform_short: platShort });
 };
 $("pathPick").onclick = (e) => { e.stopPropagation(); askPath(); };
 function askPath(why = "") {
@@ -694,11 +1038,14 @@ function askPath(why = "") {
     const path = $("ppPath").value.trim();
     if (!path) return;
     const scope = asks ? $("ppScope").value : "";
+    const pathTitle = path.replace(/[\\/]+$/, "").split(/[\\/]/).pop().replace(/\.[^.]*$/, "") || "";
     closeDialog();
-    runImport(`confirmed=1&path=${encodeURIComponent(path)}${scope ? `&scope=${scope}` : ""}`, undefined, "Analysing your game…");
+    runImport(`confirmed=1&path=${encodeURIComponent(path)}${scope ? `&scope=${scope}` : ""}`,
+      undefined, pathTitle ? `Analysing ${pathTitle}…` : "Analysing your game…", pathTitle, { title: pathTitle });
   };
 }
-$("demoBtn").onclick = () => runImport("demo=1", undefined, "Opening Demo Quest 64…");
+$("demoBtn").onclick = () => runImport("demo=1", undefined, "Opening Demo Quest 64…", "Demo Quest 64",
+  { title: "Demo Quest 64", platform_short: "N64" });
 
 /* A "Choose…" button beside a path: the system's own chooser (app/picker.py) fills it in. Typing still works. */
 document.addEventListener("click", async (e) => {
@@ -790,6 +1137,7 @@ function openRestore(prefillSource) {
       const { job } = await api("/api/restore", { method: "POST", body: { source, path, confirmed: true } });
       restoreJob = { id: job, state: "running", log: [] };
       restoreStarting = false;
+      loadNav();
       if (restoreCancelling) await cancelRestore();
       renderRestore();
       await watchRestore(job);
@@ -826,12 +1174,13 @@ async function watchRestore(id) {
         restoreCancelling = false;
         restoreError = "";
         renderRestore();
+        loadNav();
         if (job.state !== "done") return;
         restoreInput = { source: "", path: "", own: false };
         restoreJob = null; restoreError = "";
         toast(`Saved project opened: ${plural(job.result.matched || 0, "matched function")} back${job.result.lost && job.result.lost.length ? `; ${job.result.lost.length} no longer match` : ""}.`, "match");
         if (S.dialogKind === "restore") closeDialog();
-        loadNav(); location.hash = `#/p/${job.result.slug}`;
+        location.hash = `#/p/${job.result.slug}`;
         return;
       }
       renderRestore();
